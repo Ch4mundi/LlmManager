@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use llm_core::i18n::Language;
-use llm_core::model::{Format, HelperKind, Missing, Model, Source, Status};
+use llm_core::model::{HelperKind, Missing, Model, Status};
 use llm_core::paths::Paths;
 use llm_core::scan::{Problem, Scan, scan};
 
@@ -57,8 +57,8 @@ fn print_models(models: &[Model]) {
         let context = model.max_context.map(|n| Language::English.number(n));
         line([
             &model.name,
-            source(model.source),
-            format(model.format),
+            model.source.name(),
+            model.format.name(),
             model.quantization.as_deref().unwrap_or("-"),
             &size(model.size_bytes),
             context.as_deref().unwrap_or("-"),
@@ -143,20 +143,6 @@ fn relative(path: &Path, paths: &Paths) -> String {
         .unwrap_or(path)
         .display()
         .to_string()
-}
-
-fn source(source: Source) -> &'static str {
-    match source {
-        Source::LmStudio => "LM Studio",
-        Source::Ollama => "Ollama",
-    }
-}
-
-fn format(format: Format) -> &'static str {
-    match format {
-        Format::Gguf => "GGUF",
-        Format::Mlx => "MLX",
-    }
 }
 
 fn status(model: &Model) -> String {

@@ -45,6 +45,14 @@ impl Paths {
         }
     }
 
+    /// A path as people write it, with `~` for the home folder. Only for display.
+    pub fn short(&self, path: &Path) -> String {
+        match path.strip_prefix(&self.home) {
+            Ok(rest) => Path::new("~").join(rest).display().to_string(),
+            Err(_) => path.display().to_string(),
+        }
+    }
+
     pub fn settings_file(&self) -> PathBuf {
         self.app_support.join("settings.toml")
     }
@@ -86,5 +94,13 @@ mod tests {
         ] {
             assert!(path.starts_with(root), "{} is outside", path.display());
         }
+    }
+
+    #[test]
+    fn short_paths_hide_the_home_folder() {
+        let paths = Paths::under(Path::new("/some/root"));
+        let short = |path: &str| paths.short(Path::new(path));
+        assert_eq!(short("/some/root/.lmstudio/models"), "~/.lmstudio/models");
+        assert_eq!(short("/some/roots/file"), "/some/roots/file");
     }
 }

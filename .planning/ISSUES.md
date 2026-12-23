@@ -60,6 +60,22 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Quick
 - **Suggested phase:** 2 (02-04)
 
+### ISS-008: The close button of the details scrolls away
+- **Discovered:** Phase 1 Plan 4 Task 2 (2026-12-23)
+- **Type:** UX
+- **Description:** The details are longer than a small window, and their title with the close button scrolls with them. Escape also closes them. A title that stays at the top would fix it
+- **Impact:** Low (works correctly, this would enhance)
+- **Effort:** Quick
+- **Suggested phase:** 2 (02-01, when the start button is added to the details)
+
+### ISS-009: VoiceOver was never tested
+- **Discovered:** Phase 1 Plan 4 Task 3 (2026-12-23)
+- **Type:** Testing
+- **Description:** Roles and labels are set and covered by render tests, but nobody has listened to the app with VoiceOver
+- **Impact:** Low (works correctly, this would enhance)
+- **Effort:** Quick
+- **Suggested phase:** 5 (05-02)
+
 ## Closed Enhancements
 
 None yet.

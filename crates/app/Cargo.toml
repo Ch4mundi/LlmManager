@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 dioxus.workspace = true
 llm-core.workspace = true
+tokio.workspace = true
 
 [dev-dependencies]
 dioxus-ssr.workspace = true

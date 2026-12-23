@@ -1,12 +1,16 @@
 //! Window of LlmManager. All logic that does not need a window lives in `llm-core`.
 
+mod models;
 mod shell;
 mod state;
+#[cfg(test)]
+mod testing;
 
 use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
 use dioxus::prelude::*;
 use llm_core::paths::Paths;
 
+use crate::models::ModelsState;
 use crate::shell::Shell;
 use crate::state::AppState;
 
@@ -40,6 +44,8 @@ fn main() {
 
 #[component]
 fn App() -> Element {
-    use_context_provider(|| AppState::load(consume_context::<Paths>()));
+    let paths = use_context::<Paths>();
+    use_context_provider(|| AppState::load(paths.clone()));
+    use_context_provider(ModelsState::new).use_scanner(paths);
     rsx! { Shell {} }
 }

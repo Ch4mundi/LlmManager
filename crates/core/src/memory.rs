@@ -9,7 +9,7 @@
 //! of a cache is part of the working space.
 
 use std::ops::Add;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{fs, io};
 
@@ -19,6 +19,8 @@ use crate::model::{Format, Model, Source, Status};
 
 /// hermes does not work with less.
 pub const DEFAULT_CONTEXT: u64 = 65_536;
+
+const COMMON_CONTEXTS: [u64; 4] = [32_768, 65_536, 131_072, 262_144];
 
 /// Above this size, llama.cpp leaves the lookup table on the SSD (`--lazy-mode auto`).
 const LAZY_TABLE_BYTES: u64 = 4 << 30;
@@ -30,9 +32,22 @@ const MLX_BATCH: u64 = 2048;
 
 /// The context for the first estimate of a model.
 pub fn default_context(model: &Model) -> u64 {
-    model
-        .max_context
-        .map_or(DEFAULT_CONTEXT, |max| max.min(DEFAULT_CONTEXT))
+    max_context(model).map_or(DEFAULT_CONTEXT, |max| max.min(DEFAULT_CONTEXT))
+}
+
+/// A maximum of 0 says nothing.
+fn max_context(model: &Model) -> Option<u64> {
+    model.max_context.filter(|&max| max > 0)
+}
+
+/// The contexts to choose from: common sizes up to the maximum of the model, and the maximum itself.
+pub fn context_choices(model: &Model) -> Vec<u64> {
+    let mut choices = COMMON_CONTEXTS.to_vec();
+    if let Some(max) = max_context(model) {
+        choices.retain(|&context| context < max);
+        choices.push(max);
+    }
+    choices
 }
 
 /// A calculated number of bytes: a range, of which one end may be unknown.
@@ -120,6 +135,9 @@ pub enum Verdict {
 }
 
 impl Verdict {
+    /// The best first
+    pub const ALL: [Self; 4] = [Self::Fits, Self::Tight, Self::TooBig, Self::Unknown];
+
     fn new(need: Estimate, limit: MemoryLimit) -> Self {
         let bytes = limit.bytes;
         match need.high {
@@ -194,6 +212,37 @@ pub struct MemoryEstimate {
     pub verdict: Verdict,
 }
 
+/// Why there is no verdict.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WhyUnknown {
+    /// Files of the model are missing or damaged.
+    ModelNotReady,
+    /// The extra flags name files that are not there.
+    MissingFiles(Vec<PathBuf>),
+    /// The extra flags name an unknown number type for the context cache.
+    CacheType,
+    /// The model does not say enough about itself.
+    MissingValues,
+    /// Only the upper bound is above the limit, so the model may fit or not.
+    MaybeTooBig,
+    /// The limit of this Mac could not be read.
+    NoLimit,
+}
+
+/// An estimate that also says why it gives no verdict, and that works without a limit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Judgement {
+    pub weights: Estimate,
+    pub on_ssd_bytes: u64,
+    pub cache: Estimate,
+    pub working_space: Estimate,
+    pub need: Estimate,
+    pub limit: Option<MemoryLimit>,
+    pub verdict: Verdict,
+    /// Set exactly if the verdict is [`Verdict::Unknown`]
+    pub why_unknown: Option<WhyUnknown>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LazyMode {
     Auto,
@@ -240,6 +289,7 @@ pub struct Setup {
     lazy_mode: LazyMode,
     projector: Option<Estimate>,
     draft: Option<Draft>,
+    missing_files: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -258,6 +308,7 @@ impl Default for Setup {
             lazy_mode: LazyMode::Auto,
             projector: None,
             draft: None,
+            missing_files: Vec::new(),
         }
     }
 }
@@ -275,7 +326,15 @@ impl Setup {
             Some(name) => CacheType::from_name(name),
             None => Some(CacheType::F16),
         };
-        let draft = value(&["-md", "--model-draft", "--spec-draft-model"]).map(|path| {
+        let draft_path = value(&["-md", "--model-draft", "--spec-draft-model"]);
+        let projector_path = value(&["-mm", "--mmproj"]);
+        let missing_files = [draft_path, projector_path]
+            .into_iter()
+            .flatten()
+            .map(PathBuf::from)
+            .filter(|path| size_of(path) == Estimate::UNKNOWN)
+            .collect();
+        let draft = draft_path.map(|path| {
             let path = Path::new(path);
             Draft {
                 weights: size_of(path),
@@ -301,8 +360,9 @@ impl Setup {
                 Some("off") => LazyMode::Off,
                 _ => LazyMode::Auto,
             },
-            projector: value(&["-mm", "--mmproj"]).map(|path| size_of(Path::new(path))),
+            projector: projector_path.map(|path| size_of(Path::new(path))),
             draft,
+            missing_files,
         }
     }
 
@@ -335,6 +395,53 @@ impl Setup {
             limit,
             verdict: Verdict::new(need, limit),
         }
+    }
+
+    /// The same estimate for the window. Without a limit, only the verdict is missing.
+    pub fn judge(&self, model: &Model, context: u64, limit: Option<MemoryLimit>) -> Judgement {
+        let any_limit = MemoryLimit {
+            bytes: u64::MAX,
+            macos_default: false,
+        };
+        let estimate = self.estimate(model, context, limit.unwrap_or(any_limit));
+        let verdict = match limit {
+            Some(_) => estimate.verdict,
+            None => Verdict::Unknown,
+        };
+        Judgement {
+            weights: estimate.weights,
+            on_ssd_bytes: estimate.on_ssd_bytes,
+            cache: estimate.cache,
+            working_space: estimate.working_space,
+            need: estimate.need,
+            limit,
+            verdict,
+            why_unknown: (verdict == Verdict::Unknown)
+                .then(|| self.why_unknown(model, estimate.need, limit)),
+        }
+    }
+
+    fn why_unknown(&self, model: &Model, need: Estimate, limit: Option<MemoryLimit>) -> WhyUnknown {
+        if model.status != Status::Ready {
+            WhyUnknown::ModelNotReady
+        } else if !self.missing_files.is_empty() {
+            WhyUnknown::MissingFiles(self.missing_files.clone())
+        } else if need.high.is_some() {
+            match limit {
+                Some(_) => WhyUnknown::MaybeTooBig,
+                None => WhyUnknown::NoLimit,
+            }
+        } else if self.has_unknown_cache_type(model) {
+            WhyUnknown::CacheType
+        } else {
+            WhyUnknown::MissingValues
+        }
+    }
+
+    fn has_unknown_cache_type(&self, model: &Model) -> bool {
+        let draft = self.draft.as_ref();
+        let own = model.format == Format::Gguf && self.cache_types.is_none();
+        own || draft.is_some_and(|draft| draft.cache_types.is_none())
     }
 
     fn lookup_table_on_ssd(&self, model: &Model) -> u64 {
@@ -732,6 +839,31 @@ mod tests {
 
     fn with_flags(model: &Model, text: &str) -> MemoryEstimate {
         Setup::from_flags(&flags(text)).estimate(model, DEFAULT_CONTEXT, limit())
+    }
+
+    #[test]
+    fn contexts_to_choose_from() {
+        let choices = |max_context| {
+            context_choices(&Model {
+                max_context,
+                ..model(Format::Gguf, &[])
+            })
+        };
+        assert_eq!(choices(None), [32_768, 65_536, 131_072, 262_144]);
+        assert_eq!(choices(Some(131_072)), [32_768, 65_536, 131_072]);
+        assert_eq!(choices(Some(40_960)), [32_768, 40_960]);
+        assert_eq!(choices(Some(8_192)), [8_192]);
+        assert_eq!(
+            choices(Some(1_048_576)),
+            [32_768, 65_536, 131_072, 262_144, 1_048_576]
+        );
+        for max_context in [None, Some(0), Some(8_192), Some(40_960), Some(1_048_576)] {
+            let model = Model {
+                max_context,
+                ..model(Format::Gguf, &[])
+            };
+            assert!(context_choices(&model).contains(&default_context(&model)));
+        }
     }
 
     #[test]

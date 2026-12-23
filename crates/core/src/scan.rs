@@ -920,7 +920,17 @@ pub(crate) mod tests {
         assert_eq!(model.max_context, Some(4096));
         assert_eq!(model.status, Status::Ready);
         assert!(model.can_start());
+        assert_eq!(model.location(), Some(model.files[0].path.as_path()));
         assert!(scan.problems.is_empty());
+    }
+
+    #[test]
+    fn an_mlx_model_is_shown_as_a_folder() {
+        let disk = Disk::new();
+        disk.write("a/M-MLX/assets/a.png", "picture").mlx("a/M-MLX");
+        let scan = disk.scan();
+        let folder = disk.paths.lmstudio_models.join("a/M-MLX");
+        assert_eq!(scan.models[0].location(), Some(folder.as_path()));
     }
 
     #[test]

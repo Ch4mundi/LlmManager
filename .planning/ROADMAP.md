@@ -7,7 +7,7 @@ finally ship a proper app. Every phase ends with something usable.
 
 ## Phases
 
-- [ ] **Phase 1: Model overview** - Window listing all models with a 24 GB verdict; own model list imported
+- [x] **Phase 1: Model overview** - Window listing all models with a 24 GB verdict; own model list imported
 - [ ] **Phase 2: Start and stop** - Control llama.cpp and LM Studio, live status, menu bar icon
 - [ ] **Phase 3: Find and download** - Hugging Face search, memory verdict before download, robust downloads
 - [ ] **Phase 4: Test and clean up** - Speed and tool-calling tests with history, safe deletion
@@ -24,7 +24,7 @@ Plans:
 - [x] 01-01: Project setup, window shell, language switch
 - [x] 01-02: Model scanner (GGUF, MLX, Ollama, incomplete downloads)
 - [x] 01-03: Memory verdict and app-owned model list (import from llm-models.zsh)
-- [ ] 01-04: Model list and details view (ends with a visual check)
+- [x] 01-04: Model list and details view (ends with a visual check)
 
 ### Phase 2: Start and stop
 **Goal**: Switch models from the window or menu bar; terminal commands stay in sync.
@@ -71,7 +71,7 @@ Plans:
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Model overview | 3/4 | In progress | - |
+| 1. Model overview | 4/4 | Complete | 2026-12-23 |
 | 2. Start and stop | 0/5 | Not started | - |
 | 3. Find and download | 0/3 | Not started | - |
 | 4. Test and clean up | 0/3 | Not started | - |

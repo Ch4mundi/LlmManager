@@ -1,6 +1,6 @@
 //! One entry of the model list, the same for every source and format.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
@@ -14,11 +14,33 @@ pub enum Source {
     Ollama,
 }
 
+impl Source {
+    pub const ALL: [Self; 2] = [Self::LmStudio, Self::Ollama];
+
+    /// The name of the program, the same in every language.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::LmStudio => "LM Studio",
+            Self::Ollama => "Ollama",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Format {
     Gguf,
     Mlx,
+}
+
+impl Format {
+    /// The same in every language.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Gguf => "GGUF",
+            Self::Mlx => "MLX",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -126,6 +148,19 @@ impl Model {
     /// Whether this version of the app can start it. Ollama models are only listed.
     pub fn can_start(&self) -> bool {
         self.source == Source::LmStudio && self.status == Status::Ready
+    }
+
+    /// What to show in the Finder: the file to start, or the folder of an MLX model, which is
+    /// loaded as a whole.
+    pub fn location(&self) -> Option<&Path> {
+        let mut paths = self.files.iter().map(|file| file.path.as_path());
+        match (self.source, self.format) {
+            // Files of the model can also be in folders below its own.
+            (Source::LmStudio, Format::Mlx) => paths
+                .filter_map(Path::parent)
+                .min_by_key(|folder| folder.components().count()),
+            _ => paths.next(),
+        }
     }
 
     /// All files that belong to this model.
