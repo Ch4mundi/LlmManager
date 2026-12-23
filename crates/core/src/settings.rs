@@ -1,0 +1,199 @@
+//! The user's settings, stored as `settings.toml` in the app support folder.
+
+use std::path::{Path, PathBuf};
+use std::{fs, io};
+
+use serde::{Deserialize, Serialize};
+
+use crate::atomic_file;
+use crate::i18n::Language;
+use crate::paths::Paths;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Settings {
+    pub language: Language,
+}
+
+/// What a file may contain. Every field is optional, so a file from an older version with fewer
+/// settings stays valid and is not mistaken for a damaged one.
+#[derive(Deserialize)]
+struct SettingsFile {
+    language: Option<Language>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Loaded {
+    pub settings: Settings,
+    /// Where a damaged settings file was moved to. The settings are defaults in this case.
+    pub damaged: Option<PathBuf>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SettingsError {
+    #[error("cannot read {}: {source}", path.display())]
+    Read { path: PathBuf, source: io::Error },
+    #[error("cannot rename the damaged file {}: {source}", path.display())]
+    KeepDamaged { path: PathBuf, source: io::Error },
+    #[error("cannot write {}: {source}", path.display())]
+    Write { path: PathBuf, source: io::Error },
+    #[error("cannot convert the settings to TOML: {0}")]
+    Convert(#[from] toml::ser::Error),
+}
+
+impl Settings {
+    pub fn defaults(system_language: Language) -> Self {
+        Self {
+            language: system_language,
+        }
+    }
+
+    /// Reads the settings. `system_language` is only called when the file does not name a language.
+    ///
+    /// A damaged file is renamed to `settings.toml.broken` (replacing an older one of that name),
+    /// so the user can still look at it. A file that exists but cannot be read is an error and
+    /// stays where it is, because its content may be fine.
+    pub fn load(
+        paths: &Paths,
+        system_language: impl FnOnce() -> Language,
+    ) -> Result<Loaded, SettingsError> {
+        let path = paths.settings_file();
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(Loaded {
+                    settings: Self::defaults(system_language()),
+                    damaged: None,
+                });
+            }
+            Err(source) => return Err(SettingsError::Read { path, source }),
+        };
+
+        let parsed = str::from_utf8(&bytes)
+            .ok()
+            .and_then(|text| toml::from_str::<SettingsFile>(text).ok());
+        match parsed {
+            Some(file) => Ok(Loaded {
+                settings: Self {
+                    language: file.language.unwrap_or_else(system_language),
+                },
+                damaged: None,
+            }),
+            None => Ok(Loaded {
+                damaged: Some(keep_damaged(&path)?),
+                settings: Self::defaults(system_language()),
+            }),
+        }
+    }
+
+    pub fn save(&self, paths: &Paths) -> Result<(), SettingsError> {
+        let path = paths.settings_file();
+        let text = toml::to_string_pretty(self)?;
+        atomic_file::write(&path, text.as_bytes())
+            .map_err(|source| SettingsError::Write { path, source })
+    }
+}
+
+fn keep_damaged(path: &Path) -> Result<PathBuf, SettingsError> {
+    let broken = path.with_added_extension("broken");
+    match fs::rename(path, &broken) {
+        Ok(()) => Ok(broken),
+        Err(source) => Err(SettingsError::KeepDamaged {
+            path: path.to_owned(),
+            source,
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_paths() -> (tempfile::TempDir, Paths) {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths::under(root.path());
+        (root, paths)
+    }
+
+    fn write_settings(paths: &Paths, content: &[u8]) {
+        fs::create_dir_all(&paths.app_support).unwrap();
+        fs::write(paths.settings_file(), content).unwrap();
+    }
+
+    fn not_needed() -> Language {
+        panic!("the system language must not be asked for");
+    }
+
+    #[test]
+    fn round_trip() {
+        let (_root, paths) = temp_paths();
+        for language in Language::ALL {
+            let settings = Settings { language };
+            settings.save(&paths).unwrap();
+            let loaded = Settings::load(&paths, not_needed).unwrap();
+            assert_eq!(loaded.settings, settings);
+            assert_eq!(loaded.damaged, None);
+        }
+    }
+
+    #[test]
+    fn missing_file_gives_the_system_language_and_writes_nothing() {
+        let (_root, paths) = temp_paths();
+        for language in Language::ALL {
+            let loaded = Settings::load(&paths, || language).unwrap();
+            assert_eq!(loaded.settings.language, language);
+            assert_eq!(loaded.damaged, None);
+        }
+        assert!(!paths.app_support.exists());
+    }
+
+    #[test]
+    fn damaged_file_is_kept_under_another_name() {
+        let damaged: [&[u8]; 4] = [
+            b"language = ",
+            b"language = \"klingon\"\n",
+            b"language = 7\n",
+            b"\xff\xfe",
+        ];
+        for content in damaged {
+            let (_root, paths) = temp_paths();
+            write_settings(&paths, content);
+
+            let loaded = Settings::load(&paths, || Language::German).unwrap();
+            let broken = paths.app_support.join("settings.toml.broken");
+            assert_eq!(loaded.settings.language, Language::German);
+            assert_eq!(loaded.damaged.as_deref(), Some(broken.as_path()));
+            assert_eq!(fs::read(&broken).unwrap(), content);
+            assert!(!paths.settings_file().exists());
+
+            // Saving and loading work normally afterwards.
+            loaded.settings.save(&paths).unwrap();
+            assert_eq!(Settings::load(&paths, not_needed).unwrap().damaged, None);
+            assert_eq!(fs::read(&broken).unwrap(), content);
+        }
+    }
+
+    #[test]
+    fn missing_and_unknown_fields_are_not_damage() {
+        let (_root, paths) = temp_paths();
+        write_settings(&paths, b"");
+        let loaded = Settings::load(&paths, || Language::German).unwrap();
+        assert_eq!(loaded.settings.language, Language::German);
+        assert_eq!(loaded.damaged, None);
+
+        write_settings(&paths, b"language = \"en\"\nfrom_a_newer_version = true\n");
+        let loaded = Settings::load(&paths, not_needed).unwrap();
+        assert_eq!(loaded.settings.language, Language::English);
+        assert_eq!(loaded.damaged, None);
+    }
+
+    #[test]
+    fn unreadable_file_is_an_error_and_stays() {
+        let (_root, paths) = temp_paths();
+        fs::create_dir_all(paths.settings_file()).unwrap();
+        assert!(matches!(
+            Settings::load(&paths, not_needed),
+            Err(SettingsError::Read { .. })
+        ));
+        assert!(paths.settings_file().exists());
+    }
+}

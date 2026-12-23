@@ -1,0 +1,70 @@
+//! Every location outside the app that it reads or writes.
+//!
+//! No other module may build paths from the home folder. Tests use [`Paths::under`] with a
+//! temporary folder and therefore can never touch real data.
+
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, thiserror::Error)]
+#[error("the home folder of the current user is unknown")]
+pub struct NoHomeFolder;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Paths {
+    /// LM Studio model files: `<publisher>/<repo>/...`
+    pub lmstudio_models: PathBuf,
+    /// LM Studio manifests that map virtual model names to folders in `lmstudio_models`
+    pub lmstudio_hub: PathBuf,
+    /// Ollama's `manifests` and `blobs`
+    pub ollama_models: PathBuf,
+    /// Folder with `llm-start`, `llm-stop`, `llm-status` and `llm-models.zsh`
+    pub scripts: PathBuf,
+    /// The app's own files, the only folder here that belongs to LlmManager
+    pub app_support: PathBuf,
+}
+
+impl Paths {
+    /// The locations of the current user.
+    pub fn real() -> Result<Self, NoHomeFolder> {
+        match std::env::home_dir() {
+            Some(home) if home.is_absolute() => Ok(Self::under(&home)),
+            _ => Err(NoHomeFolder),
+        }
+    }
+
+    /// The same layout below `root` instead of the home folder.
+    pub fn under(root: &Path) -> Self {
+        Self {
+            lmstudio_models: root.join(".lmstudio/models"),
+            lmstudio_hub: root.join(".lmstudio/hub"),
+            ollama_models: root.join(".ollama/models"),
+            scripts: root.join(".local/bin"),
+            app_support: root.join("Library/Application Support/LlmManager"),
+        }
+    }
+
+    pub fn settings_file(&self) -> PathBuf {
+        self.app_support.join("settings.toml")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn everything_is_below_the_given_root() {
+        let root = Path::new("/some/root");
+        let paths = Paths::under(root);
+        for path in [
+            &paths.lmstudio_models,
+            &paths.lmstudio_hub,
+            &paths.ollama_models,
+            &paths.scripts,
+            &paths.app_support,
+            &paths.settings_file(),
+        ] {
+            assert!(path.starts_with(root), "{} is outside", path.display());
+        }
+    }
+}

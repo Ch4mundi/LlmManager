@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace.dependencies]
+llm-core = { path = "crates/core" }
+# Pinned: 0.8 is alpha and breaks the desktop API we use.
+dioxus = { version = "=0.7.10", features = ["desktop"] }
+dioxus-ssr = "=0.7.10"
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+toml = "1"
+tempfile = "3"
+
+[workspace.lints.rust]
+unsafe_code = "deny"

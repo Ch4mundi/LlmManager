@@ -3,8 +3,11 @@
 Facts read from the machine. Re-check anything marked (snapshot) before relying on it.
 
 ## Machine and tools
-- MacBook Air M5, 24 GB, macOS 27.2; Rust 1.100; Command Line Tools only (no Xcode); `dx` not installed
-- Dioxus: library 0.7.10 stable, CLI 0.7.12 (prebuilt `dx-aarch64-apple-darwin.tar.gz` + `.sha256` on GitHub release v0.7.12). 0.8 is alpha: do not use
+- MacBook Air M5, 24 GB, macOS 27.2; Rust 1.100; Command Line Tools only (no Xcode)
+- Dioxus: library 0.7.10 stable. The CLI must have the same version: dx 0.7.12 reports 0.7.10 as incompatible, so dx 0.7.10 is installed
+  (prebuilt `dx-aarch64-apple-darwin.tar.gz` + `.sha256` on GitHub release v0.7.10). 0.8 is alpha: do not use
+- dx sends usage data unless `DX_TELEMETRY_ENABLED=false` is set
+- Cargo 1.100 warns about unused dependencies, also in `[workspace.dependencies]`: add each one when it is first used
 - Dioxus 0.7.10 desktop has `trayicon::init_tray_icon(menu, icon)`, `WindowCloseBehaviour::WindowHides`,
   `Config::with_tray_icon_show_window_on_click`; official example: `examples/08-apis/multiwindow_with_tray_icon.rs`
 
