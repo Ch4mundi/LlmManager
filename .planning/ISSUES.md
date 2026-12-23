@@ -76,6 +76,14 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Quick
 - **Suggested phase:** 5 (05-02)
 
+### ISS-010: `llm-start` writes the context of a local model into the hermes setting of Orion
+- **Discovered:** Planning of phase 2 (2026-12-23)
+- **Type:** Robustness
+- **Description:** `llm-start` runs `hermes config set model.context_length <context>` after each start. That made sense while hermes used the local server. Now hermes uses Orion by default, so the value ends up in the Orion setting. Nothing happens today, because all entries and Orion have 65,536. An entry with another context would change it. The fix is to remove `sync_hermes_ctx` from the script, which is the user's decision; the app itself never calls hermes
+- **Impact:** Low today, medium once an entry has another context
+- **Effort:** Quick
+- **Suggested phase:** 2 (02-03, ask the user)
+
 ## Closed Enhancements
 
 None yet.

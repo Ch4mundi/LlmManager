@@ -1,0 +1,47 @@
+# Phase 2 Findings: How Models Start and Stop on This Mac
+
+Checked on 2026-12-23 by reading only; no model was loaded. Items marked **open** must be checked by the plan that needs them.
+
+## llama.cpp through launchd
+- LaunchAgent in `~/Library/LaunchAgents`, `ProgramArguments[0]` = `~/.local/bin/llama-serve`, `RunAtLoad` false, log for both streams in `~/Library/Logs/llama-serve.log` (appended, about 1 MB)
+- **The label contains the user's name. Do not write it into the code:** find the plist by its `ProgramArguments` (`plutil -convert json -o - <file>`) and read `Label` and `StandardErrorPath` from it
+- `launchctl list <label>` shows `"PID"` only while it runs, and `"LastExitStatus"` (wait status: exit code 1 is 256). `launchctl print` calls its own output unstable
+- Start and switch: `launchctl kickstart -k gui/<uid>/<label>`. Stop: `launchctl kill SIGTERM gui/<uid>/<label>`, after 10 s `SIGKILL`. A stop does not restart it
+- **`KeepAlive.Crashed` = true, `ThrottleInterval` 30:** if llama-server crashes, for example without memory, launchd starts it again and again. Exit code 1 (file missing, unknown flag) does not restart it
+- `llama-serve` reads `llm-models.zsh` and then the key in `~/.config/llm-serve/selected` (key plus newline). It adds `-m --alias --host 127.0.0.1 --port 8080 -ngl 99 -c --parallel 1 --jinja --cache-reuse 256`, then the extra flags, so these win (ISS-005)
+- llama-server 1.2.0: `/health` gives `{"status":"ok"}`, and 503 "Loading model" while loading. `/v1/models` has the alias as `id`. `/props` has `model_path`; `/slots` is on by default
+- **`qwen3.8` and `qwen3.8-mtp` have the same alias.** The alias alone does not say which entry runs; use the selected key if its alias fits, else the first entry with this alias
+- The log has `Binary:`, `Modell: <key> (<alias>), ctx=<n>`, `model loaded`, `listening on`, and on a stop `cleaning up before exit...`. Errors of the script start with `✗`. **Open:** texts of llama-server 1.2.0 for a missing file, a damaged file, an unknown flag, a used port and too little memory. The first four can be provoked without loading a model, on a free port
+
+## `llm-start` does more than start
+- It waits up to 5 minutes for `/health`, warns if the GPU limit is below 20480, and checks a server of another project. The app only needs the first two
+- **It runs `hermes config set model.context_length <context>`.** hermes uses Orion by default, so the setting of a local model ends up in the Orion setting. Harmless today, because every entry has 65,536 (ISS-010). The app must never call hermes
+
+## LM Studio
+- Runs in the background (`--run-as-service`), server on 127.0.0.1:1234, starts with LM Studio. `lms server status --json` gives `{"running":true,"port":1234}`
+- Status without starting anything: `GET /api/v1/models` has `key`, `loaded_instances`, `max_context_length`, `format`. `/api/v0/models` has `state`. `lms ps --json` gives `[]` if nothing is loaded. **Open:** the fields of a loaded instance (context, identifier)
+- `lms load <key> -c <n> --identifier <id> -y`, `lms unload <identifier>`. Without `-c` the context is 8192. Without `--ttl` the model stays loaded
+- **`justInTimeModelLoading` is on:** a request to port 1234 that names a model that is not loaded makes LM Studio load it, with a 1 hour limit. So a second model can appear without the app
+- `lms` may start LM Studio if it is not running. Ask the port first, and call `lms` only after a click by the user
+- `lms_key` for all MLX models comes from the hub manifests (01-02). GGUF models without one get it from `lms ls --json` by `path`, but they start with llama.cpp anyway
+
+## Memory
+- `sysctl` prints numbers in the language of the user (`849,50M`). Set `LC_ALL=C`
+- Free memory in percent: `kern.memorystatus_level`. Pressure: `kern.memorystatus_vm_pressure_level` (1 normal, 2 warning, 4 critical). Swap: `vm.swapusage`
+- Memory of a process: `/usr/bin/footprint -p <pid>`. **Open:** whether it includes the GPU buffers of llama-server and needs no admin rights
+- Ollama: `GET 127.0.0.1:11434/api/ps` lists loaded models; the port is closed when Ollama is not running
+
+## Dioxus 0.7.10
+- `init_tray_icon` panics on errors and does not open the menu on a left click. Use `trayicon::TrayIconBuilder` with `with_icon_as_template(true)` and `with_menu_on_left_click(true)`, plus `Config::with_tray_icon_show_window_on_click(false)`
+- Menu events: `use_tray_menu_event_handler`, `use_muda_event_handler`
+- `Config::with_close_behaviour(WindowCloseBehaviour::WindowHides)` hides the window. **A click on the Dock icon does not bring it back:** Dioxus ignores `tao::event::Event::Reopen`. Handle it with `use_wry_event_handler` or `with_custom_event_handler`
+
+## HTTP client
+- `reqwest` 0.13 without default features plus `json`, and `no_proxy()`, because everything here is on this Mac. Phase 3 needs the same crate for downloads. The source is already in the cargo cache
+
+## Decisions for the whole phase
+- **The app looks, it does not remember.** The state always comes from launchd and the ports, so `llm-start` and `llm-stop` in the terminal show up in the app
+- The server belongs to launchd: quitting the app does not stop a model
+- One large model at a time. Something the app did not start (LM Studio, Ollama, another program on port 8080) is shown, and only stopped after the user agrees
+- hermes, opencode and Orion stay untouched
+- Real models are only loaded in checkpoints, after the user agrees
