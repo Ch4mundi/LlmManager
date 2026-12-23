@@ -20,6 +20,22 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Quick
 - **Suggested phase:** 5 (05-02)
 
+### ISS-003: A cut-off safetensors file is not noticed
+- **Discovered:** Phase 1 Plan 2 Task 2 (2026-12-23)
+- **Type:** Robustness
+- **Description:** GGUF files are checked for their full length, safetensors files only by the part numbers in their names. An interrupted copy would show as Ready and fail in LM Studio. The header of a safetensors file names the end of its data (`data_offsets`), so a small check is possible. Unfinished downloads are not affected, they have other names
+- **Impact:** Low (works correctly, this would enhance)
+- **Effort:** Quick
+- **Suggested phase:** 3 (03-02, together with the download checks)
+
+### ISS-004: Other model folders are not found
+- **Discovered:** Phase 1 Plan 2 Task 2 (2026-12-23)
+- **Type:** UX
+- **Description:** LM Studio can keep models elsewhere (`downloadsFolder` in its settings.json), Ollama too (`OLLAMA_MODELS`). `Paths` only knows the default folders, which this Mac uses
+- **Impact:** Low (works correctly, this would enhance)
+- **Effort:** Quick
+- **Suggested phase:** Future
+
 ## Closed Enhancements
 
 None yet.

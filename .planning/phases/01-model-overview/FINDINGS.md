@@ -24,13 +24,16 @@ Facts read from the machine. Re-check anything marked (snapshot) before relying 
 
 ## Model files
 - Folder layout `~/.lmstudio/models/<publisher>/<repo>/...`, sometimes one level deeper (`MTP/`)
-- GGUF v3 headers are about 11 MB because of tokenizer arrays: skip arrays, never load them
+- GGUF v3 headers are 11 to 16 MB because of tokenizer arrays: skip arrays, never load them
 - Useful keys: `general.architecture|type|name|size_label|file_type`, `split.count`, and `<arch>.` + `block_count`, `context_length`,
   `full_attention_interval`, `attention.head_count_kv|key_length|value_length`, `expert_count`
 - Qwen4 (arch `qwen4exp`) is 2 files; file 2 (11.52 GB) is the lookup table `per_layer_token_embd`, which llama.cpp reads from SSD when > 4 GiB
 - Helper files are not models: `mmproj*` (general.type = mmproj), `mtp-*` (claims general.type = model but has 18 tensors for 65 blocks), `dflash*`, `dspark*`
 - LM Studio names some models virtually (`google/gemma-4-26b-a4b-qat`). Map to folders through
   `~/.lmstudio/hub/models/<owner>/<name>/manifest.json` -> `dependencies[].sources[]` (`user`, `repo`)
+- `lms ls` sizes: files plus mmproj; for virtual names also the files in the hub folder (README, thumbnail, up to 180 KB)
+- `lms ls` lists `mtp-Qwen3.8-27B` as a model of its own, and an embedding model that LM Studio brings along
+  (`~/.lmstudio/.internal/bundled-models`). It does not list incomplete models
 - Do not judge MLX completeness by `model.safetensors.index.json`: Qwen3-VL-8B's index names 4 parts, 2 are there, and LM Studio lists it
 - Ollama: manifests under `~/.ollama/models/manifests/registry.ollama.ai/library/<name>/<tag>`, data in `blobs/sha256-*`, shared between models
 
@@ -40,6 +43,8 @@ Facts read from the machine. Re-check anything marked (snapshot) before relying 
 - MLX, 3 usable: gpt-oss-20b, gemma-4-26B-A4B-QAT, Qwen3-VL-8B
 - Incomplete, 2: Qwen3.8-27B-MLX-4bit (16 GB weights, no config or tokenizer), Inkling-2-Mini-MLX-4bit (config only, download cancelled)
 - Ollama, 1: gemma4:12b
+- Confirmed by the scanner in 01-02 without differences. LM Studio: 148,980,272,651 bytes in 55 files (the "139 GB" in the brief are GiB),
+  Ollama: 7,556,509,301 bytes in 6 files, nothing unassigned
 
 ## Memory
 - GPU limit: `sysctl -n iogpu.wired_limit_mb` = 20480 (raised by a LaunchDaemon). 0 means macOS default, about two thirds of RAM on a 24 GB Mac
