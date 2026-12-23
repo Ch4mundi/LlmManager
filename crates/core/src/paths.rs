@@ -11,6 +11,7 @@ pub struct NoHomeFolder;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paths {
+    pub home: PathBuf,
     /// LM Studio model files: `<publisher>/<repo>/...`
     pub lmstudio_models: PathBuf,
     /// LM Studio manifests that map virtual model names to folders in `lmstudio_models`
@@ -35,6 +36,7 @@ impl Paths {
     /// The same layout below `root` instead of the home folder.
     pub fn under(root: &Path) -> Self {
         Self {
+            home: root.to_owned(),
             lmstudio_models: root.join(".lmstudio/models"),
             lmstudio_hub: root.join(".lmstudio/hub"),
             ollama_models: root.join(".ollama/models"),
@@ -45,6 +47,21 @@ impl Paths {
 
     pub fn settings_file(&self) -> PathBuf {
         self.app_support.join("settings.toml")
+    }
+
+    /// The app's own model list
+    pub fn models_file(&self) -> PathBuf {
+        self.app_support.join("models.toml")
+    }
+
+    /// The model list of the terminal commands
+    pub fn zsh_list(&self) -> PathBuf {
+        self.scripts.join("llm-models.zsh")
+    }
+
+    /// Where the terminal commands store the key of the selected model
+    pub fn selected_file(&self) -> PathBuf {
+        self.home.join(".config/llm-serve/selected")
     }
 }
 
@@ -63,6 +80,9 @@ mod tests {
             &paths.scripts,
             &paths.app_support,
             &paths.settings_file(),
+            &paths.models_file(),
+            &paths.zsh_list(),
+            &paths.selected_file(),
         ] {
             assert!(path.starts_with(root), "{} is outside", path.display());
         }

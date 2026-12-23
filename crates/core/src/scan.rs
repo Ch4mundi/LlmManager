@@ -463,6 +463,7 @@ impl GgufGroup {
                 // Only the first part describes the model.
                 (Ok(info), Some(first)) => {
                     first.tensor_count = first.tensor_count.saturating_add(info.tensor_count);
+                    first.blocks_in_file = first.blocks_in_file.saturating_add(info.blocks_in_file);
                     first.per_layer_token_embd_bytes = first
                         .per_layer_token_embd_bytes
                         .or(info.per_layer_token_embd_bytes);
@@ -575,6 +576,7 @@ impl GgufGroup {
             status,
             lms_key: None,
             gguf: info,
+            mlx: None,
         };
         Entry {
             folder: self.folder,
@@ -652,6 +654,7 @@ fn mlx_entry(root: &Path, repo: &Path, folder: PathBuf, files: Vec<Found>) -> En
         status,
         lms_key: None,
         gguf: None,
+        mlx: config.map(|config| config.layout),
         name,
     };
     Entry {

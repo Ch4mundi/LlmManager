@@ -36,6 +36,30 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Quick
 - **Suggested phase:** Future
 
+### ISS-005: Extra flags can override fixed settings
+- **Discovered:** Phase 1 Plan 3 Task 2 (2026-12-23)
+- **Type:** Robustness
+- **Description:** `llama-serve` puts the extra flags last, so `-c`, `-m`, `--alias`, `--host` or `--port` in them win over the other fields. The memory estimate and the displayed context would then be wrong, and `--host` could open the server to the network. The form for model settings should refuse these flags
+- **Impact:** Low (works correctly, this would enhance). The current list has none of them
+- **Effort:** Quick
+- **Suggested phase:** 2 (02-03)
+
+### ISS-006: Memory for old prompts is not shown
+- **Discovered:** Phase 1 Plan 3 Task 1 (2026-12-23)
+- **Type:** UX
+- **Description:** llama-server keeps old prompts in normal memory, by default up to 8 GB (`--cache-ram`). This is not part of the GPU limit and therefore not of the verdict, but it can cause swapping on a 24 GB Mac. Only the entry `qwen4` limits it (1024 MB). The live status could show it, and new entries could get a limit
+- **Impact:** Low (works correctly, this would enhance)
+- **Effort:** Quick
+- **Suggested phase:** 2 (02-04)
+
+### ISS-007: Estimates were never compared with measured values
+- **Discovered:** Phase 1 Plan 3 Task 1 (2026-12-23)
+- **Type:** Testing
+- **Description:** The estimates agree with the user's notes (about 19 GB for Qwen3.6 and Qwen4), but not with a measurement of each part. llama-server only logs the buffer sizes with more verbosity. Qwen4 is the least certain: its header has more attention values (`indexer`, `compress_ratios`) than the formula uses. Compare them when the app starts models itself
+- **Impact:** Low (works correctly, this would enhance)
+- **Effort:** Quick
+- **Suggested phase:** 2 (02-04)
+
 ## Closed Enhancements
 
 None yet.

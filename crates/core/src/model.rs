@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use serde::Serialize;
 
 use crate::gguf::GgufInfo;
+use crate::mlx::MlxLayout;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -112,6 +113,8 @@ pub struct Model {
     pub lms_key: Option<String>,
     /// Header of a GGUF model, for the memory estimate
     pub gguf: Option<GgufInfo>,
+    /// The same purpose for an MLX model, from its config.json
+    pub mlx: Option<MlxLayout>,
 }
 
 impl Model {

@@ -49,3 +49,6 @@ Facts read from the machine. Re-check anything marked (snapshot) before relying 
 ## Memory
 - GPU limit: `sysctl -n iogpu.wired_limit_mb` = 20480 (raised by a LaunchDaemon). 0 means macOS default, about two thirds of RAM on a 24 GB Mac
 - Measured with 64K context and big apps closed: Qwen4 and Qwen3.6 (about 19 GB) run, with 5-12 % memory left free
+- Gemma 4 headers name the layers with a sliding window (`attention.sliding_window_pattern`) and their own `key_length_swa`; config.json has `layer_types`
+- `mtp-Qwen3.8-27B` claims 65 blocks but contains only block 64, which uses full attention
+- llama-server flags that change the need: `--cache-type-k|v` (also `...-draft`), `-md`, `--mmproj`, `--swa-full`, `--ubatch-size`, `--lazy-mode`

@@ -23,7 +23,7 @@ finally ship a proper app. Every phase ends with something usable.
 Plans:
 - [x] 01-01: Project setup, window shell, language switch
 - [x] 01-02: Model scanner (GGUF, MLX, Ollama, incomplete downloads)
-- [ ] 01-03: Memory verdict and app-owned model list (import from llm-models.zsh)
+- [x] 01-03: Memory verdict and app-owned model list (import from llm-models.zsh)
 - [ ] 01-04: Model list and details view (ends with a visual check)
 
 ### Phase 2: Start and stop
@@ -71,7 +71,7 @@ Plans:
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Model overview | 2/4 | In progress | - |
+| 1. Model overview | 3/4 | In progress | - |
 | 2. Start and stop | 0/5 | Not started | - |
 | 3. Find and download | 0/3 | Not started | - |
 | 4. Test and clean up | 0/3 | Not started | - |

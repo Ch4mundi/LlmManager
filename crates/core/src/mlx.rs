@@ -4,6 +4,7 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 
+use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
@@ -38,6 +39,46 @@ pub struct MlxConfig {
     pub architecture: Option<String>,
     pub quantization: Option<String>,
     pub max_context: Option<u64>,
+    pub layout: MlxLayout,
+}
+
+/// What config.json says about the layers, for the size of the context cache.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct MlxLayout {
+    pub layers: Option<u64>,
+    pub hidden_size: Option<u64>,
+    pub heads: Option<u64>,
+    pub kv_heads: Option<u64>,
+    pub head_length: Option<u64>,
+    /// Gemma 4 uses other values in the layers with full attention.
+    pub global_kv_heads: Option<u64>,
+    pub global_head_length: Option<u64>,
+    pub sliding_window: Option<u64>,
+    /// One entry per layer. Older models have no such list.
+    pub layer_types: Option<Vec<LayerType>>,
+    /// DeepSeek and others compress the cache in a way that the usual values do not describe.
+    pub compressed_cache: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LayerType {
+    Full,
+    Sliding,
+    /// Has a small state of fixed size instead of a cache that grows with the context.
+    Linear,
+    Other,
+}
+
+impl LayerType {
+    fn from_name(name: &str) -> Self {
+        match name {
+            "full_attention" => Self::Full,
+            "sliding_attention" => Self::Sliding,
+            "linear_attention" => Self::Linear,
+            _ => Self::Other,
+        }
+    }
 }
 
 impl MlxConfig {
@@ -49,6 +90,7 @@ impl MlxConfig {
         // Models that also read images keep the values of the language model in `text_config`.
         let text = config.get("text_config").and_then(Value::as_object);
         let find = |key: &str| text.and_then(|text| text.get(key)).or(config.get(key));
+        let number = |key: &str| find(key)?.as_u64();
 
         Self {
             architecture: config
@@ -66,7 +108,22 @@ impl MlxConfig {
                 }),
             max_context: ["max_position_embeddings", "model_max_length"]
                 .iter()
-                .find_map(|key| find(key)?.as_u64()),
+                .find_map(|key| number(key)),
+            layout: MlxLayout {
+                layers: number("num_hidden_layers"),
+                hidden_size: number("hidden_size"),
+                heads: number("num_attention_heads"),
+                kv_heads: number("num_key_value_heads"),
+                head_length: number("head_dim"),
+                global_kv_heads: number("num_global_key_value_heads"),
+                global_head_length: number("global_head_dim"),
+                sliding_window: number("sliding_window"),
+                layer_types: find("layer_types").and_then(|types| {
+                    let names = types.as_array()?.iter().map(Value::as_str);
+                    names.map(|name| name.map(LayerType::from_name)).collect()
+                }),
+                compressed_cache: number("kv_lora_rank").is_some(),
+            },
         }
     }
 }
@@ -141,6 +198,7 @@ mod tests {
             architecture: Some(architecture.into()),
             quantization: Some(quantization.into()),
             max_context: Some(max_context),
+            layout: MlxLayout::default(),
         }
     }
 
@@ -169,16 +227,47 @@ mod tests {
             architecture: None,
             quantization: None,
             max_context: None,
+            layout: MlxLayout::default(),
         };
         assert_eq!(read("{}").unwrap(), empty);
         let strange = r#"{"model_type": 1, "quantization": [], "text_config": "x",
-            "max_position_embeddings": -5, "dtype": null}"#;
+            "max_position_embeddings": -5, "dtype": null, "sliding_window": null,
+            "num_hidden_layers": "24", "layer_types": ["full_attention", 1]}"#;
         assert_eq!(read(strange).unwrap(), empty);
 
         let deep = "[".repeat(100_000);
         for damaged in ["", "[]", "{\"a\": ", "\"text\"", deep.as_str()] {
             assert!(matches!(read(damaged), Err(JsonError::Damaged(_))));
         }
+    }
+
+    #[test]
+    fn layout_of_the_layers() {
+        let config = r#"{"model_type": "gemma4", "num_hidden_layers": 9, "text_config": {
+            "num_hidden_layers": 4, "hidden_size": 2816, "num_attention_heads": 16,
+            "num_key_value_heads": 8, "head_dim": 256, "num_global_key_value_heads": 2,
+            "global_head_dim": 512, "sliding_window": 1024, "layer_types": ["sliding_attention",
+            "full_attention", "linear_attention", "new_attention"]}}"#;
+        let expected = MlxLayout {
+            layers: Some(4),
+            hidden_size: Some(2816),
+            heads: Some(16),
+            kv_heads: Some(8),
+            head_length: Some(256),
+            global_kv_heads: Some(2),
+            global_head_length: Some(512),
+            sliding_window: Some(1024),
+            layer_types: Some(vec![
+                LayerType::Sliding,
+                LayerType::Full,
+                LayerType::Linear,
+                LayerType::Other,
+            ]),
+            compressed_cache: false,
+        };
+        assert_eq!(read(config).unwrap().layout, expected);
+        let compressed = read(r#"{"kv_lora_rank": 512}"#).unwrap().layout;
+        assert!(compressed.compressed_cache);
     }
 
     #[test]

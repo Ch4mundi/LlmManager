@@ -4,6 +4,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::memory::{Estimate, EstimateKind};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Language {
     #[serde(rename = "de")]
@@ -27,6 +29,11 @@ pub struct Texts {
     pub language: &'static str,
     pub language_hint: &'static str,
 
+    pub about: &'static str,
+    pub at_most: &'static str,
+    pub at_least: &'static str,
+    pub unknown: &'static str,
+
     pub settings_damaged: &'static str,
     pub settings_unreadable: &'static str,
     pub settings_not_saved: &'static str,
@@ -48,6 +55,11 @@ pub const DE: Texts = Texts {
     language: "Sprache",
     language_hint: "Gilt sofort für die ganze App.",
 
+    about: "etwa",
+    at_most: "höchstens",
+    at_least: "mindestens",
+    unknown: "unbekannt",
+
     settings_damaged: "Die Einstellungsdatei war beschädigt. Sie liegt jetzt als settings.toml.broken im selben Ordner, und es gelten die Standardwerte.",
     settings_unreadable: "Die Einstellungen konnten nicht gelesen werden. Es gelten die Standardwerte.",
     settings_not_saved: "Die Einstellungen konnten nicht gespeichert werden. Die Änderung gilt nur bis zum Beenden der App.",
@@ -68,6 +80,11 @@ pub const EN: Texts = Texts {
 
     language: "Language",
     language_hint: "Applies to the whole app right away.",
+
+    about: "about",
+    at_most: "at most",
+    at_least: "at least",
+    unknown: "unknown",
 
     settings_damaged: "The settings file was damaged. It is now called settings.toml.broken in the same folder, and the defaults apply.",
     settings_unreadable: "The settings could not be read. The defaults apply.",
@@ -200,6 +217,18 @@ impl Language {
             tenths % 10
         )
     }
+
+    /// An estimated size, never without a word that says so: `etwa 19,4 GB` or `about 19.4 GB`.
+    pub fn estimate(self, estimate: Estimate) -> String {
+        let texts = self.texts();
+        let (word, bytes) = match estimate.kind() {
+            EstimateKind::About(bytes) => (texts.about, bytes),
+            EstimateKind::AtMost(bytes) => (texts.at_most, bytes),
+            EstimateKind::AtLeast(bytes) => (texts.at_least, bytes),
+            EstimateKind::Unknown => return texts.unknown.to_owned(),
+        };
+        format!("{word} {}", self.size(bytes))
+    }
 }
 
 #[cfg(test)]
@@ -225,6 +254,21 @@ mod tests {
         assert_eq!(English.size(999_950_000), "1.0 GB");
         assert_eq!(German.size(1_500_000_000_000), "1,5 TB");
         assert_eq!(German.size(u64::MAX), "18.446.744,1 TB");
+    }
+
+    #[test]
+    fn estimates_are_never_shown_as_exact_sizes() {
+        let about = Estimate::about(19_417_889_480);
+        assert_eq!(German.estimate(about), "etwa 19,4 GB");
+        assert_eq!(English.estimate(about), "about 19.4 GB");
+        let at_most = about + Estimate::at_most(1_000_000_000);
+        assert_eq!(German.estimate(at_most), "höchstens 20,4 GB");
+        assert_eq!(English.estimate(at_most), "at most 20.4 GB");
+        let at_least = about + Estimate::UNKNOWN;
+        assert_eq!(German.estimate(at_least), "mindestens 19,4 GB");
+        assert_eq!(English.estimate(at_least), "at least 19.4 GB");
+        assert_eq!(German.estimate(Estimate::UNKNOWN), "unbekannt");
+        assert_eq!(English.estimate(Estimate::UNKNOWN), "unknown");
     }
 
     #[test]

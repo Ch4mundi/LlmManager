@@ -4,7 +4,7 @@
 //! against the size of the file before it is used, and there are fixed limits for everything that
 //! is kept in memory or repeated. A broken file gives a [`GgufError`], never a panic.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufReader, Read};
 use std::path::Path;
@@ -65,7 +65,13 @@ pub struct Attention {
     pub value_length: Option<u64>,
     /// Every n-th layer uses full attention, the others need no growing cache.
     pub full_attention_interval: Option<u64>,
+    /// Some layers only look back this many tokens.
     pub sliding_window: Option<u64>,
+    /// For each layer whether it is one of them
+    pub sliding_window_pattern: Option<Vec<bool>>,
+    /// Key and value length of these layers, if they differ from the others
+    pub key_length_swa: Option<u64>,
+    pub value_length_swa: Option<u64>,
 }
 
 /// One file of a model that consists of several files.
@@ -95,6 +101,9 @@ pub struct GgufInfo {
     pub split: Option<Split>,
     /// Tensors in this file
     pub tensor_count: u64,
+    /// Blocks with tensors in this file. A draft model can claim to have all blocks of the main
+    /// model in `block_count` and contain only one.
+    pub blocks_in_file: u64,
     /// Size of a lookup table that llama.cpp can leave on the SSD.
     pub per_layer_token_embd_bytes: Option<u64>,
 }
@@ -122,7 +131,7 @@ impl GgufInfo {
         let key_count = reader.u64()?;
 
         let values = read_values(&mut reader, key_count)?;
-        let lookup_table_bytes = read_tensors(&mut reader, tensor_count, values.alignment()?)?;
+        let tensors = read_tensors(&mut reader, tensor_count, values.alignment()?)?;
 
         let number = |key: &str| values.number(key);
         let of_model = |key: &str| values.number(&values.key_of_model(key));
@@ -132,6 +141,13 @@ impl GgufInfo {
         {
             Some(Value::Number(count)) => Some(PerLayer::Same(*count)),
             Some(Value::Numbers(counts)) => Some(PerLayer::Each(counts.clone())),
+            _ => None,
+        };
+        let sliding_window_pattern = match values
+            .0
+            .get(&values.key_of_model("attention.sliding_window_pattern"))
+        {
+            Some(Value::Numbers(layers)) => Some(layers.iter().map(|&layer| layer != 0).collect()),
             _ => None,
         };
         // The file name comes first: file_type has no numbers for names such as UD-IQ3_XXS.
@@ -157,6 +173,9 @@ impl GgufInfo {
                 value_length: of_model("attention.value_length"),
                 full_attention_interval: of_model("full_attention_interval"),
                 sliding_window: of_model("attention.sliding_window"),
+                sliding_window_pattern,
+                key_length_swa: of_model("attention.key_length_swa"),
+                value_length_swa: of_model("attention.value_length_swa"),
             },
             expert_count: of_model("expert_count"),
             split: number("split.count").map(|count| Split {
@@ -165,7 +184,8 @@ impl GgufInfo {
                 tensor_count: number("split.tensors.count"),
             }),
             tensor_count,
-            per_layer_token_embd_bytes: lookup_table_bytes,
+            blocks_in_file: tensors.blocks,
+            per_layer_token_embd_bytes: tensors.lookup_table_bytes,
         })
     }
 }
@@ -321,12 +341,15 @@ fn is_needed(key: &str) -> bool {
         "split.tensors.count",
     ];
     // The architecture may be written after these keys, so only the end can be compared here.
-    const OF_MODEL: [&str; 10] = [
+    const OF_MODEL: [&str; 13] = [
         ".attention.head_count",
         ".attention.head_count_kv",
         ".attention.key_length",
+        ".attention.key_length_swa",
         ".attention.sliding_window",
+        ".attention.sliding_window_pattern",
         ".attention.value_length",
+        ".attention.value_length_swa",
         ".block_count",
         ".context_length",
         ".embedding_length",
@@ -356,8 +379,13 @@ fn read_values(reader: &mut Reader, count: u64) -> Result<Values, GgufError> {
     Ok(Values(values))
 }
 
-/// Checks that the data of all tensors is inside the file. Returns the size of the lookup table.
-fn read_tensors(reader: &mut Reader, count: u64, alignment: u64) -> Result<Option<u64>, GgufError> {
+struct Tensors {
+    lookup_table_bytes: Option<u64>,
+    blocks: u64,
+}
+
+/// Checks that the data of all tensors is inside the file.
+fn read_tensors(reader: &mut Reader, count: u64, alignment: u64) -> Result<Tensors, GgufError> {
     const DAMAGED: GgufError = GgufError::Damaged("a tensor has an impossible size");
     if count > MAX_TENSORS {
         return Err(GgufError::TooLarge("too many tensors"));
@@ -365,6 +393,7 @@ fn read_tensors(reader: &mut Reader, count: u64, alignment: u64) -> Result<Optio
 
     let mut offsets = Vec::new();
     let mut lookup_table = None;
+    let mut blocks = HashSet::new();
     // Where the data of the last tensor ends, counted from the start of all tensor data.
     let mut data_bytes = 0;
     for _ in 0..count {
@@ -390,9 +419,17 @@ fn read_tensors(reader: &mut Reader, count: u64, alignment: u64) -> Result<Optio
         if name.starts_with(LOOKUP_TABLE) {
             lookup_table = Some(offset);
         }
+        let block = name
+            .strip_prefix("blk.")
+            .and_then(|rest| rest.split('.').next()?.parse::<u64>().ok());
+        blocks.extend(block);
     }
+    let blocks = blocks.len() as u64;
     if count == 0 {
-        return Ok(None);
+        return Ok(Tensors {
+            lookup_table_bytes: None,
+            blocks,
+        });
     }
 
     let data_start = reader
@@ -408,14 +445,18 @@ fn read_tensors(reader: &mut Reader, count: u64, alignment: u64) -> Result<Optio
     }
 
     // A tensor reaches to the next one, the last one to the end of the file.
-    Ok(lookup_table.map(|start| {
+    let lookup_table_bytes = lookup_table.map(|start| {
         let end = offsets
             .into_iter()
             .filter(|&offset| offset > start)
             .min()
             .unwrap_or(reader.file_bytes - data_start);
         end - start
-    }))
+    });
+    Ok(Tensors {
+        lookup_table_bytes,
+        blocks,
+    })
 }
 
 /// Elements per block and bytes per block of `enum ggml_type` in llama.cpp.
@@ -825,7 +866,7 @@ mod tests {
                 key_length: Some(256),
                 value_length: Some(256),
                 full_attention_interval: Some(4),
-                sliding_window: None,
+                ..Attention::default()
             },
             expert_count: Some(256),
             split: Some(Split {
@@ -834,6 +875,7 @@ mod tests {
                 tensor_count: Some(912),
             }),
             tensor_count: 3,
+            blocks_in_file: 0,
             // 400 bytes, and 16 more to the start of the next tensor
             per_layer_token_embd_bytes: Some(416),
         };
@@ -878,6 +920,38 @@ mod tests {
             info.attention.head_count_kv,
             Some(PerLayer::Each(vec![8, 8, 1]))
         );
+    }
+
+    #[test]
+    fn sliding_window_and_blocks_in_the_file() {
+        let bytes = GgufBuilder::new()
+            .string("general.architecture", "gemma4")
+            .number("gemma4.block_count", 65)
+            .number("gemma4.attention.sliding_window", 1024)
+            .number("gemma4.attention.key_length_swa", 256)
+            .number("gemma4.attention.value_length_swa", 128)
+            .array(
+                "gemma4.attention.sliding_window_pattern",
+                value_type::BOOL,
+                3,
+                &[1, 1, 0],
+            )
+            .tensor("output.weight", 8)
+            .tensor("blk.0.a.weight", 8)
+            .tensor("blk.0.b.weight", 8)
+            .tensor("blk.64.a.weight", 8)
+            .tensor("blk.x.a.weight", 8)
+            .build();
+        let info = read(&bytes).unwrap();
+        let attention = info.attention;
+        assert_eq!(attention.sliding_window, Some(1024));
+        assert_eq!(attention.key_length_swa, Some(256));
+        assert_eq!(attention.value_length_swa, Some(128));
+        assert_eq!(
+            attention.sliding_window_pattern,
+            Some(vec![true, true, false])
+        );
+        assert_eq!(info.blocks_in_file, 2);
     }
 
     #[test]

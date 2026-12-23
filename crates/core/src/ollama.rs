@@ -184,6 +184,7 @@ fn to_model(
         status: Status::Ready,
         lms_key: None,
         gguf: None,
+        mlx: None,
     };
 
     match content {
