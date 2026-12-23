@@ -41,7 +41,7 @@ Facts read from the machine. Re-check anything marked (snapshot) before relying 
 - GGUF, 7 models: Qwen4-35B-A3B (28,735,222,048 bytes, 2 files), Qwen3.6-35B-A3B, Qwen3.8-27B, Qwen3.5-9B, gemma-4-12B, gemma-4-E4B, Ornith-1.5-35B-A3B
 - Helper files, 5: mmproj for Ornith, Qwen3.5-9B, gemma-4-12B, gemma-4-E4B; mtp for Qwen3.8-27B
 - MLX, 3 usable: gpt-oss-20b, gemma-4-26B-A4B-QAT, Qwen3-VL-8B
-- Incomplete, 2: Qwen3.8-27B-MLX-4bit (16 GB weights, no config or tokenizer), Inkling-2-Mini-MLX-4bit (config only, download cancelled)
+- Incomplete, 0: the user had Qwen3.8-27B-MLX-4bit (weights only) and Inkling-2-Mini-MLX-4bit (config only) moved to the Trash after 01-02 on 2026-12-23. Earlier scan results still name them
 - Ollama, 1: gemma4:12b
 - Confirmed by the scanner in 01-02 without differences. LM Studio: 148,980,272,651 bytes in 55 files (the "139 GB" in the brief are GiB),
   Ollama: 7,556,509,301 bytes in 6 files, nothing unassigned
