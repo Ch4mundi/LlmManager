@@ -1,24 +1,33 @@
-//! The local llama-server: its state, starting and stopping, and what every screen shows of it.
+//! The local models: what is loaded, starting and stopping, and what every screen shows of it.
 //!
 //! The state is asked for again and again instead of being remembered, because the terminal
-//! commands use the same server.
+//! commands, LM Studio and Ollama load models too.
 
+mod question;
 #[cfg(test)]
 pub mod tests;
+mod view;
 
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
-use llm_core::i18n::Texts;
-use llm_core::llama_server::{Cancel, Failure, LlamaServer, Outcome, Phase, Reason, State, Status};
+use llm_core::control::{
+    Cancel, Control, Failure, Occupant, Others, Outcome, Phase, Reason, Target,
+};
+use llm_core::i18n::{Language, Texts};
+use llm_core::llama_server::{State, Status};
+use llm_core::lm_studio;
 use llm_core::paths::Paths;
-use llm_core::registry::Entry;
+use llm_core::registry::{Entry, Registry, RegistryError, Runner};
 use tokio::sync::mpsc::unbounded_channel;
 use tokio::task::{JoinError, spawn_blocking};
 use tokio::time::sleep;
 
+use self::question::Consent;
+pub use self::question::ServerQuestion;
+pub use self::view::{Activity, End, Host, View, Views};
 use crate::models::ModelsState;
 use crate::state::{AppState, Screen};
 
@@ -32,11 +41,14 @@ const WATCH_WINDOW: &str = r#"
     await new Promise(() => {});
 "#;
 
-/// Which server to use and how often to ask for its state. Tests put their own one here.
+/// Which programs to use and how often to ask for their state. Tests put their own ones here.
 #[derive(Clone)]
 pub struct ServerAccess {
-    pub server: LlamaServer,
+    pub control: Control,
+    /// Between two looks at llama-server
     pub interval: Duration,
+    /// The same for LM Studio and Ollama. Longer, because they write every question into a log.
+    pub others_interval: Duration,
 }
 
 /// The state at the last look.
@@ -72,17 +84,17 @@ impl Seen {
     }
 }
 
-/// What the app itself is doing with the server right now.
+/// What the app itself is doing right now.
 #[derive(Debug, Clone)]
 pub enum Action {
     Start {
-        key: String,
+        entry: Entry,
         /// `None` while the files and the list are checked
         phase: Option<Phase>,
         loading_since: Option<Instant>,
         cancel: Cancel,
     },
-    Stop,
+    Stop(Target),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,6 +102,10 @@ pub enum Task {
     /// The key is unknown if somebody else has started the model and the log does not name it.
     Start(Option<String>),
     Stop,
+    /// The same in LM Studio
+    Unload,
+    /// Saving the chosen context after a start that has worked
+    Remember,
 }
 
 /// An error that stays visible until it is closed or something runs again.
@@ -101,66 +117,101 @@ pub struct Problem {
 
 #[derive(Clone, Copy)]
 pub struct ServerState {
-    server: Signal<LlamaServer>,
+    control: Signal<Control>,
+    models: ModelsState,
     pub seen: Signal<Option<Seen>>,
+    pub others: Signal<Option<Others>>,
     pub action: Signal<Option<Action>>,
     pub problem: Signal<Option<Problem>>,
     /// Key of a model that is too big: starting it needs a second click.
     pub question: Signal<Option<String>>,
+    /// Something is loaded that the app has not loaded itself.
+    pub consent: Signal<Option<Consent>>,
     /// Changes when an action begins or ends. A look that began before shows an old state.
     changes: Signal<u64>,
 }
 
 impl ServerState {
     /// Call inside a component, because the signals belong to the component that creates them.
-    pub fn new(server: LlamaServer) -> Self {
+    pub fn new(control: Control, models: ModelsState) -> Self {
         Self {
-            server: Signal::new(server),
+            control: Signal::new(control),
+            models,
             seen: Signal::new(None),
+            others: Signal::new(None),
             action: Signal::new(None),
             problem: Signal::new(None),
             question: Signal::new(None),
+            consent: Signal::new(None),
             changes: Signal::new(0),
         }
     }
 
-    pub fn port(self) -> u16 {
-        self.server.read().port()
+    pub fn llama_port(self) -> u16 {
+        self.control.read().llama_port()
     }
 
-    /// Looks at the server while the window is visible. Each look waits for the one before.
-    pub fn use_watcher(self, interval: Duration) {
+    pub fn lm_studio_port(self) -> u16 {
+        self.control.read().lm_studio_port()
+    }
+
+    /// Looks at the programs while the window is visible. Each look waits for the one before.
+    pub fn use_watcher(self, interval: Duration, others_interval: Duration) {
         let mut visible = use_signal(|| true);
+        // `None`: at the next look
+        let mut others_seen = use_signal(|| None::<Instant>);
         use_future(move || async move {
             let mut window = document::eval(WATCH_WINDOW);
             while let Ok(is_visible) = window.recv::<bool>().await {
                 debug!("window visible: {is_visible}");
+                if is_visible && !*visible.peek() {
+                    others_seen.set(None);
+                }
                 visible.set(is_visible);
             }
         });
         use_future(move || async move {
             loop {
                 if *visible.peek() && self.action.peek().is_none() {
-                    self.look().await;
+                    let is_due = |seen: Instant| seen.elapsed() >= others_interval;
+                    let with_others = others_seen.peek().is_none_or(is_due);
+                    if with_others {
+                        others_seen.set(Some(Instant::now()));
+                    }
+                    self.look(with_others).await;
                 }
                 sleep(interval).await;
             }
         });
     }
 
-    async fn look(self) {
+    async fn look(self, with_others: bool) {
         let changes = *self.changes.peek();
-        let server = self.server.peek().clone();
-        let status = spawn_blocking(move || server.status()).await;
+        let control = self.control.peek().clone();
+        let looked = spawn_blocking(move || {
+            let others = with_others.then(|| control.others());
+            (control.llama_status(), others)
+        });
+        let looked = looked.await;
         if *self.changes.peek() == changes {
-            self.show(status);
+            self.show(looked);
         }
     }
 
-    fn show(mut self, status: Result<Result<Status, Failure>, JoinError>) {
-        let status = status.unwrap_or_else(|error| Err(crashed(&error)));
-        let seen = Seen::new(status, self.seen.peek().as_ref());
+    fn show(mut self, looked: Result<Look, JoinError>) {
+        let (status, others) = looked.unwrap_or_else(|error| (Err(crashed(&error)), None));
         // Without a change, nothing has to be drawn again.
+        if others.is_some() && *self.others.peek() != others {
+            if let Some(others) = &others {
+                info!("{}", describe_others(others));
+            }
+            self.others.set(others);
+        }
+        self.show_llama_server(status);
+    }
+
+    fn show_llama_server(mut self, status: Result<Status, Failure>) {
+        let seen = Seen::new(status, self.seen.peek().as_ref());
         if self.seen.peek().as_ref() == Some(&seen) {
             return;
         }
@@ -183,29 +234,55 @@ impl ServerState {
 
     /// Starts the model, whatever is running now. Does nothing while something else is going on,
     /// so a double click starts it only once.
-    pub fn start(mut self, entry: Entry) {
+    pub fn start(self, entry: Entry) {
+        self.start_after(entry, Vec::new());
+    }
+
+    /// The user has said yes to the question.
+    pub fn agree(mut self) {
+        if self.action.peek().is_some() {
+            return;
+        }
+        let consent = self.consent.write().take();
+        match consent {
+            Some(Consent::Start(entry, agreed)) => self.start_after(entry, agreed),
+            Some(Consent::Unload(instance)) => self.stop_now(Target::LmStudio {
+                instance,
+                agreed: true,
+            }),
+            None => {}
+        }
+    }
+
+    fn start_after(mut self, entry: Entry, agreed: Vec<Occupant>) {
         if self.action.peek().is_some() {
             return;
         }
         let cancel = Cancel::default();
         self.begin(Action::Start {
-            key: entry.key.clone(),
+            entry: entry.clone(),
             phase: None,
             loading_since: None,
             cancel: cancel.clone(),
         });
-        let server = self.server.peek().clone();
+        let control = self.control.peek().clone();
         // Not `spawn`: the task would end together with the details that have the button.
         spawn_forever(async move {
-            let key = entry.key.clone();
-            info!("start of {key}");
+            let key = &entry.key;
+            info!("start of {key} with {} tokens", entry.context);
             let (sender, mut phases) = unbounded_channel();
-            let work = server.clone();
+            let work = control.clone();
+            let wanted = entry.clone();
             let start = spawn_blocking(move || {
-                work.start(&entry, &cancel, &|phase| {
+                let outcome = work.start(&wanted, &agreed, &cancel, &|phase| {
                     // Fails only if the window is gone, and then nobody needs to know.
                     let _ = sender.send(phase);
-                })
+                })?;
+                // The entries of llama-server are in the list already.
+                let is_new =
+                    outcome == Outcome::Ready && matches!(wanted.runner, Runner::LmStudio { .. });
+                let remembered = is_new.then(|| Registry::remember(work.paths(), &wanted));
+                Ok((outcome, remembered))
             });
             // Ends together with the start, because the sender is gone then.
             while let Some(new) = phases.recv().await {
@@ -219,52 +296,107 @@ impl ServerState {
                     match new {
                         Phase::Loading => *loading_since = Some(Instant::now()),
                         // The wait is counted down.
-                        Phase::Waiting { until } => *loading_since = Some(until),
-                        Phase::StoppingOther | Phase::CleaningUp => {}
+                        Phase::Waiting { until } | Phase::LateLoad { until } => {
+                            *loading_since = Some(until);
+                        }
+                        Phase::StoppingOther | Phase::StartingLmStudio | Phase::CleaningUp => {}
                     }
                 }
             }
             let result = start.await.unwrap_or_else(|error| Err(crashed(&error)));
+            let mut consent = None;
             let problem = match result {
-                Ok(outcome) => {
+                Ok((outcome, remembered)) => {
                     match outcome {
                         Outcome::Ready => info!("{key} is ready"),
                         Outcome::Cancelled => info!("start of {key} cancelled"),
                         Outcome::TakenOver => info!("start of {key} ended by someone else"),
+                        Outcome::Stopped => {}
+                        Outcome::Asks(occupants) => {
+                            info!("start of {key} needs a yes for {occupants:?}");
+                            consent = Some(Consent::Start(entry.clone(), occupants));
+                        }
                     }
-                    None
+                    self.remembered(&entry, remembered).await
                 }
                 Err(failure) => {
                     error!("start of {key} failed: {failure}");
                     Some(Problem {
-                        task: Task::Start(Some(key)),
+                        task: Task::Start(Some(key.clone())),
                         failure,
                     })
                 }
             };
-            self.finish(server, problem).await;
+            self.finish(control, problem).await;
+            self.consent.set(consent);
         });
     }
 
-    pub fn stop(mut self) {
+    /// Shows the new entry in the list. A context that cannot be saved is no reason to stop a model
+    /// that runs.
+    async fn remembered(
+        self,
+        entry: &Entry,
+        result: Option<Result<(), RegistryError>>,
+    ) -> Option<Problem> {
+        match result? {
+            Ok(()) => {
+                let is_known = self.models.list.peek().entries().contains(&entry);
+                if !is_known {
+                    let paths = self.control.peek().paths().clone();
+                    self.models.reload_list(paths).await;
+                }
+                None
+            }
+            Err(error) => {
+                error!("context of {} not saved: {error}", entry.key);
+                Some(Problem {
+                    task: Task::Remember,
+                    failure: Reason::System(error.to_string()).into(),
+                })
+            }
+        }
+    }
+
+    /// Stops what the window shows. Asks first if the app has not loaded it itself.
+    pub fn stop(mut self, target: Target) {
         if self.action.peek().is_some() {
             return;
         }
-        self.begin(Action::Stop);
-        let server = self.server.peek().clone();
+        match target {
+            Target::LmStudio { instance, .. } if !instance.is_own() => {
+                self.question.set(None);
+                self.consent.set(Some(Consent::Unload(instance)));
+            }
+            target => self.stop_now(target),
+        }
+    }
+
+    fn stop_now(mut self, target: Target) {
+        if self.action.peek().is_some() {
+            return;
+        }
+        self.begin(Action::Stop(target.clone()));
+        let control = self.control.peek().clone();
         spawn_forever(async move {
-            info!("stop");
-            let work = server.clone();
-            let stopped = spawn_blocking(move || work.stop()).await;
+            let task = match &target {
+                Target::LlamaServer => {
+                    info!("stop");
+                    Task::Stop
+                }
+                Target::LmStudio { instance, .. } => {
+                    info!("unload {:?}", instance.identifier);
+                    Task::Unload
+                }
+            };
+            let work = control.clone();
+            let stopped = spawn_blocking(move || work.stop(&target)).await;
             let stopped = stopped.unwrap_or_else(|error| Err(crashed(&error)));
             let problem = stopped.err().map(|failure| {
                 error!("stop failed: {failure}");
-                Problem {
-                    task: Task::Stop,
-                    failure,
-                }
+                Problem { task, failure }
             });
-            self.finish(server, problem).await;
+            self.finish(control, problem).await;
         });
     }
 
@@ -277,96 +409,28 @@ impl ServerState {
     fn begin(&mut self, action: Action) {
         *self.changes.write() += 1;
         self.question.set(None);
+        self.consent.set(None);
         self.problem.set(None);
         self.action.set(Some(action));
     }
 
     /// The new state is read before the action counts as finished, so the old one never appears
     /// in between.
-    async fn finish(mut self, server: LlamaServer, problem: Option<Problem>) {
-        let status = spawn_blocking(move || server.status()).await;
+    async fn finish(mut self, control: Control, problem: Option<Problem>) {
+        let looked = spawn_blocking(move || (control.llama_status(), Some(control.others())));
+        let looked = looked.await;
         *self.changes.write() += 1;
-        self.show(status);
+        self.show(looked);
         // The app knows better why its own start failed than a look at the log.
         if problem.is_some() {
             self.problem.set(problem);
         }
         self.action.set(None);
     }
-
-    /// Everything the window shows about the server, from the last look and the own action.
-    pub fn view(self, entries: &[&Entry]) -> View {
-        let seen = self.seen.read();
-        let status = seen.as_ref().map(|seen| &seen.status);
-        let mut view = match status {
-            None => View::new(Activity::Checking),
-            Some(Err(_)) => View::new(Activity::Unknown),
-            Some(Ok(status)) => {
-                let entry = status.entry(entries.iter().copied());
-                let alias = match &status.state {
-                    State::Ready { alias } => Some(alias.clone()),
-                    _ => None,
-                };
-                let key = entry.map(|entry| entry.key.clone());
-                let activity = match &status.state {
-                    State::Stopped => Activity::Stopped,
-                    State::Loading { .. } => Activity::Loading,
-                    State::Ready { .. } => Activity::Running,
-                    State::Silent => Activity::Silent,
-                    State::Crashed => Activity::Crashed,
-                    // The message with the reason can be closed. After that, nothing runs.
-                    State::Failed(_) => Activity::Stopped,
-                    State::Other => Activity::Other,
-                };
-                let runs = !matches!(activity, Activity::Stopped | Activity::Other);
-                View {
-                    name: key.clone().or(alias).filter(|_| runs),
-                    key: key.filter(|_| runs),
-                    since: seen.as_ref().and_then(|seen| seen.loading_since),
-                    ..View::new(activity)
-                }
-            }
-        };
-        if view.activity == Activity::Stopped
-            && let Some(problem) = self.problem.read().as_ref()
-            && let Task::Start(key) = &problem.task
-        {
-            view.activity = Activity::Failed;
-            view.name = key.clone();
-        }
-        match self.action.read().as_ref() {
-            None => view,
-            Some(Action::Stop) => View {
-                activity: Activity::Stopping,
-                is_own: true,
-                since: None,
-                ..view
-            },
-            Some(Action::Start {
-                key,
-                phase,
-                loading_since,
-                cancel,
-            }) => View {
-                activity: match phase {
-                    _ if cancel.is_cancelled() => Activity::Cancelling,
-                    Some(Phase::StoppingOther) => Activity::Switching,
-                    Some(Phase::Waiting { .. }) => Activity::Waiting,
-                    Some(Phase::CleaningUp) => Activity::Stopping,
-                    Some(Phase::Loading) | None => Activity::Loading,
-                },
-                name: Some(key.clone()),
-                key: Some(key.clone()),
-                // Everything else is short.
-                since: loading_since.filter(|_| {
-                    matches!(phase, Some(Phase::Loading | Phase::Waiting { .. }))
-                        && !cancel.is_cancelled()
-                }),
-                is_own: true,
-            },
-        }
-    }
 }
+
+/// llama-server, and from time to time all others
+type Look = (Result<Status, Failure>, Option<Others>);
 
 fn crashed(error: &JoinError) -> Failure {
     Reason::System(error.to_string()).into()
@@ -386,113 +450,46 @@ fn describe(status: &Status) -> String {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Activity {
-    Checking,
-    Unknown,
-    Stopped,
-    Failed,
-    Loading,
-    Switching,
-    /// Until launchd allows the next start
-    Waiting,
-    Stopping,
-    Cancelling,
-    Running,
-    Silent,
-    Crashed,
-    Other,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct View {
-    pub activity: Activity,
-    /// Key of the running entry, or the alias if there is no entry for it
-    pub name: Option<String>,
-    pub key: Option<String>,
-    /// Start of loading, or the end of the wait
-    pub since: Option<Instant>,
-    /// The app itself is starting or stopping something. Until that ends, nothing else can start.
-    pub is_own: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum End {
-    Stop,
-    Cancel,
-}
-
-impl View {
-    fn new(activity: Activity) -> Self {
-        Self {
-            activity,
-            name: None,
-            key: None,
-            since: None,
-            is_own: false,
+/// For the log of the app. Small embedding models are in it too.
+fn describe_others(others: &Others) -> String {
+    let lm_studio = match &others.lm_studio {
+        lm_studio::State::Closed => "not running".to_owned(),
+        lm_studio::State::Silent => "does not answer".to_owned(),
+        lm_studio::State::Unclear => "gives an unknown answer".to_owned(),
+        lm_studio::State::Running { loaded, .. } if loaded.is_empty() => {
+            "nothing loaded".to_owned()
         }
-    }
-
-    pub fn word(&self, texts: &Texts, port: u16) -> String {
-        match self.activity {
-            Activity::Checking => texts.server_checking,
-            Activity::Unknown => texts.server_unknown,
-            Activity::Stopped => texts.server_stopped,
-            Activity::Failed => texts.server_failed,
-            Activity::Loading => texts.server_loading,
-            Activity::Switching | Activity::Waiting => texts.server_switching,
-            Activity::Stopping => texts.server_stopping,
-            Activity::Cancelling => texts.server_cancelling,
-            Activity::Running => texts.server_running,
-            Activity::Silent => texts.server_silent,
-            Activity::Crashed => texts.server_crashed,
-            Activity::Other => return (texts.server_other)(port),
+        lm_studio::State::Running { loaded, .. } => {
+            let name = |i: &lm_studio::Instance| format!("{:?} ({:?})", i.identifier, i.context);
+            loaded.iter().map(name).collect::<Vec<_>>().join(", ")
         }
-        .to_owned()
-    }
-
-    /// Only the color of a dot. The word next to it says the same.
-    fn color(&self) -> &'static str {
-        match self.activity {
-            Activity::Running => "on",
-            Activity::Loading | Activity::Switching | Activity::Waiting => "working",
-            Activity::Stopping | Activity::Cancelling => "working",
-            Activity::Unknown | Activity::Failed | Activity::Silent | Activity::Crashed => "bad",
-            Activity::Checking | Activity::Stopped | Activity::Other => "off",
+    };
+    let ollama = match &others.ollama {
+        None => "gives an unknown answer".to_owned(),
+        Some(loaded) if loaded.is_empty() => "nothing loaded".to_owned(),
+        Some(loaded) => {
+            let names: Vec<&str> = loaded.iter().map(|model| model.name.as_str()).collect();
+            names.join(", ")
         }
-    }
-
-    /// Something of llama-server is there that a start would replace.
-    pub fn runs(&self) -> bool {
-        matches!(
-            self.activity,
-            Activity::Loading | Activity::Running | Activity::Silent | Activity::Crashed
-        )
-    }
-
-    /// How it can be ended right now.
-    pub fn end(&self) -> Option<End> {
-        match self.activity {
-            Activity::Loading | Activity::Switching | Activity::Waiting if self.is_own => {
-                Some(End::Cancel)
-            }
-            _ if self.runs() => Some(End::Stop),
-            _ => None,
-        }
-    }
+    };
+    format!("LM Studio: {lm_studio}; Ollama: {ollama}")
 }
 
 /// Stops or cancels, whatever fits. The same button in the sidebar and in the details.
 #[component]
 pub fn EndButton(end: End, name: Option<String>, near: Place) -> Element {
-    let texts = use_context::<AppState>().texts();
+    let state = use_context::<AppState>();
+    let texts = state.texts();
     let server = use_context::<ServerState>();
-    let (label, stop) = match end {
-        End::Stop => (texts.stop, true),
-        End::Cancel => (texts.cancel, false),
+    let mut screen = state.screen;
+    let (label, target) = match end {
+        End::Stop(target) => (texts.stop, Some(target)),
+        End::Cancel => (texts.cancel, None),
     };
     // "Stop" alone says too little without the lines around it.
-    let spoken = name.filter(|_| stop).map(|name| (texts.stop_key)(&name));
+    let spoken = name
+        .filter(|_| target.is_some())
+        .map(|name| (texts.stop_key)(&name));
 
     rsx! {
         button {
@@ -502,7 +499,14 @@ pub fn EndButton(end: End, name: Option<String>, near: Place) -> Element {
             aria_label: spoken,
             onclick: move |_| {
                 focus(near);
-                if stop { server.stop() } else { server.cancel() }
+                match target.clone() {
+                    Some(target) => server.stop(target),
+                    None => server.cancel(),
+                }
+                // The question is above the list of models.
+                if server.consent.peek().is_some() && *screen.peek() != Screen::Models {
+                    screen.set(Screen::Models);
+                }
             },
             {label}
         }
@@ -573,12 +577,24 @@ pub fn ServerStatus() -> Element {
     let mut screen = state.screen;
     let mut place: Place = use_signal(|| None);
 
-    let port = server.port();
-    let view = server.view(&models.list.read().entries());
+    let port = server.llama_port();
+    let Views {
+        main: view,
+        rest,
+        unclear,
+        ..
+    } = server.views(&models.list.read().entries());
     let why_unknown = match server.seen.read().as_ref().map(|seen| &seen.status) {
-        Some(Err(failure)) => Some(reason_text(&failure.reason, texts, &paths, port)),
+        Some(Err(failure)) if view.activity == Activity::Unknown => {
+            Some(reason_text(&failure.reason, state.language(), &paths, port))
+        }
         _ => None,
     };
+    // Only names: what can be done about it is in the details of the model.
+    let also_loaded = rest.iter().filter_map(|view| {
+        let name = view.name.as_deref().unwrap_or(texts.unknown);
+        Some((texts.also_loaded)(name, view.program()?.name()))
+    });
 
     rsx! {
         section {
@@ -593,6 +609,9 @@ pub fn ServerStatus() -> Element {
                 if let Some(name) = view.name.clone() {
                     p { class: "server-name", {name} }
                 }
+                if let Some(program) = view.program() {
+                    p { class: "server-name hint", {(texts.in_program)(program.name())} }
+                }
                 if let Some(reason) = why_unknown {
                     p { class: "hint", {reason} }
                 }
@@ -603,7 +622,18 @@ pub fn ServerStatus() -> Element {
             if let Some(end) = view.end() {
                 EndButton { end, name: view.name.clone(), near: place }
             }
-            if view.activity == Activity::Failed && screen() != Screen::Models {
+            div { role: "status", class: "also",
+                for line in also_loaded {
+                    p { class: "hint", {line} }
+                }
+                for program in unclear {
+                    p { class: "hint", {(texts.maybe_loaded)(program.name())} }
+                }
+            }
+            // The message or the question is above the list of models.
+            if (view.activity == Activity::Failed || server.consent.read().is_some())
+                && screen() != Screen::Models
+            {
                 button {
                     r#type: "button",
                     class: "button",
@@ -619,10 +649,11 @@ pub fn ServerStatus() -> Element {
 /// Why the last start or stop did not work, above the list of models.
 #[component]
 pub fn ServerProblem() -> Element {
-    let texts = use_context::<AppState>().texts();
+    let state = use_context::<AppState>();
+    let (language, texts) = (state.language(), state.texts());
     let paths = use_context::<Paths>();
     let server = use_context::<ServerState>();
-    let port = server.port();
+    let port = server.llama_port();
     let mut problem = server.problem;
 
     rsx! {
@@ -634,7 +665,11 @@ pub fn ServerProblem() -> Element {
                         p {
                             strong { {problem_title(task, texts)} }
                             " "
-                            {reason_text(&failure.reason, texts, &paths, port)}
+                            if *task == Task::Remember {
+                                {texts.why_not_remembered}
+                            } else {
+                                {reason_text(&failure.reason, language, &paths, port)}
+                            }
                         }
                         if let Some(lines) = technical_lines(failure) {
                             details {
@@ -668,6 +703,8 @@ fn problem_title(task: &Task, texts: &Texts) -> String {
         Task::Start(Some(key)) => (texts.start_failed)(key),
         Task::Start(None) => format!("{}.", texts.server_failed),
         Task::Stop => texts.stop_failed.to_owned(),
+        Task::Unload => texts.unload_failed.to_owned(),
+        Task::Remember => texts.not_remembered.to_owned(),
     }
 }
 
@@ -685,13 +722,14 @@ fn technical_lines(failure: &Failure) -> Option<String> {
 }
 
 /// What has happened and what helps.
-pub fn reason_text(reason: &Reason, texts: &Texts, paths: &Paths, port: u16) -> String {
+pub fn reason_text(reason: &Reason, language: Language, paths: &Paths, port: u16) -> String {
+    let texts = language.texts();
     match reason {
         Reason::NoAgent => texts.why_no_agent,
         Reason::AgentNotLoaded => texts.why_agent_not_loaded,
         Reason::System(_) => texts.why_system,
         Reason::Busy => texts.why_busy,
-        Reason::NotLlamaCpp => texts.mlx_soon,
+        Reason::NotLlamaCpp => texts.why_not_llama_cpp,
         Reason::FileMissing(path) => return (texts.why_file_missing)(&paths.short(path)),
         Reason::FileDamaged => texts.why_file_damaged,
         Reason::ListUnreadable(_) => texts.why_list_unreadable,
@@ -710,6 +748,18 @@ pub fn reason_text(reason: &Reason, texts: &Texts, paths: &Paths, port: u16) -> 
         Reason::TimedOut => texts.why_timed_out,
         Reason::WrongModel(alias) => return (texts.why_wrong_model)(alias),
         Reason::NotStopped => texts.why_not_stopped,
+        Reason::LmsMissing(path) => return (texts.why_lms_missing)(&paths.short(path)),
+        Reason::LmStudioNotStarted => texts.why_lm_studio_not_started,
+        Reason::LmStudioUnclear => texts.why_lm_studio_unclear,
+        Reason::UnknownToLmStudio(key) => return (texts.why_unknown_to_lm_studio)(key),
+        Reason::LmStudioFailed => texts.why_lm_studio_failed,
+        Reason::SmallerContext { wanted, found } => {
+            return (texts.why_smaller_context)(
+                &language.context(*wanted),
+                &language.context(*found),
+            );
+        }
+        Reason::NotUnloaded => texts.why_not_unloaded,
     }
     .to_owned()
 }

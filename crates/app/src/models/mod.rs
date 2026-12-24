@@ -1,6 +1,7 @@
 //! The Models screen: all models on this Mac with their memory verdict.
 
 mod actions;
+mod connection;
 mod details;
 mod files;
 mod list;
@@ -22,7 +23,7 @@ use self::details::Details;
 use self::list::ModelList;
 pub use self::state::ModelsState;
 use self::state::{ListProblem, ListState};
-use crate::server::ServerProblem;
+use crate::server::{ServerProblem, ServerQuestion};
 use crate::state::AppState;
 
 #[component]
@@ -36,6 +37,7 @@ pub fn ModelsScreen() -> Element {
         Header {}
         ListNotices {}
         ServerProblem {}
+        ServerQuestion {}
         match overview.as_ref() {
             None if (models.scan_failed)() => rsx! { ScanFailed {} },
             None => rsx! {

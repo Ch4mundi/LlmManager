@@ -3,21 +3,27 @@
 use std::time::Duration;
 
 use dioxus::prelude::{ReadableExt, WritableExt};
+use llm_core::control::{Cancel, Failure, Phase, Reason, Target};
 use llm_core::i18n::{DE, EN, Language, Texts};
-use llm_core::llama_server::{Cancel, Failure, Phase, Reason, State, Status};
+use llm_core::llama_server::{State, Status};
 use llm_core::memory::MemoryLimit;
 use llm_core::overview::Overview;
+use llm_core::registry::{Entry, Registry};
 use llm_core::scan::scan;
 
 use self::fake_launchd::{FakeLaunchd, Run, World};
 use super::{Action, Problem, Seen, ServerState, Task, clock};
 use crate::state::Screen;
-use crate::testing::{GB, TestApp, TestHome, home_with_entries, shows, text_of};
+use crate::testing::{GB, Programs, TestApp, TestHome, home_with_entries, shows, text_of};
 
 // The tests of llm-core use all of it.
 #[allow(dead_code)]
 #[path = "../../../core/tests/support/fake_launchd.rs"]
 mod fake_launchd;
+#[allow(dead_code)]
+#[path = "../../../core/tests/support/fake_lm_studio.rs"]
+mod fake_lm_studio;
+mod lm_studio;
 
 const SMALL: &str = "lmstudio:unsloth/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf";
 const TIGHT: &str = "lmstudio:unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-Q4_K_XL.gguf";
@@ -63,10 +69,15 @@ fn ready(alias: &str) -> State {
     }
 }
 
-fn starting(key: &str, phase: Phase) -> Option<Action> {
+fn entry(home: &TestHome, key: &str) -> Entry {
+    let registry = Registry::load(&home.paths).unwrap().unwrap();
+    registry.get(key).unwrap().clone()
+}
+
+fn starting(home: &TestHome, key: &str, phase: Phase) -> Option<Action> {
     let loading_since = (phase == Phase::Loading).then(std::time::Instant::now);
     Some(Action::Start {
-        key: key.to_owned(),
+        entry: entry(home, key),
         phase: Some(phase),
         loading_since,
         cancel: Cancel::default(),
@@ -74,9 +85,9 @@ fn starting(key: &str, phase: Phase) -> Option<Action> {
 }
 
 /// launchd refuses to start the server for another 24 seconds.
-fn waiting(key: &str) -> Option<Action> {
+fn waiting(home: &TestHome, key: &str) -> Option<Action> {
     let until = std::time::Instant::now() + Duration::from_secs(24);
-    let mut action = starting(key, Phase::Waiting { until });
+    let mut action = starting(home, key, Phase::Waiting { until });
     if let Some(Action::Start { loading_since, .. }) = &mut action {
         *loading_since = Some(until);
     }
@@ -185,28 +196,28 @@ fn every_state_has_its_words_and_buttons() {
 
         // The app itself is busy.
         let old = || seen(ready("qwen4-35b-a3b"), "qwen4");
-        let (parts, _) = show(old(), starting("qwen3.5", Phase::StoppingOther));
+        let (parts, _) = show(old(), starting(&home, "qwen3.5", Phase::StoppingOther));
         let word = texts.server_switching;
         let expected = format!("{server} {word} qwen3.5 {}", texts.cancel);
         assert_eq!(parts.sidebar, expected);
         assert_eq!(parts.controls, format!("{word} {}", texts.cancel));
-        let (parts, _) = show(old(), waiting("qwen3.5"));
+        let (parts, _) = show(old(), waiting(&home, "qwen3.5"));
         let expected = format!("{word} 0:24 {} {}", texts.cancel, texts.waiting_hint);
         assert_eq!(parts.controls, expected);
-        let (parts, _) = show(old(), starting("qwen3.5", Phase::Loading));
+        let (parts, _) = show(old(), starting(&home, "qwen3.5", Phase::Loading));
         let word = texts.server_loading;
         assert_eq!(parts.controls, format!("{word} 0:00 {}", texts.cancel));
-        let (parts, _) = show(old(), starting("qwen3.5", Phase::CleaningUp));
+        let (parts, _) = show(old(), starting(&home, "qwen3.5", Phase::CleaningUp));
         assert_eq!(parts.controls, texts.server_stopping);
-        let (parts, _) = show(old(), Some(Action::Stop));
+        let (parts, _) = show(old(), Some(Action::Stop(Target::LlamaServer)));
         let word = texts.server_stopping;
         assert_eq!(parts.sidebar, format!("{server} {word} qwen4"));
-        let (parts, html) = show(old(), starting("qwen4", Phase::Loading));
+        let (parts, html) = show(old(), starting(&home, "qwen4", Phase::Loading));
         let hint = (texts.other_is_busy)("qwen4");
         assert_eq!(parts.controls, format!("{} {hint}", texts.switch));
         assert!(html.contains("disabled"));
         let (parts, _) = show(old(), {
-            let action = starting("qwen3.5", Phase::Loading);
+            let action = starting(&home, "qwen3.5", Phase::Loading);
             if let Some(Action::Start { cancel, .. }) = &action {
                 cancel.cancel();
             }
@@ -296,19 +307,30 @@ fn every_reason_has_a_text_in_both_languages() {
         Reason::TimedOut,
         Reason::WrongModel("x".into()),
         Reason::NotStopped,
+        Reason::LmsMissing(file()),
+        Reason::LmStudioNotStarted,
+        Reason::LmStudioUnclear,
+        Reason::UnknownToLmStudio("x".into()),
+        Reason::LmStudioFailed,
+        Reason::SmallerContext {
+            wanted: 65_536,
+            found: 8192,
+        },
+        Reason::NotUnloaded,
     ];
-    let text = |reason: &Reason, texts| super::reason_text(reason, texts, &home.paths, 8080);
+    let text = |reason: &Reason, language| super::reason_text(reason, language, &home.paths, 8080);
     for reason in &reasons {
-        let [german, english] = [&DE, &EN].map(|texts| text(reason, texts));
+        let languages = [Language::German, Language::English];
+        let [german, english] = languages.map(|language| text(reason, language));
         assert_ne!(german, english);
         for text in [german, english] {
             // What happened and what helps
             assert!(text.ends_with('.') && text.len() > 30, "{text}");
         }
     }
-    let differs = text(&reasons[9], &EN);
+    let differs = text(&reasons[9], Language::English);
     assert!(differs.contains("(LLM_CTX, LLM_EXTRA)"), "{differs}");
-    let missing = text(&reasons[5], &DE);
+    let missing = text(&reasons[5], Language::German);
     assert!(missing.contains("~/.lmstudio/models/a.gguf"), "{missing}");
 }
 
@@ -322,7 +344,7 @@ fn models_without_a_button_say_why() {
             parts(&html).controls
         };
         assert_eq!(controls(NO_ENTRY), texts.gguf_soon);
-        assert_eq!(controls(MLX), texts.mlx_soon);
+        assert_eq!(controls(MLX), texts.mlx_without_key);
     }
 }
 
@@ -346,7 +368,9 @@ fn one_button_for_each_entry() {
     assert_eq!(controls, "Switch to qwen3.8 Switch to qwen3.8-mtp");
     // The verdict "Tight" does not ask, it only informs while the model loads.
     let html = app.change_server(|mut server| {
-        server.action.set(starting("qwen3.8", Phase::Loading));
+        server
+            .action
+            .set(starting(&home, "qwen3.8", Phase::Loading));
     });
     let controls = parts(&html).controls;
     assert!(controls.contains(EN.tight_hint), "{controls}");
@@ -394,7 +418,12 @@ impl Mac {
         .map(|(key, alias)| (key.to_owned(), alias.to_owned()))
         .into();
         let interval = Duration::from_millis(20);
-        let mut app = TestApp::with_server(paths, language, &fake.launchctl, fake.port, interval);
+        let programs = Programs {
+            launchctl: fake.launchctl.clone(),
+            llama_port: fake.port,
+            ..Programs::default()
+        };
+        let mut app = TestApp::with_programs(paths, language, programs, interval);
         app.settle();
         with_fixed_limit(&mut app);
         Self { fake, app, home }
@@ -429,7 +458,9 @@ fn start_switch_and_stop_with_clicks() {
     let html = mac.wait_for_sidebar("Läuft qwen3.8-mtp Stoppen");
     assert!(parts(&html).list.contains("Qwen3.8-27B Läuft"));
 
-    let html = mac.app.change_server(ServerState::stop);
+    let html = mac
+        .app
+        .change_server(|server| server.stop(Target::LlamaServer));
     assert!(parts(&html).sidebar.contains("Wird gestoppt"));
     mac.wait_for_sidebar("Gestoppt");
     let calls = mac.fake.world().calls.clone();
@@ -447,7 +478,7 @@ fn a_double_click_starts_only_once() {
         server.start(entry.clone());
         server.start(entry);
         server.start(other);
-        server.stop();
+        server.stop(Target::LlamaServer);
     });
     mac.app.wait_for(|_| mac.fake.world().pid.is_some());
     mac.app.change_server(ServerState::cancel);
@@ -611,16 +642,16 @@ pub fn preview(language: Language, write: impl Fn(&str, &str)) {
     page("20-stopped", Some(SMALL), stopped(), None, None);
     page("21-stopped-no-details", None, stopped(), None, None);
     page("22-two-entries", Some(TIGHT), stopped(), None, None);
-    let own = starting("qwen3.8", Phase::Loading);
+    let own = starting(&home, "qwen3.8", Phase::Loading);
     page("23-loading", Some(TIGHT), stopped(), own, None);
     page("24-loading-from-terminal", Some(TIGHT), loading, None, None);
     page("25-ready", Some(SMALL), running(), None, None);
     page("26-ready-other-model", Some(TIGHT), running(), None, None);
-    let own = starting("qwen3.8", Phase::StoppingOther);
+    let own = starting(&home, "qwen3.8", Phase::StoppingOther);
     page("27-switching", Some(TIGHT), running(), own, None);
-    let own = waiting("qwen3.8");
+    let own = waiting(&home, "qwen3.8");
     page("27b-waiting", Some(TIGHT), stopped(), own, None);
-    let own = Some(Action::Stop);
+    let own = Some(Action::Stop(Target::LlamaServer));
     page("28-stopping", Some(SMALL), running(), own, None);
     page("29-failed", Some(TIGHT), stopped(), None, Some(failure()));
     let other = seen(State::Other, "qwen3.5");
@@ -645,6 +676,8 @@ pub fn preview(language: Language, write: impl Fn(&str, &str)) {
     let html = app.change_server(|mut server| server.problem.set(Some(long)));
     let open = html.replacen("<details>", "<details open>", 1);
     write("35-least-space", &open);
+
+    lm_studio::preview(language, write);
 }
 
 #[test]

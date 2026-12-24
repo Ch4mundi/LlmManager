@@ -73,6 +73,11 @@ impl Paths {
         self.scripts.join("llm-models.zsh")
     }
 
+    /// The command line tool of LM Studio
+    pub fn lms(&self) -> PathBuf {
+        self.home.join(".lmstudio/bin/lms")
+    }
+
     /// The script with which launchd starts llama-server
     pub fn llama_serve(&self) -> PathBuf {
         self.scripts.join("llama-serve")
@@ -108,6 +113,7 @@ mod tests {
             &paths.settings_file(),
             &paths.models_file(),
             &paths.zsh_list(),
+            &paths.lms(),
             &paths.llama_serve(),
             &paths.selected_file(),
             &paths.control_lock(),

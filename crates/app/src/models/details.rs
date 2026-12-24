@@ -7,11 +7,12 @@ use llm_core::i18n::Texts;
 use llm_core::memory::{
     DEFAULT_CONTEXT, EstimateKind, Judgement, Verdict, WhyUnknown, context_choices,
 };
-use llm_core::model::{Model, Source, Status};
+use llm_core::model::{Format, Model, Source, Status};
 use llm_core::overview::{Configured, judge};
 use llm_core::paths::Paths;
 use tokio::task::spawn_blocking;
 
+use super::connection::Connection;
 use super::files::Files;
 use super::start::Controls;
 use super::state::{ListState, ModelsState};
@@ -60,6 +61,7 @@ pub fn Details(id: String) -> Element {
                 role: "group",
                 aria_labelledby: "details-title",
                 tabindex: "0",
+                Connection { id: id.clone() }
                 if let Some(path) = model.location() {
                     Actions { path: path.to_owned() }
                 }
@@ -138,7 +140,10 @@ fn Actions(path: PathBuf) -> Element {
     }
 }
 
-fn succeeded(action: &str, result: Result<std::io::Result<()>, tokio::task::JoinError>) -> bool {
+pub(super) fn succeeded(
+    action: &str,
+    result: Result<std::io::Result<()>, tokio::task::JoinError>,
+) -> bool {
     match result {
         Ok(Ok(())) => true,
         Ok(Err(error)) => {
@@ -396,6 +401,9 @@ fn Entries(id: String) -> Element {
         _ if !entries.is_empty() => None,
         _ if model.source == Source::Ollama => Some(texts.ollama_only_listed),
         ListState::Reading => Some(texts.reading_list),
+        ListState::Open(_) if model.format == Format::Mlx && model.lms_key.is_some() => {
+            Some(texts.mlx_without_entry)
+        }
         ListState::Open(_) => Some(texts.no_list_entry),
         // The message above the list already says it.
         ListState::Failed { .. } => return rsx! {},
@@ -412,7 +420,7 @@ fn Entries(id: String) -> Element {
                     key: "{configured.entry.key}",
                     title: configured.entry.key.clone(),
                     is_default: configured.is_default,
-                    alias: configured.entry.alias.clone(),
+                    alias: configured.entry.model_name(),
                     context: language.number(configured.entry.context),
                     flags: configured.entry.extra_flags.clone(),
                     description: configured.entry.description.clone(),

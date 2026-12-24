@@ -313,8 +313,8 @@ fn evaluate(path: &Path, home: &Path, timeout: Duration) -> Result<Values, Impor
     parse(&bytes).map_err(|detail| ImportError::Unexpected { path, detail })
 }
 
-/// Reads in the background, because a full pipe would block zsh.
-fn collect(stream: Option<impl Read + Send + 'static>) -> Receiver<Vec<u8>> {
+/// Reads in the background, because a full pipe would block the program.
+pub(crate) fn collect(stream: Option<impl Read + Send + 'static>) -> Receiver<Vec<u8>> {
     let (sender, receiver) = mpsc::channel();
     if let Some(stream) = stream {
         thread::spawn(move || {

@@ -4,12 +4,14 @@
 //! checked before saving and after loading, so the rest of the app can rely on them.
 
 use std::collections::HashSet;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use serde::{Deserialize, Serialize};
 
 use crate::atomic_file;
+use crate::lm_studio::OWN_PREFIX;
 use crate::model::Model;
 use crate::paths::Paths;
 
@@ -28,7 +30,7 @@ pub struct Entry {
     /// Short name for the terminal: `llm-start <key>`
     pub key: String,
     pub runner: Runner,
-    /// Name of the model for programs that use the server
+    /// Name of the model for programs that use the server, see [`Entry::model_name`]
     pub alias: String,
     pub context: u64,
     pub extra_flags: Vec<String>,
@@ -56,6 +58,48 @@ impl Entry {
         match &self.runner {
             Runner::LlamaCpp { file } => !file.is_file(),
             Runner::LmStudio { .. } => false,
+        }
+    }
+
+    /// For a model of LM Studio that has no entry yet. `taken` are the keys that already exist.
+    pub fn for_lm_studio(lms_key: &str, context: u64, taken: &[&str]) -> Self {
+        // `qwen/qwen3-vl-8b` becomes `qwen3-vl-8b`.
+        let name = lms_key.rsplit('/').next().unwrap_or(lms_key);
+        let name: String = name
+            .to_lowercase()
+            .chars()
+            .map(|c| match c {
+                'a'..='z' | '0'..='9' | '.' | '_' | '-' => c,
+                _ => '-',
+            })
+            .collect();
+        let name = name.trim_start_matches(['.', '_', '-']);
+        let name = if name.is_empty() { "mlx" } else { name };
+        let mut key = name.to_owned();
+        let mut number = 2;
+        while taken.contains(&key.as_str()) {
+            key = format!("{name}-{number}");
+            number += 1;
+        }
+        Self {
+            alias: key.clone(),
+            key,
+            runner: Runner::LmStudio {
+                lms_key: lms_key.to_owned(),
+            },
+            context,
+            extra_flags: Vec::new(),
+            description: String::new(),
+            notes: String::new(),
+        }
+    }
+
+    /// What other programs have to send as the name of the model. In LM Studio, the name also
+    /// tells which models the app has loaded.
+    pub fn model_name(&self) -> String {
+        match &self.runner {
+            Runner::LlamaCpp { .. } => self.alias.clone(),
+            Runner::LmStudio { .. } => format!("{OWN_PREFIX}{}", self.alias),
         }
     }
 
@@ -135,6 +179,28 @@ struct EntryFile {
     description: String,
     #[serde(default)]
     notes: String,
+}
+
+/// One entry in the way in which it is written at the end of the file
+#[derive(Serialize)]
+struct NewEntryFile {
+    models: [EntryFile; 1],
+}
+
+/// Where the number behind `context` is in the text of the file.
+fn context_range(text: &str, key: &str) -> Option<Range<usize>> {
+    #[derive(Deserialize)]
+    struct Places {
+        models: Vec<Place>,
+    }
+    #[derive(Deserialize)]
+    struct Place {
+        key: String,
+        context: toml::Spanned<u64>,
+    }
+    let places: Places = toml::from_str(text).ok()?;
+    let place = places.models.into_iter().find(|place| place.key == key)?;
+    Some(place.context.span())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -250,6 +316,64 @@ impl Registry {
         };
         let text = toml::to_string_pretty(&file)?;
         let path = paths.models_file();
+        atomic_file::write(&path, text.as_bytes())
+            .map_err(|source| RegistryError::Write { path, source })
+    }
+
+    /// Saves the context of `entry`, or the whole entry if the list does not have it yet.
+    ///
+    /// Everything else in the file stays as it is, also comments, and changes that were made with
+    /// an editor since the app has read it.
+    pub fn remember(paths: &Paths, entry: &Entry) -> Result<(), RegistryError> {
+        let path = paths.models_file();
+        let mut registry = match Self::load(paths)? {
+            Some(registry) => registry,
+            // Without the import, a new file would hide the models of the terminal commands.
+            None if paths.zsh_list().exists() => {
+                let source = io::ErrorKind::NotFound.into();
+                return Err(RegistryError::Read { path, source });
+            }
+            None => Self::default(),
+        };
+        let known = registry.entries.iter_mut().find(|e| e.key == entry.key);
+        let is_new = match known {
+            Some(known) if known.context == entry.context => return Ok(()),
+            Some(known) => {
+                known.context = entry.context;
+                false
+            }
+            None => {
+                registry.entries.push(entry.clone());
+                true
+            }
+        };
+        registry.validate()?;
+        // There is no file yet, or one with an empty list, which cannot be continued.
+        if is_new && registry.entries.len() == 1 {
+            return registry.save(paths);
+        }
+
+        let mut text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(source) => return Err(RegistryError::Read { path, source }),
+        };
+        if is_new {
+            let block = NewEntryFile {
+                models: [EntryFile::from(entry)],
+            };
+            text.push_str(if text.ends_with('\n') { "\n" } else { "\n\n" });
+            text.push_str(&toml::to_string_pretty(&block)?);
+        } else if let Some(range) = context_range(&text, &entry.key) {
+            text.replace_range(range, &entry.context.to_string());
+        }
+        // The file may be written by hand in a way that this does not expect. Then it stays as
+        // it is.
+        if Self::from_bytes(&path, text.as_bytes())? != registry {
+            return Err(RegistryError::Damaged {
+                path,
+                message: "the entry cannot be changed without changing others".to_owned(),
+            });
+        }
         atomic_file::write(&path, text.as_bytes())
             .map_err(|source| RegistryError::Write { path, source })
     }
@@ -487,6 +611,122 @@ two"""
             load_text(&twice),
             Err(RegistryError::Invalid(InvalidEntry::DuplicateKey(_)))
         ));
+    }
+
+    fn mlx(lms_key: &str, context: u64) -> Entry {
+        Entry::for_lm_studio(lms_key, context, &["b", "b-2"])
+    }
+
+    #[test]
+    fn a_new_entry_for_lm_studio() {
+        for (lms_key, key) in [
+            ("qwen/qwen3-vl-8b", "qwen3-vl-8b"),
+            ("Community/Gemma 4 (QAT)@4bit", "gemma-4--qat--4bit"),
+            ("maker/-x", "x"),
+            ("maker/ü", "mlx"),
+            ("a/b", "b-3"),
+        ] {
+            let entry = mlx(lms_key, 65_536);
+            assert_eq!((&*entry.key, &*entry.alias), (key, key));
+            assert_eq!(entry.model_name(), format!("llm-manager/{key}"));
+            entry.validate().unwrap();
+        }
+        assert_eq!(entry("a").model_name(), "a-alias");
+    }
+
+    #[test]
+    fn remembering_keeps_everything_else() {
+        let (_root, paths) = temp_paths();
+        fs::create_dir_all(&paths.app_support).unwrap();
+        let before = r#"# my models
+version = 1
+default = 'a' # good
+
+[[models]]
+key = 'a'
+runner = "llama_cpp"
+file = "/context = 1"
+alias = 'a'
+context   =   65_536 # tokens
+notes = '''
+context = 1
+'''
+# end"#;
+        fs::write(paths.models_file(), before).unwrap();
+        let text = || fs::read_to_string(paths.models_file()).unwrap();
+
+        let entry = mlx("qwen/qwen3-vl-8b", 65_536);
+        Registry::remember(&paths, &entry).unwrap();
+        let block = r#"
+
+[[models]]
+key = "qwen3-vl-8b"
+runner = "lm_studio"
+lms_key = "qwen/qwen3-vl-8b"
+alias = "qwen3-vl-8b"
+context = 65536
+"#;
+        let added = text();
+        assert!(added.starts_with(&format!("{before}{block}")), "{added}");
+        Registry::remember(&paths, &entry).unwrap();
+        assert_eq!(text(), added);
+
+        let smaller = Entry {
+            context: 8192,
+            ..entry
+        };
+        Registry::remember(&paths, &smaller).unwrap();
+        assert_eq!(text(), added.replace("context = 65536", "context = 8192"));
+        let first = Registry::load(&paths).unwrap().unwrap().entries.remove(0);
+        let first = Entry {
+            context: 9,
+            ..first
+        };
+        Registry::remember(&paths, &first).unwrap();
+        let expected = before.replace("65_536 # tokens", "9 # tokens");
+        assert!(text().starts_with(&expected), "{}", text());
+        assert_eq!(fs::read_dir(&paths.app_support).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn remembering_without_a_usable_list() {
+        let entry = mlx("a/x", 65_536);
+        let (_root, paths) = temp_paths();
+        let only = Registry {
+            default_key: None,
+            entries: vec![entry.clone()],
+        };
+        Registry::remember(&paths, &entry).unwrap();
+        assert_eq!(Registry::load(&paths).unwrap().as_ref(), Some(&only));
+        Registry::default().save(&paths).unwrap();
+        Registry::remember(&paths, &entry).unwrap();
+        assert_eq!(Registry::load(&paths).unwrap(), Some(only));
+
+        // The list of the terminal commands was not imported yet.
+        fs::remove_file(paths.models_file()).unwrap();
+        fs::create_dir_all(paths.zsh_list().parent().unwrap()).unwrap();
+        fs::write(paths.zsh_list(), "").unwrap();
+        assert!(Registry::remember(&paths, &entry).is_err());
+        assert!(!paths.models_file().exists());
+
+        // Damaged, and a list that cannot be continued at its end
+        let inline = "version = 1\nmodels = [{key = 'a', runner = 'llama_cpp', file = '/a', \
+                      alias = 'a', context = 1}]\n";
+        for text in ["version = 1\nmodels = 5\n", inline] {
+            fs::write(paths.models_file(), text).unwrap();
+            let error = Registry::remember(&paths, &entry).unwrap_err();
+            assert!(matches!(error, RegistryError::Damaged { .. }), "{error}");
+            assert_eq!(fs::read_to_string(paths.models_file()).unwrap(), text);
+        }
+        // But its numbers can be changed.
+        let bigger = Registry::load(&paths).unwrap().unwrap().entries.remove(0);
+        let bigger = Entry {
+            context: 2,
+            ..bigger
+        };
+        Registry::remember(&paths, &bigger).unwrap();
+        let text = fs::read_to_string(paths.models_file()).unwrap();
+        assert_eq!(text, inline.replace("context = 1", "context = 2"));
     }
 
     #[test]

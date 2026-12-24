@@ -139,6 +139,21 @@ input {
   margin: 0;
 }
 
+/* Names of models can be longer than the sidebar is wide. */
+.server p {
+  overflow-wrap: anywhere;
+}
+
+.also {
+  display: grid;
+  gap: 4px;
+}
+
+/* Always there for screen readers, but without a gap of its own */
+.also:empty {
+  margin-top: -4px;
+}
+
 .server h2 {
   color: var(--text-soft);
   font-size: 11px;
@@ -189,7 +204,6 @@ input {
 .server-name,
 .server .elapsed {
   padding-left: 13px;
-  overflow-wrap: anywhere;
 }
 
 .elapsed {
@@ -761,6 +775,16 @@ fieldset .hint {
   margin-top: 10px;
 }
 
+/* It comes first, right below the line of the part that stays. */
+.details .connection {
+  margin-top: 0;
+  border-top: 0;
+}
+
+.connection + .actions {
+  margin-top: 16px;
+}
+
 .actions p {
   color: var(--text-soft);
   font-size: 12px;
@@ -922,6 +946,37 @@ fieldset .hint {
 .facts dd {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+/* The name is above, so the address fits into one line. */
+.connection .facts div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+}
+
+.copyable {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.copyable code {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.copyable [role="status"] {
+  flex-basis: 100%;
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
+/* Always there for screen readers, but without a line of its own */
+.copyable [role="status"]:empty {
+  position: absolute;
 }
 
 .entry {

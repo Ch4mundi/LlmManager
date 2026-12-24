@@ -1,13 +1,15 @@
 //! The buttons that start, switch and stop a model, at the top of its details.
 
 use dioxus::prelude::*;
-use llm_core::memory::Verdict;
-use llm_core::model::{Format, Source, Status};
-use llm_core::overview::judge;
-use llm_core::registry::Runner;
+use llm_core::memory::{Verdict, default_context};
+use llm_core::model::{Format, Model, Source, Status};
+use llm_core::overview::{StartList, judge};
+use llm_core::registry::{Entry, Runner};
 
 use super::state::{ListState, ModelsState};
-use crate::server::{Activity, Elapsed, EndButton, Place, ServerState, focus, focus_on};
+use crate::server::{
+    Activity, Elapsed, EndButton, Host, Place, ServerState, View, focus, focus_on,
+};
 use crate::state::AppState;
 
 #[component]
@@ -36,60 +38,84 @@ pub fn Controls(id: String) -> Element {
     let ListState::Open(start_list) = &*list else {
         return rsx! {};
     };
-    if model.status != Status::Ready || model.source == Source::Ollama {
+    if model.status != Status::Ready {
         return rsx! {};
     }
-    let entries: Vec<_> = start_list.entries_for(model).collect();
-    let can_start = |runner: &Runner| matches!(runner, Runner::LlamaCpp { .. });
-    if !entries.iter().any(|c| can_start(&c.entry.runner)) {
-        let soon = match model.format {
-            Format::Gguf => texts.gguf_soon,
-            Format::Mlx => texts.mlx_soon,
-        };
-        return rsx! {
-            div { class: "control", p { class: "hint", {soon} } }
+    let views = server.views(&list.entries());
+    let mine = views.of(model);
+    if model.source == Source::Ollama {
+        return match &mine[..] {
+            [] => rsx! {},
+            [view, ..] => rsx! {
+                div { class: "control",
+                    div { class: "running",
+                        span { class: "running-word", {view.word(texts, 0)} }
+                    }
+                    p { class: "hint", {(texts.ollama_hint)(&model.name)} }
+                }
+            },
         };
     }
 
-    let view = server.view(&list.entries());
-    let is_running = |key: &str| view.key.as_deref() == Some(key);
-    let mine = entries.iter().find(|c| is_running(&c.entry.key));
-    let others: Vec<_> = entries
+    let chosen_context = models.selection.read().as_ref().map(|s| s.context);
+    let candidates = candidates(start_list, model, chosen_context);
+    let entries = candidates.len();
+    let others: Vec<_> = candidates
         .iter()
-        .filter(|c| can_start(&c.entry.runner) && !is_running(&c.entry.key))
+        .filter(|candidate| !mine.iter().any(|view| candidate.is_running(view)))
         .collect();
-    // Without the state, nobody knows what a start would replace.
-    let knows = !matches!(view.activity, Activity::Checking | Activity::Unknown);
-    let can_start_now = knows && !view.is_own && view.activity != Activity::Other;
-    let judged =
-        |context| move |configured| judge(model, Some(configured), context, overview.limit());
+    let can_start_now = |candidate: &Candidate| {
+        let knows = match (candidate.is_lm_studio(), views.llama) {
+            // Without the state, nobody knows what a start would replace.
+            (_, Activity::Checking) => false,
+            // LM Studio works without llama-server and its port.
+            (true, _) => true,
+            (false, activity) => !matches!(activity, Activity::Unknown | Activity::Other),
+        };
+        knows && !views.main.is_own
+    };
+    let judged = |entry: &Entry| {
+        let configured = start_list.entry_or_main(model, Some(&entry.key));
+        judge(model, configured, entry.context, overview.limit())
+    };
 
     let asked = question.read().clone();
     let asked = others
         .iter()
-        .find(|c| can_start_now && Some(&c.entry.key) == asked.as_ref());
-    let chosen_context = models.selection.read().as_ref().map(|s| s.context);
-    // The context above the calculation only changes the calculation.
-    let other_context = others
-        .iter()
-        .map(|c| c.entry.context)
-        .find(|context| can_start_now && Some(*context) != chosen_context);
-    let is_tight = mine.is_some_and(|c| {
-        view.is_own
-            && view.activity == Activity::Loading
-            && judged(c.entry.context)(c).verdict == Verdict::Tight
+        .find(|c| can_start_now(c) && Some(&c.entry.key) == asked.as_ref());
+    // What the context above the calculation means: nothing for llama-server, whose entry decides.
+    let context_hint = others.iter().filter(|c| can_start_now(c)).find_map(|c| {
+        let context = language.context(c.entry.context);
+        if c.is_lm_studio() {
+            Some((texts.starts_with_chosen)(&context))
+        } else {
+            (Some(c.entry.context) != chosen_context).then(|| (texts.starts_with_context)(&context))
+        }
     });
+    let is_tight = |view: &View| {
+        let loads = view.is_own && view.activity == Activity::Loading;
+        let entry = view.entry.as_ref().filter(|_| loads);
+        entry.is_some_and(|entry| judged(entry).verdict == Verdict::Tight)
+    };
+    let in_lm_studio = |view: &&View| matches!(view.host, Host::LmStudio(Some(_)));
+    let is_in_lm_studio = mine.iter().any(in_lm_studio);
+    let cannot_start = match model.format {
+        _ if !candidates.is_empty() => None,
+        Format::Gguf => Some(texts.gguf_soon),
+        Format::Mlx => Some(texts.mlx_without_key),
+    };
+    let needs_port = others.iter().any(|candidate| !candidate.is_lm_studio());
 
     rsx! {
         div {
             class: "control",
             tabindex: "-1",
             onmounted: move |event| place.set(Some(event.data())),
-            if let Some(mine) = mine {
+            for view in mine.iter() {
                 div { class: "running",
-                    span { class: "running-word", {view.word(texts, server.port())} }
-                    if entries.len() > 1 {
-                        code { {mine.entry.key.clone()} }
+                    span { class: "running-word", {view.word(texts, server.llama_port())} }
+                    if let Some(entry) = view.entry.as_ref().filter(|_| entries > 1) {
+                        code { {entry.key.clone()} }
                     }
                     if let Some(since) = view.since {
                         Elapsed { since }
@@ -99,12 +125,27 @@ pub fn Controls(id: String) -> Element {
                         EndButton { end, name: view.name.clone(), near: place }
                     }
                 }
+                if view.activity == Activity::Waiting {
+                    p { class: "hint", {texts.waiting_hint} }
+                }
+                if view.activity == Activity::LateLoad {
+                    p { class: "hint", {texts.late_load_hint} }
+                }
+                if let Host::LmStudio(Some(instance)) = &view.host && !instance.is_own() {
+                    p { class: "hint",
+                        {texts.not_from_app}
+                        if instance.identifier.is_none() {
+                            " "
+                            {texts.unload_it_there}
+                        }
+                    }
+                }
+                if is_tight(view) {
+                    p { class: "hint", {texts.tight_hint} }
+                }
             }
-            if view.activity == Activity::Waiting && mine.is_some() {
-                p { class: "hint", {texts.waiting_hint} }
-            }
-            if is_tight {
-                p { class: "hint", {texts.tight_hint} }
+            if let Some(why) = cannot_start {
+                p { class: "hint", {why} }
             }
             if let Some(asked) = asked {
                 div {
@@ -124,7 +165,7 @@ pub fn Controls(id: String) -> Element {
                     onmounted: move |event| focus_on(event.data()),
                     p { id: "too-big",
                         {
-                            let judgement = judged(asked.entry.context)(asked);
+                            let judgement = judged(&asked.entry);
                             let limit = judgement.limit.map(|limit| language.size(limit.bytes));
                             let need = language.estimate(judgement.need);
                             (texts.too_big_question)(&need, &limit.unwrap_or_default())
@@ -158,17 +199,17 @@ pub fn Controls(id: String) -> Element {
                 }
             } else if !others.is_empty() {
                 div { class: "buttons",
-                    for configured in others {
+                    for candidate in &others {
                         button {
-                            key: "{configured.entry.key}",
+                            key: "{candidate.entry.key}",
                             r#type: "button",
                             class: "button",
-                            class: if mine.is_none() { "primary" },
+                            class: if mine.is_empty() { "primary" },
                             tabindex: "0",
-                            disabled: !can_start_now,
+                            disabled: !can_start_now(candidate),
                             onclick: {
-                                let entry = configured.entry.clone();
-                                let judgement = judged(entry.context)(configured);
+                                let entry = candidate.entry.clone();
+                                let judgement = judged(&entry);
                                 move |_| {
                                     if judgement.verdict == Verdict::TooBig {
                                         question.set(Some(entry.key.clone()));
@@ -178,24 +219,72 @@ pub fn Controls(id: String) -> Element {
                                     }
                                 }
                             },
-                            match (view.runs() || view.is_own, entries.len() > 1) {
+                            match (views.runs(), entries > 1) {
+                                _ if is_in_lm_studio && candidate.is_lm_studio() => {
+                                    let context = language.context(candidate.entry.context);
+                                    (texts.restart_with_context)(&context)
+                                }
+                                (_, false) if is_in_lm_studio => {
+                                    texts.start_in_llama_cpp.to_owned()
+                                }
                                 (false, false) => texts.start.to_owned(),
-                                (false, true) => (texts.start_key)(&configured.entry.key),
+                                (false, true) => (texts.start_key)(&candidate.entry.key),
                                 (true, false) => texts.switch.to_owned(),
-                                (true, true) => (texts.switch_key)(&configured.entry.key),
+                                (true, true) => (texts.switch_key)(&candidate.entry.key),
                             }
                         }
                     }
                 }
-                if let Some(context) = other_context {
-                    p { class: "hint", {(texts.starts_with_context)(&language.context(context))} }
+                if let Some(hint) = context_hint.filter(|_| !is_in_lm_studio) {
+                    p { class: "hint", {hint} }
                 }
-                if view.activity == Activity::Other {
-                    p { class: "hint", {(texts.why_port_in_use)(server.port())} }
-                } else if let (true, None, Some(name)) = (view.is_own, mine, &view.name) {
+                if views.llama == Activity::Other && needs_port {
+                    p { class: "hint", {(texts.why_port_in_use)(server.llama_port())} }
+                } else if let (true, [], Some(name)) = (views.main.is_own, &mine[..], &views.main.name) {
                     p { class: "hint", {(texts.other_is_busy)(name)} }
                 }
             }
         }
     }
+}
+
+/// A button that starts the model
+struct Candidate {
+    entry: Entry,
+}
+
+impl Candidate {
+    fn is_lm_studio(&self) -> bool {
+        matches!(self.entry.runner, Runner::LmStudio { .. })
+    }
+
+    /// Whether this button would change nothing.
+    fn is_running(&self, view: &View) -> bool {
+        if let Host::LmStudio(Some(instance)) = &view.host {
+            let is_same_context = |context| context == self.entry.context;
+            // By name, because there may be no entry for it any more.
+            return self.is_lm_studio()
+                && instance.identifier.as_ref() == Some(&self.entry.model_name())
+                && (view.is_own || instance.context.is_none_or(is_same_context));
+        }
+        let entry = view.entry.as_ref();
+        entry.is_some_and(|entry| entry.key == self.entry.key)
+    }
+}
+
+/// LM Studio needs no entry and takes the context that is chosen in the details.
+fn candidates(list: &StartList, model: &Model, chosen_context: Option<u64>) -> Vec<Candidate> {
+    let mut entries: Vec<Entry> = list.entries_for(model).map(|c| c.entry.clone()).collect();
+    if let (true, Format::Mlx, Some(lms_key)) = (entries.is_empty(), model.format, &model.lms_key) {
+        entries.push(list.lm_studio_entry(lms_key, default_context(model)));
+    }
+    for entry in &mut entries {
+        if let (Runner::LmStudio { .. }, Some(context)) = (&entry.runner, chosen_context) {
+            entry.context = context;
+        }
+    }
+    entries
+        .into_iter()
+        .map(|entry| Candidate { entry })
+        .collect()
 }

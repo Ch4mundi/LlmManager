@@ -34,14 +34,9 @@ pub fn ModelList() -> Element {
         ListState::Open(list) => list,
         ListState::Reading | ListState::Failed { .. } => &no_list,
     };
-    let view = use_context::<ServerState>().view(&models.list.read().entries());
-    // Only models of llama-server. The word is the same as in the sidebar.
-    let running = |model: &Model| {
-        let key = view.key.as_ref()?;
-        list.entries_for(model)
-            .any(|configured| configured.entry.key == *key)
-            .then(|| view.word(texts, 0))
-    };
+    let views = use_context::<ServerState>().views(&models.list.read().entries());
+    // The word is the same as in the sidebar.
+    let running = |model: &Model| Some(views.of(model).first()?.word(texts, 0));
     let rows = rows(overview, list, &filter.read(), (models.sort)());
 
     let order: Vec<String> = rows

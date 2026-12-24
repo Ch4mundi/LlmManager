@@ -13,7 +13,7 @@ use crate::memory::{
 };
 use crate::model::{Model, Source, Status};
 use crate::paths::Paths;
-use crate::registry::Entry;
+use crate::registry::{Entry, Runner};
 use crate::scan::{Scan, scan};
 
 /// The state of this Mac at one moment.
@@ -94,6 +94,26 @@ impl StartList {
         self.entries_for(model)
             .find(|configured| configured.is_default)
             .or_else(|| self.entries_for(model).next())
+    }
+
+    /// The entry that starts a model in LM Studio with this context. Without one in the list it is
+    /// a new one, which [`crate::registry::Registry::remember`] saves.
+    pub fn lm_studio_entry(&self, lms_key: &str, context: u64) -> Entry {
+        let starts = |entry: &&Entry| match &entry.runner {
+            Runner::LmStudio { lms_key: other } => other == lms_key,
+            Runner::LlamaCpp { .. } => false,
+        };
+        let entries = || self.entries.iter().map(|configured| &configured.entry);
+        match entries().find(starts) {
+            Some(entry) => Entry {
+                context,
+                ..entry.clone()
+            },
+            None => {
+                let taken: Vec<&str> = entries().map(|entry| entry.key.as_str()).collect();
+                Entry::for_lm_studio(lms_key, context, &taken)
+            }
+        }
     }
 
     /// The entry `key` if it starts this model, else the main entry.

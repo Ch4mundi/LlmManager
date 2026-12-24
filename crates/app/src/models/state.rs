@@ -8,9 +8,10 @@ use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use llm_core::import_zsh::{ImportError, Notice};
 use llm_core::memory::{context_choices, default_context};
+use llm_core::model::Model;
 use llm_core::overview::{Filter, Overview, Sort, StartList};
 use llm_core::paths::Paths;
-use llm_core::registry::{Entry, RegistryError};
+use llm_core::registry::{Entry, RegistryError, Runner};
 use tokio::task::{JoinError, spawn_blocking};
 
 /// Why the app's own list cannot be used, as far as it matters to the user.
@@ -57,6 +58,17 @@ impl ListState {
             Self::Open(list) => list.entries.iter().map(|c| &c.entry).collect(),
             Self::Reading | Self::Failed { .. } => Vec::new(),
         }
+    }
+
+    /// The context with which the model was started in LM Studio the last time. For llama-server,
+    /// the entry decides and not the details.
+    fn lm_studio_context(&self, model: &Model) -> Option<u64> {
+        let Self::Open(list) = self else {
+            return None;
+        };
+        let entry = &list.main_entry(model)?.entry;
+        let is_possible = context_choices(model).contains(&entry.context);
+        (is_possible && matches!(entry.runner, Runner::LmStudio { .. })).then_some(entry.context)
     }
 }
 
@@ -136,6 +148,17 @@ impl ModelsState {
         }
     }
 
+    /// After the list was changed by the app itself.
+    pub async fn reload_list(self, paths: Paths) {
+        if *self.refreshing.peek() {
+            // This scan may have read the old list already.
+            return self.refresh();
+        }
+        let number = *self.newest.peek();
+        let list = spawn_blocking(move || open_list(&paths)).await;
+        self.show_list(number, list);
+    }
+
     fn is_newest(self, number: u64) -> bool {
         *self.newest.peek() == number
     }
@@ -212,10 +235,13 @@ impl ModelsState {
         if self.selection.peek().as_ref().is_some_and(is_selected) {
             return;
         }
+        let list = self.list.peek();
         let selection = self.overview.peek().as_ref().and_then(|overview| {
             overview.model(id).map(|model| Selection {
                 id: id.to_owned(),
-                context: default_context(model),
+                context: list
+                    .lm_studio_context(model)
+                    .unwrap_or_else(|| default_context(model)),
                 key: None,
             })
         });

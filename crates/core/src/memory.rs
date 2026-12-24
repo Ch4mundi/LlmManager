@@ -190,6 +190,11 @@ impl MemoryLimit {
     }
 }
 
+/// How much of the memory is free, as macOS itself counts it. `None` if it does not say.
+pub(crate) fn free_percent() -> Option<u64> {
+    sysctl("kern.memorystatus_level").ok().flatten()
+}
+
 fn sysctl(name: &str) -> io::Result<Option<u64>> {
     let output = Command::new("/usr/sbin/sysctl")
         .args(["-n", name])

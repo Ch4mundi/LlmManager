@@ -12,7 +12,9 @@ use std::time::Duration;
 
 use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
 use dioxus::prelude::*;
-use llm_core::llama_server::{LlamaServer, Timing};
+use llm_core::control::Control;
+use llm_core::llama_server::{self, LlamaServer};
+use llm_core::lm_studio::{self, LmStudio};
 use llm_core::paths::Paths;
 
 use crate::models::ModelsState;
@@ -24,7 +26,11 @@ const APP_NAME: &str = "LlmManager";
 /// Part of the program instead of an asset file, so `cargo run` and a bundled app look the same.
 const CSS: &str = include_str!("../assets/main.css");
 /// The port in `llama-serve`
-const SERVER_PORT: u16 = 8080;
+const LLAMA_PORT: u16 = 8080;
+/// The port that LM Studio uses if nobody has changed it
+const LM_STUDIO_PORT: u16 = 1234;
+/// The same for Ollama
+const OLLAMA_PORT: u16 = 11434;
 const LAUNCHCTL: &str = "/bin/launchctl";
 
 fn main() {
@@ -35,15 +41,18 @@ fn main() {
             std::process::exit(1);
         }
     };
-    // The only place that names the real server. Tests start `App` with another one.
+    // The only place that names the real programs. Tests start `App` with other ones.
+    let llama = LlamaServer::new(
+        paths.clone(),
+        PathBuf::from(LAUNCHCTL),
+        LLAMA_PORT,
+        llama_server::Timing::default(),
+    );
+    let lm_studio = LmStudio::new(paths.lms(), LM_STUDIO_PORT, lm_studio::Timing::default());
     let access = ServerAccess {
-        server: LlamaServer::new(
-            paths.clone(),
-            PathBuf::from(LAUNCHCTL),
-            SERVER_PORT,
-            Timing::default(),
-        ),
+        control: Control::new(paths.clone(), llama, lm_studio, OLLAMA_PORT),
         interval: Duration::from_secs(2),
+        others_interval: Duration::from_secs(10),
     };
 
     let window = WindowBuilder::new()
@@ -66,8 +75,14 @@ fn main() {
 fn App() -> Element {
     let paths = use_context::<Paths>();
     use_context_provider(|| AppState::load(paths.clone()));
-    use_context_provider(ModelsState::new).use_scanner(paths);
-    let ServerAccess { server, interval } = use_context();
-    use_context_provider(|| ServerState::new(server)).use_watcher(interval);
+    let models = use_context_provider(ModelsState::new);
+    models.use_scanner(paths);
+    let ServerAccess {
+        control,
+        interval,
+        others_interval,
+    } = use_context();
+    let server = use_context_provider(|| ServerState::new(control, models));
+    server.use_watcher(interval, others_interval);
     rsx! { Shell {} }
 }

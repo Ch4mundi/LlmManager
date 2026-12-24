@@ -31,12 +31,16 @@ fn finder_command(path: &Path) -> Command {
     command
 }
 
-/// Copies the path and reads it back, so "copied" is only said if it is true.
 pub fn copy_path(path: &Path) -> io::Result<()> {
-    not_in_tests()?;
     let text = path
         .to_str()
         .ok_or_else(|| io::Error::other("the path is not valid text"))?;
+    copy_text(text)
+}
+
+/// Copies the text and reads it back, so "copied" is only said if it is true.
+pub fn copy_text(text: &str) -> io::Result<()> {
+    not_in_tests()?;
     copy_to(text, Pasteboard::General)
 }
 
@@ -115,5 +119,6 @@ mod tests {
         assert!(
             copy_path(Path::new("/nonexistent")).is_err_and(|e| e.to_string() == "not in tests")
         );
+        assert!(copy_text("x").is_err_and(|e| e.to_string() == "not in tests"));
     }
 }

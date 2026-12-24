@@ -46,3 +46,14 @@ Checked on 2026-12-23 by reading only; no model was loaded. Items marked **open*
 - One large model at a time. Something the app did not start (LM Studio, Ollama, another program on port 8080) is shown, and only stopped after the user agrees
 - hermes, opencode and Orion stay untouched
 - Real models are only loaded in checkpoints, after the user agrees
+
+## LM Studio, measured with real models (02-02, 2026-12-24)
+
+- A loaded instance in `/api/v1/models`: `{"id": "llm-manager/qwen3-vl-8b", "engine": "mlx-llm", "config": {"context_length": 65536, "parallel": 4}}`. One that a request loaded also has `"remaining_ttl_seconds": 3600`
+- `-c 65536` is used exactly. An identifier with a slash works in `lms load`, `lms unload` and as a model name in requests. No time limit for models loaded with `lms load`
+- Ending `lms load` with SIGINT really cancels: after 1 s and after 3 s of loading, nothing appeared within 12 s, and the memory was free again
+- Qwen3-VL-8B: ready in 4.3 to 6.6 s, unloaded in under 1 s
+- Switching MLX and GGUF four times: 3.5 to 7.7 s each, 251 looks, never both loaded, no wait for launchd
+- A request with the plain key (`qwen/qwen3-vl-8b`) is answered by the instance of the app, no second copy. If nothing is loaded, it loads the model with 8192 context for 60 minutes
+- A request with the name `llm-manager/...` after unloading: HTTP 400 "No models loaded", nothing is loaded
+- Not tested with the real program: a start while LM Studio is closed, a GGUF model loaded in LM Studio, real error texts for too little memory

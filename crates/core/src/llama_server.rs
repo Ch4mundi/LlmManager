@@ -5,17 +5,22 @@
 //! always read from launchd and the port and never remembered, so `llm-start` and `llm-stop`
 //! show up here as well.
 //!
+//! The app starts and stops it only through [`crate::control::Control`], which also makes sure that
+//! no second model is loaded.
+//!
 //! Everything here starts programs or waits, so call it in `spawn_blocking`.
 
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::atomic_file;
+#[cfg(test)]
+use crate::control;
+use crate::control::{Cancel, Failure, Outcome, Phase, Reason};
 use crate::gguf::{GgufError, GgufInfo};
 use crate::http::{self, Answer};
 use crate::import_zsh::{self, Notice};
@@ -30,60 +35,6 @@ const MAX_RESTARTS: usize = 3;
 /// How often a server may name another model before it counts. In the first moments, the answer
 /// can come from another program on the port.
 const MAX_WRONG_ANSWERS: usize = 2;
-
-/// Why a model does not run. Has no text for the user, because that depends on the language.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum Reason {
-    #[error("no LaunchAgent for llama-serve was found")]
-    NoAgent,
-    #[error("launchd has not loaded the LaunchAgent for llama-serve")]
-    AgentNotLoaded,
-    /// A program or a file of macOS did not work as expected.
-    #[error("{0}")]
-    System(String),
-    #[error("another start or stop is not finished yet")]
-    Busy,
-    #[error("this entry does not run in llama.cpp")]
-    NotLlamaCpp,
-
-    #[error("{} does not exist", .0.display())]
-    FileMissing(PathBuf),
-    #[error("the model file is damaged")]
-    FileDamaged,
-    #[error("the terminal commands cannot use their list: {0}")]
-    ListUnreadable(String),
-    #[error("the model is not in llm-models.zsh")]
-    NotInZshList,
-    #[error("llm-models.zsh has other values: {}", .0.join(", "))]
-    ListDiffers(Vec<&'static str>),
-    #[error("the terminal commands store the selected model in {}", .0.display())]
-    OtherStateFile(PathBuf),
-    #[error("cannot write the selected model: {0}")]
-    NotSelected(String),
-
-    #[error("another program uses the port")]
-    PortInUse,
-    #[error("not enough memory")]
-    OutOfMemory,
-    #[error("llama-server does not know the flag {0}")]
-    UnknownFlag(String),
-    #[error("llama-server does not accept the flag {flag}: {message}")]
-    BadFlag { flag: String, message: String },
-    #[error("this version of llama.cpp does not know the architecture {0}")]
-    UnknownArchitecture(String),
-    #[error("llama-server could not load the model")]
-    NotLoaded,
-    #[error("llama-server crashed")]
-    Crashed,
-    #[error("llama-server ended for an unknown reason")]
-    Ended,
-    #[error("the model was not ready in time")]
-    TimedOut,
-    #[error("llama-server has loaded {0} instead")]
-    WrongModel(String),
-    #[error("the server does not stop")]
-    NotStopped,
-}
 
 impl From<LogReason> for Reason {
     fn from(reason: LogReason) -> Self {
@@ -106,24 +57,6 @@ impl From<LaunchdError> for Reason {
             LaunchdError::NoAgent { .. } => Self::NoAgent,
             LaunchdError::NotLoaded(_) => Self::AgentNotLoaded,
             error => Self::System(error.to_string()),
-        }
-    }
-}
-
-/// A reason with what llama-server has written before it ended.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{reason}")]
-pub struct Failure {
-    pub reason: Reason,
-    /// The last lines of the log. Empty if the server did not even start
-    pub log: Vec<String>,
-}
-
-impl<R: Into<Reason>> From<R> for Failure {
-    fn from(reason: R) -> Self {
-        Self {
-            reason: reason.into(),
-            log: Vec::new(),
         }
     }
 }
@@ -183,42 +116,6 @@ fn is_llama_cpp(entry: &Entry) -> bool {
     matches!(entry.runner, Runner::LlamaCpp { .. })
 }
 
-/// What a start is doing. Nothing here is an estimate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Phase {
-    /// The model that was running before gives its memory back.
-    StoppingOther,
-    /// launchd refuses to start the server again until then.
-    Waiting {
-        until: Instant,
-    },
-    Loading,
-    /// After an error or a cancellation: nothing may be left running.
-    CleaningUp,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Outcome {
-    Ready,
-    Cancelled,
-    /// Somebody else started or stopped the server in the meantime, so it was left alone.
-    TakenOver,
-}
-
-/// Stops a start that is still running.
-#[derive(Debug, Clone, Default)]
-pub struct Cancel(Arc<AtomicBool>);
-
-impl Cancel {
-    pub fn cancel(&self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
-
-    pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
-    }
-}
-
 #[derive(Debug, Clone, Copy)]
 pub struct Timing {
     /// Between two looks at a server that loads
@@ -275,7 +172,7 @@ enum Ended {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Stopped {
+pub(crate) enum Stopped {
     Gone,
     /// It is gone, but somebody else has started a new one.
     Replaced,
@@ -299,7 +196,7 @@ impl LlamaServer {
     pub fn new(paths: Paths, launchctl: PathBuf, port: u16, timing: Timing) -> Self {
         #[cfg(test)]
         assert!(
-            ![8080, 1234].contains(&port),
+            ![8080, 1234, 11434].contains(&port),
             "tests need a port of their own"
         );
         Self {
@@ -381,30 +278,53 @@ impl LlamaServer {
         }
     }
 
-    /// Starts the model of `entry` and waits until it is ready. Whatever ran before is stopped.
-    ///
-    /// After an error or a cancellation nothing is left running, and `selected` has its former
-    /// value, unless somebody else has changed something in the meantime.
+    /// [`Self::check`] and [`Self::start_checked`] together, without a look at the other programs.
+    #[cfg(test)]
     pub fn start(
         &self,
         entry: &Entry,
         cancel: &Cancel,
         progress: &dyn Fn(Phase),
     ) -> Result<Outcome, Failure> {
-        let _lock = self.lock()?;
-        // Everything that can be checked comes first, while the old model is still running.
+        let _lock = control::lock(&self.paths)?;
+        match self.check(entry)? {
+            Some(_) => self.start_checked(entry, cancel, progress),
+            None => Ok(Outcome::Ready),
+        }
+    }
+
+    /// Everything that can be checked while the old model is still running. The result is the
+    /// state before the start, or `None` if this model already runs.
+    pub(crate) fn check(&self, entry: &Entry) -> Result<Option<Status>, Failure> {
         check_files(entry)?;
         self.check_zsh_list(entry)?;
-        let agent = self.agent()?;
         let status = self.status()?;
         match &status.state {
-            State::Other => return Err(Reason::PortInUse.into()),
+            State::Other => Err(Reason::PortInUse.into()),
             State::Ready { alias }
                 if *alias == entry.alias && status.key.as_ref() == Some(&entry.key) =>
             {
-                return Ok(Outcome::Ready);
+                Ok(None)
             }
-            _ => {}
+            _ => Ok(Some(status)),
+        }
+    }
+
+    /// Starts the model of `entry` and waits until it is ready. Whatever ran before is stopped.
+    ///
+    /// After an error or a cancellation nothing is left running, and `selected` has its former
+    /// value, unless somebody else has changed something in the meantime.
+    pub(crate) fn start_checked(
+        &self,
+        entry: &Entry,
+        cancel: &Cancel,
+        progress: &dyn Fn(Phase),
+    ) -> Result<Outcome, Failure> {
+        let agent = self.agent()?;
+        // Not the one of the check: making room for the model may have taken a while.
+        let status = self.status()?;
+        if status.state == State::Other {
+            return Err(Reason::PortInUse.into());
         }
 
         // Not left to launchd: this way the memory is free before the new model loads, and the
@@ -446,14 +366,36 @@ impl LlamaServer {
         result
     }
 
-    /// Stops the server. Does nothing if none is running, and never stops another program.
+    #[cfg(test)]
     pub fn stop(&self) -> Result<(), Failure> {
-        let _lock = self.lock()?;
+        let _lock = control::lock(&self.paths)?;
+        self.end().map(|_| ())
+    }
+
+    /// Stops the server. Does nothing if none is running, and never stops another program.
+    pub(crate) fn end(&self) -> Result<Stopped, Failure> {
         let agent = self.agent()?;
         let service = self.service(&agent)?;
         let restarts = service.pid.is_none() && service.has_crashed();
-        self.end_process(&agent, restarts)?;
-        Ok(())
+        self.end_process(&agent, restarts)
+    }
+
+    /// The state for starting a model elsewhere: that works without a LaunchAgent too. Then this
+    /// server cannot run, but another program can use its port.
+    pub(crate) fn status_or_stopped(&self) -> Result<Status, Failure> {
+        match self.status() {
+            Err(failure) if matches!(failure.reason, Reason::NoAgent | Reason::AgentNotLoaded) => {
+                Ok(Status {
+                    state: match self.health()? {
+                        Health::Closed => State::Stopped,
+                        _ => State::Other,
+                    },
+                    pid: None,
+                    key: None,
+                })
+            }
+            status => status,
+        }
     }
 
     /// Tells launchd to start the server and watches it.
@@ -679,24 +621,6 @@ impl LlamaServer {
         }
     }
 
-    /// Only one start or stop at a time, also if a second copy of the app is open. macOS frees
-    /// the lock when the program ends, however it ends.
-    fn lock(&self) -> Result<Lock, Failure> {
-        let path = self.paths.control_lock();
-        let system = |error: io::Error| Reason::System(format!("{}: {error}", path.display()));
-        fs::create_dir_all(&self.paths.app_support).map_err(system)?;
-        let file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .map_err(system)?;
-        match file.try_lock() {
-            Ok(()) => Ok(Lock(file)),
-            Err(TryLockError::WouldBlock) => Err(Reason::Busy.into()),
-            Err(TryLockError::Error(error)) => Err(system(error).into()),
-        }
-    }
-
     fn agent(&self) -> Result<Agent, Failure> {
         let mut known = self.agent.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(agent) = &*known {
@@ -757,17 +681,6 @@ impl LlamaServer {
         let text = fs::read_to_string(self.paths.selected_file()).ok()?;
         // Like `$(< file)` in the script
         Some(text.trim_end_matches('\n').to_owned()).filter(|key| !key.is_empty())
-    }
-}
-
-struct Lock(File);
-
-impl Drop for Lock {
-    fn drop(&mut self) {
-        // Closing the file is not enough: a program that another thread starts at this moment
-        // has a copy of it for some milliseconds, and the next start would be refused. If this
-        // fails, closing still frees the lock a little later.
-        let _ = self.0.unlock();
     }
 }
 
@@ -867,16 +780,12 @@ impl Selection {
 }
 
 #[cfg(test)]
-#[path = "../tests/support/fake_launchd.rs"]
-mod fake_launchd;
-
-#[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::cell::RefCell;
 
-    use super::fake_launchd::{End, FakeLaunchd, Run};
     use super::*;
     use crate::export_zsh;
+    use crate::fake_launchd::{self, End, FakeLaunchd, Run};
     use crate::gguf::testing::GgufBuilder;
     use crate::registry::Registry;
 
@@ -891,16 +800,16 @@ mod tests {
     };
 
     /// A Mac with three entries: `small` and `big`, and `twin` with the file and alias of `big`
-    struct Mac {
+    pub struct Mac {
         root: tempfile::TempDir,
-        paths: Paths,
-        fake: FakeLaunchd,
-        server: LlamaServer,
+        pub paths: Paths,
+        pub fake: FakeLaunchd,
+        pub server: LlamaServer,
         entries: Vec<Entry>,
     }
 
     impl Mac {
-        fn new() -> Self {
+        pub fn new() -> Self {
             Self::with_timing(FAST)
         }
 
@@ -959,7 +868,7 @@ mod tests {
             export_zsh::write(&registry, &self.paths.selected_file(), &target).unwrap();
         }
 
-        fn entry(&self, key: &str) -> &Entry {
+        pub fn entry(&self, key: &str) -> &Entry {
             self.entries.iter().find(|entry| entry.key == key).unwrap()
         }
 
@@ -981,7 +890,7 @@ mod tests {
             self.server.status().unwrap().state
         }
 
-        fn running(&self) -> Option<String> {
+        pub fn running(&self) -> Option<String> {
             let status = self.server.status().unwrap();
             Some(status.entry(&self.entries)?.key.clone())
         }

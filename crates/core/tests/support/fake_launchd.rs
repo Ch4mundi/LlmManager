@@ -38,6 +38,8 @@ pub enum End {
     Crashes,
 }
 
+pub type Journal = Arc<Mutex<Vec<String>>>;
+
 type Event = Box<dyn FnOnce(&mut World) + Send>;
 
 pub struct World {
@@ -56,9 +58,12 @@ pub struct World {
     /// Happen when launchd is asked for the state after a start, with the number of questions
     /// before
     pub events: Vec<(usize, Event)>,
+    /// What was loaded and unloaded, in the right order. Can be shared with other programs.
+    pub journal: Journal,
     questions: usize,
     health_questions: usize,
     restart_in: Option<usize>,
+    key: String,
     alias: String,
     port: u16,
     server: Option<Server>,
@@ -113,6 +118,7 @@ impl World {
         let alias = &self.alias;
         let text = format!("Binary: /fake/llama-server\nModell: {key} ({alias}), ctx=65536\n");
         self.write_log(&text);
+        self.key = key.to_owned();
         match self.run {
             Run::Exits(code, text) => {
                 self.write_log(text);
@@ -121,12 +127,15 @@ impl World {
             Run::Loads(_) | Run::Never | Run::Crashes(..) => {
                 // Higher than any real process, so nothing real is ever meant
                 self.pid = Some(4_000_000 + self.starts as u32);
+                write(&self.journal, format!("+ {key}"));
             }
         }
     }
 
     fn gone(&mut self, wait_status: i32) {
-        self.pid = None;
+        if self.pid.take().is_some() {
+            write(&self.journal, format!("- {}", self.key));
+        }
         self.wait_status = wait_status;
         self.ended.extend(self.server.take());
     }
@@ -226,6 +235,12 @@ impl World {
     }
 }
 
+/// `+` for something that is loaded from now on, `-` for something that is gone.
+pub fn write(journal: &Journal, line: String) {
+    let mut journal = journal.lock().unwrap_or_else(PoisonError::into_inner);
+    journal.push(line);
+}
+
 fn is_target(target: &str) -> bool {
     target.starts_with("gui/") && target.ends_with(&format!("/{LABEL}"))
 }
@@ -265,9 +280,11 @@ impl FakeLaunchd {
             calls: Vec::new(),
             starts: 0,
             events: Vec::new(),
+            journal: Journal::default(),
             questions: 0,
             health_questions: 0,
             restart_in: None,
+            key: String::new(),
             alias: String::new(),
             port,
             server: None,
@@ -350,7 +367,7 @@ fn sync_port(world: &Arc<Mutex<World>>) {
 
 /// A port that macOS never gives to a program that asks for any free one, because the server of
 /// a test is closed most of the time.
-fn free_port() -> u16 {
+pub fn free_port() -> u16 {
     static NEXT: AtomicU16 = AtomicU16::new(0);
     loop {
         let offset = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -361,7 +378,15 @@ fn free_port() -> u16 {
     }
 }
 
-fn listen(port: u16) -> TcpListener {
+/// Tries it for a while: a program that another test starts while `free_port` looks at the port can
+/// have a copy of it for some milliseconds.
+pub fn listen(port: u16) -> TcpListener {
+    for _ in 0..500 {
+        if let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
+            return listener;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
     TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap()
 }
 
@@ -373,7 +398,11 @@ pub struct Server {
 }
 
 impl Server {
-    fn start(
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub fn start(
         listener: TcpListener,
         answer: impl Fn(&str, &str) -> (u16, String) + Send + 'static,
     ) -> Self {

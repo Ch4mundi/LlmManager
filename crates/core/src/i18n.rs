@@ -117,6 +117,7 @@ pub struct Texts {
     pub fits_hint: &'static str,
     pub tight_hint: &'static str,
     pub waiting_hint: &'static str,
+    pub late_load_hint: &'static str,
     pub too_big_hint: &'static str,
     pub why_not_ready: &'static str,
     pub why_missing_files: fn(&str) -> String,
@@ -140,6 +141,7 @@ pub struct Texts {
 
     pub model_list: &'static str,
     pub no_list_entry: &'static str,
+    pub mlx_without_entry: &'static str,
     pub ollama_only_listed: &'static str,
     pub reading_list: &'static str,
     pub default_model: &'static str,
@@ -148,6 +150,17 @@ pub struct Texts {
     pub extra_flags: &'static str,
     pub none: &'static str,
     pub notes: &'static str,
+    pub for_programs: &'static str,
+    pub address: &'static str,
+    pub model_name: &'static str,
+    pub copy: &'static str,
+    /// Read out in place of "Copy"
+    pub copy_address: &'static str,
+    pub copy_model_name: &'static str,
+    pub address_copied: &'static str,
+    pub model_name_copied: &'static str,
+    pub text_not_copied: &'static str,
+    pub others_use_orion: &'static str,
 
     pub server: &'static str,
     pub server_checking: &'static str,
@@ -161,8 +174,13 @@ pub struct Texts {
     pub server_running: &'static str,
     pub server_silent: &'static str,
     pub server_crashed: &'static str,
+    pub opening_lm_studio: &'static str,
     /// Takes the port.
     pub server_other: fn(u16) -> String,
+    pub in_program: fn(&str) -> String,
+    /// Name and program
+    pub also_loaded: fn(&str, &str) -> String,
+    pub maybe_loaded: fn(&str) -> String,
 
     pub start: &'static str,
     /// For models with several entries. Takes the key.
@@ -177,12 +195,31 @@ pub struct Texts {
     /// Need and limit
     pub too_big_question: fn(&str, &str) -> String,
     pub starts_with_context: fn(&str) -> String,
+    pub starts_with_chosen: fn(&str) -> String,
+    pub restart_with_context: fn(&str) -> String,
+    pub not_from_app: &'static str,
+    /// For a model that is loaded in LM Studio
+    pub start_in_llama_cpp: &'static str,
+    pub unload_it_there: &'static str,
+    pub ollama_hint: fn(&str) -> String,
     pub other_is_busy: fn(&str) -> String,
     pub gguf_soon: &'static str,
-    pub mlx_soon: &'static str,
+    pub mlx_without_key: &'static str,
 
     /// Takes the key.
     pub start_failed: fn(&str) -> String,
+    pub unload_failed: &'static str,
+    pub not_remembered: &'static str,
+    pub why_not_remembered: &'static str,
+    /// Name with size, and program
+    pub is_loaded_in: fn(&str, &str) -> String,
+    pub port_is_taken: fn(u16) -> String,
+    /// Number of models that go, and key of the one that comes
+    pub unload_question: fn(usize, &str) -> String,
+    pub start_anyway_question: fn(&str) -> String,
+    pub unload_foreign_question: fn(&str) -> String,
+    pub unload: &'static str,
+    pub unload_and_start: &'static str,
     pub stop_failed: &'static str,
     pub last_log_lines: &'static str,
     pub why_no_agent: &'static str,
@@ -208,6 +245,14 @@ pub struct Texts {
     pub why_timed_out: &'static str,
     pub why_wrong_model: fn(&str) -> String,
     pub why_not_stopped: &'static str,
+    pub why_not_llama_cpp: &'static str,
+    pub why_lms_missing: fn(&str) -> String,
+    pub why_lm_studio_not_started: &'static str,
+    pub why_lm_studio_unclear: &'static str,
+    pub why_unknown_to_lm_studio: fn(&str) -> String,
+    pub why_lm_studio_failed: &'static str,
+    pub why_smaller_context: fn(&str, &str) -> String,
+    pub why_not_unloaded: &'static str,
 
     pub about_model: &'static str,
     pub architecture: &'static str,
@@ -366,6 +411,7 @@ pub const DE: Texts = Texts {
     fits_hint: "Passt mit Reserve: Der Bedarf liegt bei höchstens 80 % des Limits.",
     tight_hint: "Passt nur mit wenig Reserve. Schließe vorher große Apps.",
     waiting_hint: "macOS lässt zwischen zwei Starts des Servers etwas Zeit vergehen.",
+    late_load_hint: "LM Studio lädt das abgebrochene Modell vielleicht noch zu Ende. Erst danach ist Platz für das nächste.",
     too_big_hint: "Das Modell braucht mehr Speicher, als die GPU nutzen darf.",
     why_not_ready: "Ohne vollständige und lesbare Dateien ist keine Einschätzung möglich.",
     why_missing_files: |files| {
@@ -391,6 +437,7 @@ pub const DE: Texts = Texts {
 
     model_list: "Modellliste",
     no_list_entry: "Für dieses Modell gibt es noch keinen Eintrag.",
+    mlx_without_entry: "Nach dem ersten Start steht das Modell hier mit dem gewählten Kontext.",
     ollama_only_listed: "Modelle von Ollama zeigt LlmManager nur an.",
     reading_list: "Die Modellliste wird gelesen …",
     default_model: "Standard",
@@ -399,6 +446,16 @@ pub const DE: Texts = Texts {
     extra_flags: "Extra-Flags",
     none: "keine",
     notes: "Notizen",
+    for_programs: "Für andere Programme",
+    address: "Adresse",
+    model_name: "Modellname",
+    copy: "Kopieren",
+    copy_address: "Adresse kopieren",
+    copy_model_name: "Modellnamen kopieren",
+    address_copied: "Adresse kopiert",
+    model_name_copied: "Modellname kopiert",
+    text_not_copied: "Das Kopieren hat nicht funktioniert.",
+    others_use_orion: "hermes und opencode verwenden weiterhin Orion. LlmManager ändert ihre Einstellungen nicht.",
 
     server: "Lokaler Server",
     server_checking: "Status wird gelesen",
@@ -412,7 +469,11 @@ pub const DE: Texts = Texts {
     server_running: "Läuft",
     server_silent: "Antwortet nicht",
     server_crashed: "Abgestürzt, startet neu",
+    opening_lm_studio: "LM Studio wird geöffnet",
     server_other: |port| format!("Port {port} ist belegt"),
+    in_program: |program| format!("in {program}"),
+    also_loaded: |name, program| format!("In {program} geladen: {name}"),
+    maybe_loaded: |program| format!("{program} sagt nicht, was geladen ist."),
 
     start: "Starten",
     start_key: |key| format!("{key} starten"),
@@ -431,11 +492,37 @@ pub const DE: Texts = Texts {
     starts_with_context: |context| {
         format!("Startet mit {context} Kontext, wie in der Modellliste.")
     },
+    starts_with_chosen: |context| format!("Startet mit {context} Kontext, wie unten gewählt."),
+    restart_with_context: |context| format!("Mit {context} Kontext neu laden"),
+    not_from_app: "In LM Studio geladen, aber nicht von LlmManager.",
+    start_in_llama_cpp: "Mit llama.cpp starten",
+    unload_it_there: "LM Studio nennt keinen Namen dafür. Entlade das Modell deshalb direkt in LM Studio.",
+    ollama_hint: |name| {
+        format!(
+            "LlmManager beendet keine Modelle von Ollama. Ollama entlädt es nach einigen Minuten von selbst, oder sofort mit „ollama stop {name}“ im Terminal."
+        )
+    },
     other_is_busy: |key| format!("Zuerst muss {key} fertig sein oder abgebrochen werden."),
     gguf_soon: "Zum Starten fehlt ein Eintrag in der Modellliste. Bald kannst du ihn hier anlegen.",
-    mlx_soon: "MLX-Modelle lassen sich bald hier starten.",
+    mlx_without_key: "Für dieses Modell ist kein eindeutiger Name für LM Studio bekannt. Lade es direkt in LM Studio.",
 
     start_failed: |key| format!("{key} wurde nicht gestartet."),
+    unload_failed: "Das Modell wurde nicht entladen.",
+    not_remembered: "Das Modell läuft, aber der gewählte Kontext wurde nicht gespeichert.",
+    why_not_remembered: "Beim nächsten Mal musst du ihn wieder auswählen. Prüfe, ob die Modellliste beschädigt ist.",
+    is_loaded_in: |name, program| format!("{name} ist in {program} geladen."),
+    port_is_taken: |port| {
+        format!(
+            "Ein anderes Programm benutzt Port {port} und hat vielleicht auch ein Modell geladen."
+        )
+    },
+    unload_question: |_, key| format!("Entladen und {key} starten?"),
+    start_anyway_question: |key| format!("{key} trotzdem starten?"),
+    unload_foreign_question: |name| {
+        format!("{name} wurde nicht von LlmManager geladen. Trotzdem entladen?")
+    },
+    unload: "Entladen",
+    unload_and_start: "Entladen und starten",
     stop_failed: "Der Server wurde nicht gestoppt.",
     last_log_lines: "Letzte Zeilen des Protokolls",
     why_no_agent: "Der Dienst für llama-serve fehlt in ~/Library/LaunchAgents. Ohne ihn kann LlmManager keine GGUF-Modelle starten.",
@@ -486,6 +573,26 @@ pub const DE: Texts = Texts {
         format!("Der Server hat stattdessen {alias} geladen. Prüfe die Einträge in llm-models.zsh.")
     },
     why_not_stopped: "Der Server lässt sich auch nicht zwingen. Starte den Mac neu, wenn er weiter Speicher belegt.",
+    why_not_llama_cpp: "Dieser Eintrag gehört zu LM Studio und lässt sich nicht mit llama-server starten.",
+    why_lms_missing: |file| {
+        format!(
+            "Das Befehlszeilenprogramm von LM Studio fehlt: {file}. Öffne LM Studio einmal, dann legt es das Programm an."
+        )
+    },
+    why_lm_studio_not_started: "LM Studio oder sein Server lässt sich nicht starten. Öffne LM Studio selbst und versuche es noch einmal.",
+    why_lm_studio_unclear: "LM Studio sagt nicht, was geladen ist. Starte LM Studio neu und versuche es noch einmal.",
+    why_unknown_to_lm_studio: |key| {
+        format!(
+            "LM Studio kennt das Modell {key} nicht. Prüfe in LM Studio, ob es dort noch in der Liste steht."
+        )
+    },
+    why_lm_studio_failed: "LM Studio konnte das Modell nicht laden. Vielleicht helfen die letzten Zeilen des Protokolls weiter.",
+    why_smaller_context: |wanted, found| {
+        format!(
+            "LM Studio hat nur {found} statt {wanted} Kontext eingestellt. Das Modell wurde deshalb wieder entladen."
+        )
+    },
+    why_not_unloaded: "LM Studio hat das Modell nicht entladen. Entlade es direkt in LM Studio.",
 
     about_model: "Modell",
     architecture: "Architektur",
@@ -631,6 +738,7 @@ pub const EN: Texts = Texts {
     fits_hint: "Fits with room to spare: the need is at most 80% of the limit.",
     tight_hint: "Fits with little room to spare. Close big apps first.",
     waiting_hint: "macOS leaves some time between two starts of the server.",
+    late_load_hint: "LM Studio may still finish loading the cancelled model. Only then is there room for the next one.",
     too_big_hint: "The model needs more memory than the GPU may use.",
     why_not_ready: "No verdict is possible without complete and readable files.",
     why_missing_files: |files| format!("The extra flags name a file that does not exist: {files}"),
@@ -654,6 +762,7 @@ pub const EN: Texts = Texts {
 
     model_list: "Model list",
     no_list_entry: "There is no entry for this model yet.",
+    mlx_without_entry: "After the first start, the model is listed here with the chosen context.",
     ollama_only_listed: "LlmManager only lists the models of Ollama.",
     reading_list: "Reading the model list …",
     default_model: "Default",
@@ -662,6 +771,16 @@ pub const EN: Texts = Texts {
     extra_flags: "Extra flags",
     none: "none",
     notes: "Notes",
+    for_programs: "For other programs",
+    address: "Address",
+    model_name: "Model name",
+    copy: "Copy",
+    copy_address: "Copy address",
+    copy_model_name: "Copy model name",
+    address_copied: "Address copied",
+    model_name_copied: "Model name copied",
+    text_not_copied: "Copying did not work.",
+    others_use_orion: "hermes and opencode keep using Orion. LlmManager does not change their settings.",
 
     server: "Local server",
     server_checking: "Reading the status",
@@ -675,7 +794,11 @@ pub const EN: Texts = Texts {
     server_running: "Running",
     server_silent: "Not responding",
     server_crashed: "Crashed, restarting",
+    opening_lm_studio: "Opening LM Studio",
     server_other: |port| format!("Port {port} is in use"),
+    in_program: |program| format!("in {program}"),
+    also_loaded: |name, program| format!("Loaded in {program}: {name}"),
+    maybe_loaded: |program| format!("{program} does not say what is loaded."),
 
     start: "Start",
     start_key: |key| format!("Start {key}"),
@@ -692,11 +815,38 @@ pub const EN: Texts = Texts {
         )
     },
     starts_with_context: |context| format!("Starts with {context} context, as in the model list."),
+    starts_with_chosen: |context| format!("Starts with {context} context, as chosen below."),
+    restart_with_context: |context| format!("Load again with {context} context"),
+    not_from_app: "Loaded in LM Studio, but not by LlmManager.",
+    start_in_llama_cpp: "Start with llama.cpp",
+    unload_it_there: "LM Studio gives no name for it, so unload the model in LM Studio itself.",
+    ollama_hint: |name| {
+        format!(
+            "LlmManager never stops models of Ollama. Ollama unloads it by itself after some minutes, or at once with “ollama stop {name}” in the terminal."
+        )
+    },
     other_is_busy: |key| format!("First, {key} has to finish or be cancelled."),
     gguf_soon: "To start it, the model needs an entry in the model list. You can soon add it here.",
-    mlx_soon: "You can soon start MLX models here.",
+    mlx_without_key: "No unique name for LM Studio is known for this model. Load it in LM Studio itself.",
 
     start_failed: |key| format!("{key} was not started."),
+    unload_failed: "The model was not unloaded.",
+    not_remembered: "The model is running, but the chosen context was not saved.",
+    why_not_remembered: "You have to choose it again next time. Check whether the model list is damaged.",
+    is_loaded_in: |name, program| format!("{name} is loaded in {program}."),
+    port_is_taken: |port| {
+        format!("Another program uses port {port} and may have loaded a model too.")
+    },
+    unload_question: |count, key| {
+        let them = if count == 1 { "it" } else { "them" };
+        format!("Unload {them} and start {key}?")
+    },
+    start_anyway_question: |key| format!("Start {key} anyway?"),
+    unload_foreign_question: |name| {
+        format!("{name} was not loaded by LlmManager. Unload it anyway?")
+    },
+    unload: "Unload",
+    unload_and_start: "Unload and start",
     stop_failed: "The server was not stopped.",
     last_log_lines: "Last lines of the log",
     why_no_agent: "The service for llama-serve is missing in ~/Library/LaunchAgents. Without it, LlmManager cannot start GGUF models.",
@@ -747,6 +897,24 @@ pub const EN: Texts = Texts {
         format!("The server has loaded {alias} instead. Check the entries in llm-models.zsh.")
     },
     why_not_stopped: "The server cannot be forced to stop either. Restart the Mac if it keeps using memory.",
+    why_not_llama_cpp: "This entry belongs to LM Studio and cannot be started with llama-server.",
+    why_lms_missing: |file| {
+        format!(
+            "The command line tool of LM Studio is missing: {file}. Open LM Studio once, and it will create it."
+        )
+    },
+    why_lm_studio_not_started: "LM Studio or its server cannot be started. Open LM Studio yourself and try again.",
+    why_lm_studio_unclear: "LM Studio does not say what is loaded. Restart LM Studio and try again.",
+    why_unknown_to_lm_studio: |key| {
+        format!("LM Studio does not know the model {key}. Check whether LM Studio still lists it.")
+    },
+    why_lm_studio_failed: "LM Studio could not load the model. The last lines of the log may help.",
+    why_smaller_context: |wanted, found| {
+        format!(
+            "LM Studio has only set {found} instead of {wanted} context, so the model was unloaded again."
+        )
+    },
+    why_not_unloaded: "LM Studio has not unloaded the model. Unload it in LM Studio itself.",
 
     about_model: "Model",
     architecture: "Architecture",

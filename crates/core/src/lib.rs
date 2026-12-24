@@ -1,6 +1,7 @@
 //! Logic of LlmManager without any user interface, so everything here can be tested without a window.
 
 mod atomic_file;
+pub mod control;
 pub mod disk;
 pub mod export_zsh;
 pub mod gguf;
@@ -10,6 +11,7 @@ pub mod import_zsh;
 pub mod launchd;
 mod llama_log;
 pub mod llama_server;
+pub mod lm_studio;
 pub mod memory;
 pub mod mlx;
 pub mod model;
@@ -19,3 +21,10 @@ pub mod paths;
 pub mod registry;
 pub mod scan;
 pub mod settings;
+
+#[cfg(test)]
+#[path = "../tests/support/fake_launchd.rs"]
+mod fake_launchd;
+#[cfg(test)]
+#[path = "../tests/support/fake_lm_studio.rs"]
+mod fake_lm_studio;

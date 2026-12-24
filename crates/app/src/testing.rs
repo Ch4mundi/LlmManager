@@ -12,9 +12,11 @@ use dioxus::html::{
     PlatformEventData, SerializedHtmlEventConverter, SerializedMouseData, set_event_converter,
 };
 use dioxus::prelude::*;
+use llm_core::control::Control;
 use llm_core::export_zsh;
 use llm_core::i18n::Language;
-use llm_core::llama_server::{LlamaServer, Timing};
+use llm_core::llama_server::{self, LlamaServer};
+use llm_core::lm_studio::{self, LmStudio};
 use llm_core::paths::Paths;
 use llm_core::registry::{Entry, Registry, Runner};
 use llm_core::settings::Settings;
@@ -24,6 +26,27 @@ use crate::App;
 use crate::models::ModelsState;
 use crate::server::{ServerAccess, ServerState};
 use crate::state::AppState;
+
+/// The programs that stand in for the real ones
+pub struct Programs {
+    pub launchctl: PathBuf,
+    pub llama_port: u16,
+    pub lms: PathBuf,
+    pub lm_studio_port: u16,
+    pub ollama_port: u16,
+}
+
+impl Default for Programs {
+    fn default() -> Self {
+        Self {
+            launchctl: "/nonexistent/launchctl".into(),
+            llama_port: 1,
+            lms: "/nonexistent/lms".into(),
+            lm_studio_port: 1,
+            ollama_port: 1,
+        }
+    }
+}
 
 pub struct TestApp {
     // Fields are dropped in this order: tasks of the app need the runtime.
@@ -37,39 +60,60 @@ pub struct TestApp {
 impl TestApp {
     /// Draws the first picture. The scan has not started yet.
     ///
-    /// There is no server: the program does not exist, nothing listens on port 1, and the state
-    /// is only asked for once.
+    /// No runner is there: the programs do not exist, nothing listens on port 1, and the state is
+    /// only asked for once.
     pub fn start(paths: &Paths, language: Language) -> Self {
-        let nothing = Path::new("/nonexistent/launchctl");
         let hour = Duration::from_secs(3600);
-        Self::with_server(paths, language, nothing, 1, hour)
+        Self::with_programs(paths, language, Programs::default(), hour)
     }
 
-    pub fn with_server(
+    pub fn with_programs(
         paths: &Paths,
         language: Language,
-        launchctl: &Path,
-        port: u16,
+        programs: Programs,
         interval: Duration,
     ) -> Self {
-        // Whatever a test does, it can neither reach the real server nor change what the
+        // Whatever a test does, it can neither reach the real programs nor change what the
         // terminal commands start.
         let real = Paths::real().unwrap();
-        assert!(!launchctl.starts_with("/bin") && ![8080, 1234].contains(&port));
+        let ports = [
+            programs.llama_port,
+            programs.lm_studio_port,
+            programs.ollama_port,
+        ];
+        assert!(!ports.iter().any(|port| [8080, 1234, 11434].contains(port)));
+        assert!(!programs.launchctl.starts_with("/bin"));
+        assert!(!programs.lms.starts_with(&real.home));
         assert_ne!(paths.launch_agents, real.launch_agents);
         assert_ne!(paths.llm_serve, real.llm_serve);
         assert_ne!(paths.app_support, real.app_support);
 
         Settings { language }.save(paths).unwrap();
-        let timing = Timing {
-            poll: Duration::from_millis(5),
-            stop_poll: Duration::from_millis(5),
-            restart_margin: Duration::from_millis(300),
-            ..Timing::default()
-        };
+        let poll = Duration::from_millis(5);
+        let llama = LlamaServer::new(
+            paths.clone(),
+            programs.launchctl,
+            programs.llama_port,
+            llama_server::Timing {
+                poll,
+                stop_poll: poll,
+                restart_margin: Duration::from_millis(300),
+                ..llama_server::Timing::default()
+            },
+        );
+        let lm_studio = LmStudio::new(
+            programs.lms,
+            programs.lm_studio_port,
+            lm_studio::Timing {
+                poll,
+                late: Duration::from_secs(1),
+                ..lm_studio::Timing::default()
+            },
+        );
         let access = ServerAccess {
-            server: LlamaServer::new(paths.clone(), launchctl.to_owned(), port, timing),
+            control: Control::new(paths.clone(), llama, lm_studio, programs.ollama_port),
             interval,
+            others_interval: interval,
         };
         let mut dom = VirtualDom::new(App)
             .with_root_context(paths.clone())
@@ -267,6 +311,22 @@ impl TestHome {
         self.write(&format!("{folder}/config.json"), CONFIG, 0)
             .write(&format!("{folder}/tokenizer.json"), "{}", 0)
             .write(&format!("{folder}/model.safetensors"), "", size)
+    }
+
+    /// What LM Studio writes next to a model from its own catalog. `key` is then its name.
+    pub fn lms_key(&self, key: &str, folder: &str) -> &Self {
+        let (owner, name) = key.split_once('/').unwrap();
+        let (user, repo) = folder.split_once('/').unwrap();
+        let manifest = format!(
+            r#"{{"owner": "{owner}", "name": "{name}", "dependencies": [{{"type": "model",
+            "purpose": "baseModel", "sources": [
+                {{"type": "huggingface", "user": "{user}", "repo": "{repo}"}}]}}]}}"#
+        );
+        self.write(
+            &format!(".lmstudio/hub/models/{key}/manifest.json"),
+            manifest,
+            0,
+        )
     }
 
     pub fn model_list(&self, content: &str) -> &Self {
