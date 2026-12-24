@@ -14,7 +14,7 @@ use llm_core::paths::Paths;
 use llm_core::scan::scan;
 
 use super::ModelsState;
-use crate::testing::{TestApp, TestHome, read, shows, text_of};
+use crate::testing::{TestApp, TestHome, read, shows, text_of, with_values};
 
 const GB: u64 = 1_000_000_000;
 const QWEN: &str = "lmstudio:unsloth/Qwen-GGUF/Qwen-Q4_K_M.gguf";
@@ -453,22 +453,29 @@ fn menus_and_the_search_field_change_the_list() {
 /// Writes the screen as HTML files to look at in a browser, with the real models of this Mac:
 /// `LLM_MANAGER_PREVIEW=<folder> cargo test -p llm-manager preview -- --ignored`
 ///
-/// Only reads the model folders and the zsh list. Everything else goes to a temporary folder.
+/// Only reads the model folders and copies the zsh list. Everything else goes to a temporary
+/// folder.
 #[test]
 #[ignore = "writes files for people to look at"]
 fn preview() {
     let folder = PathBuf::from(std::env::var_os("LLM_MANAGER_PREVIEW").unwrap());
     fs::create_dir_all(&folder).unwrap();
     let own_files = tempfile::tempdir().unwrap();
+    let real = Paths::real().unwrap();
+    let list = real.zsh_list();
     let real = Paths {
         app_support: own_files.path().join("app"),
         llm_serve: own_files.path().join("llm-serve"),
         launch_agents: own_files.path().join("LaunchAgents"),
-        ..Paths::real().unwrap()
+        scripts: own_files.path().join("bin"),
+        ..real
     };
+    fs::create_dir_all(&real.scripts).unwrap();
+    fs::copy(list, real.zsh_list()).unwrap();
 
     for language in Language::ALL {
         let write = |name: &str, html: &str| {
+            let html = with_values(html);
             for (mode, media) in [("light", "not all"), ("dark", "all")] {
                 let css = crate::CSS
                     .replace("(prefers-color-scheme: dark)", media)

@@ -3,10 +3,12 @@
 mod actions;
 mod connection;
 mod details;
+mod edit;
 mod files;
 mod list;
 mod start;
 mod state;
+mod sync;
 #[cfg(test)]
 mod tests;
 
@@ -23,6 +25,9 @@ use self::details::Details;
 use self::list::ModelList;
 pub use self::state::ModelsState;
 use self::state::{ListProblem, ListState};
+use self::sync::SyncNotice;
+#[cfg(test)]
+pub use self::{edit::Step, sync::error_text};
 use crate::server::{ServerProblem, ServerQuestion};
 use crate::state::AppState;
 
@@ -36,6 +41,7 @@ pub fn ModelsScreen() -> Element {
     rsx! {
         Header {}
         ListNotices {}
+        SyncNotice {}
         ServerProblem {}
         ServerQuestion {}
         match overview.as_ref() {

@@ -4,18 +4,23 @@
 //! checked before saving and after loading, so the rest of the app can rely on them.
 
 use std::collections::HashSet;
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use serde::{Deserialize, Serialize};
+use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, TableLike};
 
-use crate::atomic_file;
+use crate::atomic_file::{self, Pending};
 use crate::lm_studio::OWN_PREFIX;
 use crate::model::Model;
 use crate::paths::Paths;
 
 const VERSION: u32 = 1;
+/// llama-server keeps old prompts in memory, by default up to 8 GB. That is too much for a Mac on
+/// which the model itself hardly fits.
+const NEW_FLAGS: [&str; 2] = ["--cache-ram", "1024"];
+/// How often a change starts again because somebody else has changed the file at the same moment
+const MAX_TRIES: usize = 5;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Registry {
@@ -65,6 +70,25 @@ impl Entry {
     pub fn for_lm_studio(lms_key: &str, context: u64, taken: &[&str]) -> Self {
         // `qwen/qwen3-vl-8b` becomes `qwen3-vl-8b`.
         let name = lms_key.rsplit('/').next().unwrap_or(lms_key);
+        let runner = Runner::LmStudio {
+            lms_key: lms_key.to_owned(),
+        };
+        Self::new(runner, name, "mlx", context, taken)
+    }
+
+    /// The same for a GGUF file. The flags are a suggestion that the user can change.
+    pub fn for_llama_cpp(file: &Path, name: &str, context: u64, taken: &[&str]) -> Self {
+        let runner = Runner::LlamaCpp {
+            file: file.to_owned(),
+        };
+        Self {
+            extra_flags: NEW_FLAGS.map(str::to_owned).into(),
+            ..Self::new(runner, name, "gguf", context, taken)
+        }
+    }
+
+    /// `otherwise` is the key if the name has no character that a key may have.
+    fn new(runner: Runner, name: &str, otherwise: &str, context: u64, taken: &[&str]) -> Self {
         let name: String = name
             .to_lowercase()
             .chars()
@@ -74,19 +98,11 @@ impl Entry {
             })
             .collect();
         let name = name.trim_start_matches(['.', '_', '-']);
-        let name = if name.is_empty() { "mlx" } else { name };
-        let mut key = name.to_owned();
-        let mut number = 2;
-        while taken.contains(&key.as_str()) {
-            key = format!("{name}-{number}");
-            number += 1;
-        }
+        let key = free_key(if name.is_empty() { otherwise } else { name }, taken);
         Self {
             alias: key.clone(),
             key,
-            runner: Runner::LmStudio {
-                lms_key: lms_key.to_owned(),
-            },
+            runner,
             context,
             extra_flags: Vec::new(),
             description: String::new(),
@@ -109,6 +125,17 @@ impl Entry {
             Runner::LmStudio { lms_key } => model.lms_key.as_ref() == Some(lms_key),
         }
     }
+}
+
+/// `name`, or with a number if there is already an entry with this key.
+pub(crate) fn free_key(name: &str, taken: &[&str]) -> String {
+    let mut key = name.to_owned();
+    let mut number = 2;
+    while taken.contains(&key.as_str()) {
+        key = format!("{name}-{number}");
+        number += 1;
+    }
+    key
 }
 
 /// A value that must not be in the list.
@@ -181,26 +208,140 @@ struct EntryFile {
     notes: String,
 }
 
-/// One entry in the way in which it is written at the end of the file
+/// One entry in the way in which it is written into the file
 #[derive(Serialize)]
 struct NewEntryFile {
     models: [EntryFile; 1],
 }
 
-/// Where the number behind `context` is in the text of the file.
-fn context_range(text: &str, key: &str) -> Option<Range<usize>> {
-    #[derive(Deserialize)]
-    struct Places {
-        models: Vec<Place>,
+/// All fields of [`EntryFile`]
+const FIELDS: [&str; 9] = [
+    "key",
+    "runner",
+    "file",
+    "lms_key",
+    "alias",
+    "context",
+    "extra_flags",
+    "description",
+    "notes",
+];
+
+/// The list after a change, and what the entries were called before.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Changed {
+    pub registry: Registry,
+    /// Former and new keys, so a renamed entry is not mistaken for another one
+    pub renamed: Vec<(String, String)>,
+}
+
+impl From<Registry> for Changed {
+    fn from(registry: Registry) -> Self {
+        Self {
+            registry,
+            renamed: Vec::new(),
+        }
     }
-    #[derive(Deserialize)]
-    struct Place {
-        key: String,
-        context: toml::Spanned<u64>,
+}
+
+/// One change that the user makes. It names what the user has seen, so it is never applied to an
+/// entry that somebody else has changed in the meantime.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Edit {
+    /// Adds an entry at the end.
+    Add {
+        entry: Entry,
+        is_default: bool,
+    },
+    Change {
+        before: Entry,
+        after: Entry,
+        is_default: bool,
+    },
+    /// Only from the list. The model files stay.
+    Remove(Entry),
+    MoveUp(String),
+    MoveDown(String),
+    MakeDefault(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum EditError {
+    #[error("the entry was changed in the meantime")]
+    ChangedMeanwhile,
+    #[error("there is already an entry with the key \"{0}\"")]
+    KeyTaken(String),
+    #[error("\"{0}\" is the default model")]
+    IsDefault(String),
+}
+
+impl Edit {
+    pub(crate) fn apply(&self, current: &Registry) -> Result<Changed, EditError> {
+        let mut changed = Changed::from(current.clone());
+        let registry = &mut changed.registry;
+        let position = |key: &str| {
+            let found = current.entries.iter().position(|entry| entry.key == key);
+            found.ok_or(EditError::ChangedMeanwhile)
+        };
+        let unchanged = |before: &Entry| {
+            let index = position(&before.key)?;
+            let is_same = current.entries[index] == *before;
+            is_same.then_some(index).ok_or(EditError::ChangedMeanwhile)
+        };
+        let check_key = |key: &str| match current.get(key) {
+            Some(_) => Err(EditError::KeyTaken(key.to_owned())),
+            None => Ok(()),
+        };
+        match self {
+            Self::Add { entry, is_default } => {
+                check_key(&entry.key)?;
+                if *is_default || registry.entries.is_empty() {
+                    registry.default_key = Some(entry.key.clone());
+                }
+                registry.entries.push(entry.clone());
+            }
+            Self::Change {
+                before,
+                after,
+                is_default,
+            } => {
+                let index = unchanged(before)?;
+                if after.key != before.key {
+                    check_key(&after.key)?;
+                    let renamed = (before.key.clone(), after.key.clone());
+                    changed.renamed.push(renamed);
+                }
+                if *is_default || registry.default_key.as_ref() == Some(&before.key) {
+                    registry.default_key = Some(after.key.clone());
+                }
+                registry.entries[index] = after.clone();
+            }
+            Self::Remove(before) => {
+                let index = unchanged(before)?;
+                if registry.default_key.as_ref() == Some(&before.key) {
+                    if registry.entries.len() > 1 {
+                        return Err(EditError::IsDefault(before.key.clone()));
+                    }
+                    registry.default_key = None;
+                }
+                registry.entries.remove(index);
+            }
+            Self::MoveUp(key) => {
+                let index = position(key)?;
+                registry.entries.swap(index, index.saturating_sub(1));
+            }
+            Self::MoveDown(key) => {
+                let index = position(key)?;
+                let last = registry.entries.len() - 1;
+                registry.entries.swap(index, (index + 1).min(last));
+            }
+            Self::MakeDefault(key) => {
+                position(key)?;
+                registry.default_key = Some(key.clone());
+            }
+        }
+        Ok(changed)
     }
-    let places: Places = toml::from_str(text).ok()?;
-    let place = places.models.into_iter().find(|place| place.key == key)?;
-    Some(place.context.span())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -307,75 +448,95 @@ impl Registry {
         })
     }
 
+    /// Writes a new file. To change an existing one, use [`Self::update`].
     pub fn save(&self, paths: &Paths) -> Result<(), RegistryError> {
         self.validate()?;
-        let file = ListFile {
-            version: VERSION,
-            default: self.default_key.clone(),
-            models: self.entries.iter().map(EntryFile::from).collect(),
-        };
-        let text = toml::to_string_pretty(&file)?;
+        let text = self.to_text()?;
         let path = paths.models_file();
         atomic_file::write(&path, text.as_bytes())
             .map_err(|source| RegistryError::Write { path, source })
     }
 
     /// Saves the context of `entry`, or the whole entry if the list does not have it yet.
-    ///
-    /// Everything else in the file stays as it is, also comments, and changes that were made with
-    /// an editor since the app has read it.
     pub fn remember(paths: &Paths, entry: &Entry) -> Result<(), RegistryError> {
-        let path = paths.models_file();
-        let mut registry = match Self::load(paths)? {
-            Some(registry) => registry,
-            // Without the import, a new file would hide the models of the terminal commands.
-            None if paths.zsh_list().exists() => {
-                let source = io::ErrorKind::NotFound.into();
-                return Err(RegistryError::Read { path, source });
+        let remembered = Self::update(paths, |current| {
+            let mut registry = current.clone();
+            // The key may have been changed since the start, the model is still the same.
+            let same = |other: &Entry| other.runner == entry.runner;
+            let known = registry.entries.iter();
+            let known = known
+                .clone()
+                .position(|other| same(other) && other.key == entry.key)
+                .or_else(|| known.clone().position(same));
+            match known {
+                Some(index) => registry.entries[index].context = entry.context,
+                None => registry.entries.push(entry.clone()),
             }
-            None => Self::default(),
-        };
-        let known = registry.entries.iter_mut().find(|e| e.key == entry.key);
-        let is_new = match known {
-            Some(known) if known.context == entry.context => return Ok(()),
-            Some(known) => {
-                known.context = entry.context;
-                false
-            }
-            None => {
-                registry.entries.push(entry.clone());
-                true
-            }
-        };
-        registry.validate()?;
-        // There is no file yet, or one with an empty list, which cannot be continued.
-        if is_new && registry.entries.len() == 1 {
-            return registry.save(paths);
-        }
+            Ok::<_, RegistryError>(registry.into())
+        });
+        remembered.map(|_| ())
+    }
 
-        let mut text = match fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(source) => return Err(RegistryError::Read { path, source }),
+    /// Changes the list in the file and returns the new one. `change` gets the list as it is in the
+    /// file at this moment, not as the app has read it some time ago.
+    ///
+    /// Everything that does not change stays as it is in the file, also comments. If somebody else
+    /// saves the file at the same time, `change` is called again with the new content.
+    pub(crate) fn update<E: From<RegistryError>>(
+        paths: &Paths,
+        change: impl Fn(&Self) -> Result<Changed, E>,
+    ) -> Result<Self, E> {
+        let path = paths.models_file();
+        let read = || match fs::read(&path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(source) => Err(RegistryError::Read {
+                path: path.clone(),
+                source,
+            }),
         };
-        if is_new {
-            let block = NewEntryFile {
-                models: [EntryFile::from(entry)],
+        let write = |source| RegistryError::Write {
+            path: path.clone(),
+            source,
+        };
+        for _ in 0..MAX_TRIES {
+            let before = read()?;
+            let current = match &before {
+                Some(bytes) => Self::from_bytes(&path, bytes)?,
+                // Without the import, a new file would hide the models of the terminal commands.
+                None if paths.zsh_list().exists() => {
+                    let source = io::ErrorKind::NotFound.into();
+                    return Err(RegistryError::Read { path, source }.into());
+                }
+                None => Self::default(),
             };
-            text.push_str(if text.ends_with('\n') { "\n" } else { "\n\n" });
-            text.push_str(&toml::to_string_pretty(&block)?);
-        } else if let Some(range) = context_range(&text, &entry.key) {
-            text.replace_range(range, &entry.context.to_string());
+            current.validate().map_err(RegistryError::from)?;
+            let changed = change(&current)?;
+            let registry = &changed.registry;
+            registry.validate().map_err(RegistryError::from)?;
+            if *registry == current {
+                return Ok(changed.registry);
+            }
+            let text = match &before {
+                Some(bytes) => rewrite(&path, bytes, &current, &changed)?,
+                None => registry.to_text()?,
+            };
+            fs::create_dir_all(&paths.app_support).map_err(write)?;
+            let pending = Pending::create(&path, text.as_bytes(), None).map_err(write)?;
+            if read()? == before {
+                pending.commit().map_err(write)?;
+                return Ok(changed.registry);
+            }
         }
-        // The file may be written by hand in a way that this does not expect. Then it stays as
-        // it is.
-        if Self::from_bytes(&path, text.as_bytes())? != registry {
-            return Err(RegistryError::Damaged {
-                path,
-                message: "the entry cannot be changed without changing others".to_owned(),
-            });
-        }
-        atomic_file::write(&path, text.as_bytes())
-            .map_err(|source| RegistryError::Write { path, source })
+        Err(write(io::Error::other("another program keeps changing the file")).into())
+    }
+
+    fn to_text(&self) -> Result<String, RegistryError> {
+        Ok(toml::to_string_pretty(&ListFile {
+            version: VERSION,
+            default: self.default_key.clone(),
+            models: self.entries.iter().map(EntryFile::from).collect(),
+        })?)
     }
 
     pub fn validate(&self) -> Result<(), InvalidEntry> {
@@ -404,14 +565,175 @@ impl Registry {
     }
 }
 
+/// The text of the file after a change. Only the changed parts are written again.
+fn rewrite(
+    path: &Path,
+    before: &[u8],
+    old: &Registry,
+    changed: &Changed,
+) -> Result<String, RegistryError> {
+    let damaged = |message: &str| RegistryError::Damaged {
+        path: path.to_owned(),
+        message: message.to_owned(),
+    };
+    let new = &changed.registry;
+    let text = str::from_utf8(before).map_err(|error| damaged(&error.to_string()))?;
+    let mut document: DocumentMut = text
+        .parse()
+        .map_err(|error: toml_edit::TomlError| damaged(&error.to_string()))?;
+    if new.default_key != old.default_key {
+        match &new.default_key {
+            Some(key) => set(document.as_table_mut(), "default", toml_edit::value(key)),
+            None => {
+                document.remove("default");
+            }
+        }
+    }
+    // Where each entry was before
+    let former_key = |key: &str| {
+        let renamed = &changed.renamed;
+        match renamed.iter().find(|(_, to)| to == key) {
+            Some((from, _)) => Some(from.clone()),
+            // Another entry had this key before.
+            None if renamed.iter().any(|(from, _)| from == key) => None,
+            None => Some(key.to_owned()),
+        }
+    };
+    let positions: Vec<Option<usize>> = new
+        .entries
+        .iter()
+        .map(|entry| {
+            let former = former_key(&entry.key)?;
+            old.entries.iter().position(|other| other.key == former)
+        })
+        .collect();
+
+    let is_in_place = positions.len() == old.entries.len()
+        && (positions.iter().enumerate()).all(|(index, position)| *position == Some(index));
+    let changes = || old.entries.iter().zip(&new.entries).enumerate();
+    match document.get_mut("models") {
+        Some(Item::ArrayOfTables(tables)) if is_in_place => {
+            for (index, (old, new)) in changes() {
+                if let Some(table) = tables.get_mut(index) {
+                    set_fields(table, old, new)?;
+                }
+            }
+        }
+        // `models = [{key = …}]`, which only people write
+        Some(Item::Value(toml_edit::Value::Array(array))) if is_in_place => {
+            for (index, (old, new)) in changes() {
+                let table = array.get_mut(index).and_then(|v| v.as_inline_table_mut());
+                if let Some(table) = table {
+                    set_fields(table, old, new)?;
+                }
+            }
+        }
+        _ => {
+            let former = match document.remove("models") {
+                Some(Item::ArrayOfTables(tables)) => tables,
+                _ if old.entries.is_empty() => ArrayOfTables::new(),
+                _ => return Err(damaged("the list cannot be changed without its comments")),
+            };
+            let mut tables = ArrayOfTables::new();
+            for (position, entry) in positions.into_iter().zip(&new.entries) {
+                let known = position.and_then(|index| Some((former.get(index)?, index)));
+                let mut table = match known {
+                    Some((table, index)) => {
+                        let mut table = table.clone();
+                        set_fields(&mut table, &old.entries[index], entry)?;
+                        table
+                    }
+                    None => {
+                        let mut table = to_table(entry)?;
+                        // A comment at the end of the file stays in front of the new entry.
+                        let end = document.trailing().as_str().unwrap_or_default().to_owned();
+                        let line = if end.is_empty() || end.ends_with('\n') {
+                            "\n"
+                        } else {
+                            "\n\n"
+                        };
+                        table.decor_mut().set_prefix(end + line);
+                        document.set_trailing("");
+                        table
+                    }
+                };
+                // Tables are written in the order of these numbers.
+                table.set_position(Some(tables.len() as isize + 1));
+                tables.push(table);
+            }
+            document.insert("models", Item::ArrayOfTables(tables));
+        }
+    }
+    let text = document.to_string();
+    // The file may be written by hand in a way that this does not expect. Then it stays as it is.
+    if Registry::from_bytes(path, text.as_bytes())? != *new {
+        return Err(damaged(
+            "the entry cannot be changed without changing others",
+        ));
+    }
+    Ok(text)
+}
+
+/// The entry as `to_string_pretty` writes it
+fn to_table(entry: &Entry) -> Result<Table, RegistryError> {
+    let block = NewEntryFile {
+        models: [EntryFile::from(entry)],
+    };
+    let document = toml::to_string_pretty(&block)?.parse::<DocumentMut>();
+    let table = document.ok().and_then(|document| {
+        let tables = document.get("models")?.as_array_of_tables()?;
+        tables.get(0).cloned()
+    });
+    // Cannot happen, because the text was written just now. The check at the end would find it.
+    Ok(table.unwrap_or_default())
+}
+
+fn set_fields(table: &mut dyn TableLike, old: &Entry, new: &Entry) -> Result<(), RegistryError> {
+    if old == new {
+        return Ok(());
+    }
+    let (old, new) = (to_table(old)?, to_table(new)?);
+    let text = |table: &Table, name: &str| table.get(name).map(Item::to_string);
+    for name in FIELDS {
+        if text(&old, name) == text(&new, name) {
+            continue;
+        }
+        match new.get(name) {
+            Some(item) => set(table, name, item.clone()),
+            None => {
+                table.remove(name);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Keeps the spaces and the comment around the old value.
+fn set(table: &mut dyn TableLike, name: &str, mut item: Item) {
+    let old = table.get(name).and_then(Item::as_value);
+    if let (Some(old), Some(new)) = (old, item.as_value_mut()) {
+        *new.decor_mut() = old.decor().clone();
+    }
+    match table.get_mut(name) {
+        Some(place) => *place = item,
+        None => {
+            table.insert(name, item);
+        }
+    }
+}
+
+/// The rule for [`Entry::key`]
+pub fn is_valid_key(key: &str) -> bool {
+    let allowed = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+    // A hyphen at the start would look like an option: `llm-start -l` lists the models.
+    key.bytes().next().is_some_and(allowed)
+        && key.bytes().all(|b| allowed(b) || b"._-".contains(&b))
+}
+
 impl Entry {
-    fn validate(&self) -> Result<(), InvalidEntry> {
+    pub(crate) fn validate(&self) -> Result<(), InvalidEntry> {
         let key = || self.key.clone();
-        let allowed = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
-        // A hyphen at the start would look like an option: `llm-start -l` lists the models.
-        let valid_key = self.key.bytes().next().is_some_and(allowed)
-            && self.key.bytes().all(|b| allowed(b) || b"._-".contains(&b));
-        if !valid_key {
+        if !is_valid_key(&self.key) {
             return Err(InvalidEntry::Key(key()));
         }
         if self.context == 0 {
@@ -632,6 +954,261 @@ two"""
             entry.validate().unwrap();
         }
         assert_eq!(entry("a").model_name(), "a-alias");
+    }
+
+    #[test]
+    fn a_new_entry_for_llama_cpp() {
+        let file = Path::new("/models/Ornith-1.5-35B-Q4_K_M.gguf");
+        let entry = Entry::for_llama_cpp(file, "Ornith 1.5 35B", 65_536, &["a"]);
+        assert_eq!(
+            (&*entry.key, &*entry.alias),
+            ("ornith-1.5-35b", "ornith-1.5-35b")
+        );
+        assert_eq!(entry.extra_flags, ["--cache-ram", "1024"]);
+        assert_eq!(entry.runner, Runner::LlamaCpp { file: file.into() });
+        assert_eq!(entry.context, 65_536);
+        entry.validate().unwrap();
+        let taken = ["gguf", "gguf-2"];
+        let entry = Entry::for_llama_cpp(file, "ü", 1, &taken);
+        assert_eq!(entry.key, "gguf-3");
+    }
+
+    /// Applies the edit to a file and returns the new text and list.
+    fn edited(text: &str, edit: &Edit) -> (String, Registry) {
+        let (_root, paths) = temp_paths();
+        fs::create_dir_all(&paths.app_support).unwrap();
+        fs::write(paths.models_file(), text).unwrap();
+        let registry = Registry::update(&paths, |current| {
+            edit.apply(current)
+                .map_err(|error| panic_free(&paths, &error))
+        })
+        .unwrap();
+        assert_eq!(Registry::load(&paths).unwrap(), Some(registry.clone()));
+        assert_eq!(fs::read_dir(&paths.app_support).unwrap().count(), 1);
+        let text = fs::read_to_string(paths.models_file()).unwrap();
+        (text, registry)
+    }
+
+    fn panic_free(paths: &Paths, error: &EditError) -> RegistryError {
+        RegistryError::Damaged {
+            path: paths.models_file(),
+            message: error.to_string(),
+        }
+    }
+
+    const BY_HAND: &str = r#"# my models
+default = 'a' # good
+version = 1
+
+# the fast one
+[[models]]
+key = 'a' # short
+runner = "llama_cpp"
+file = "/a.gguf"
+alias = 'a'
+context   =   65_536 # tokens
+
+# the slow one
+[[models]]
+key = "b"
+runner = "llama_cpp"
+file = "/b.gguf"
+alias = "b"
+context = 1
+extra_flags = [
+    "-x", # why
+]
+# end
+"#;
+
+    fn by_hand() -> Registry {
+        let path = Path::new("/models.toml");
+        Registry::from_bytes(path, BY_HAND.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn a_change_keeps_the_rest_of_the_file() {
+        let [a, b] = &by_hand().entries[..] else {
+            panic!()
+        };
+        let after = Entry {
+            key: "a2".into(),
+            context: 8192,
+            description: "new".into(),
+            ..a.clone()
+        };
+        let (text, registry) = edited(
+            BY_HAND,
+            &Edit::Change {
+                before: a.clone(),
+                after: after.clone(),
+                is_default: false,
+            },
+        );
+        let expected = BY_HAND
+            .replace("default = 'a'", "default = \"a2\"")
+            .replace("key = 'a'", "key = \"a2\"")
+            .replace(
+                "65_536 # tokens\n",
+                "8192 # tokens\ndescription = \"new\"\n",
+            );
+        assert_eq!(text, expected);
+        assert_eq!(registry.entries, [after, b.clone()]);
+
+        // An entry takes its comments along, wherever it goes.
+        let (text, registry) = edited(BY_HAND, &Edit::MoveDown("a".into()));
+        assert_eq!(registry.entries, [b.clone(), a.clone()]);
+        let (slow, fast) = (text.find("# the slow one"), text.find("# the fast one"));
+        assert!(slow.unwrap() < fast.unwrap(), "{text}");
+        for line in BY_HAND.lines() {
+            assert!(text.contains(line), "{line}");
+        }
+        assert_eq!(edited(&text, &Edit::MoveUp("a".into())).1, by_hand());
+
+        // At the end of the list, nothing happens.
+        for edit in [
+            Edit::MoveUp("a".into()),
+            Edit::MoveDown("b".into()),
+            Edit::MakeDefault("a".into()),
+        ] {
+            assert_eq!(edited(BY_HAND, &edit).0, BY_HAND, "{edit:?}");
+        }
+
+        let (text, _) = edited(BY_HAND, &Edit::Remove(b.clone()));
+        assert!(text.contains("# the fast one") && !text.contains("# the slow one"));
+        assert!(text.contains("# end"), "{text}");
+        let (text, registry) = edited(
+            BY_HAND,
+            &Edit::Add {
+                entry: entry("c"),
+                is_default: true,
+            },
+        );
+        assert!(text.starts_with(&BY_HAND.replace("default = 'a'", "default = \"c\"")));
+        assert_eq!(registry.default_key.as_deref(), Some("c"));
+        assert_eq!(registry.entries.len(), 3);
+    }
+
+    #[test]
+    fn edits_that_do_not_fit() {
+        let list = by_hand();
+        let [a, b] = &list.entries[..] else { panic!() };
+        let other = Entry {
+            description: "changed by somebody else".into(),
+            ..a.clone()
+        };
+        let change = |before: &Entry, key: &str| Edit::Change {
+            before: before.clone(),
+            after: Entry {
+                key: key.into(),
+                ..before.clone()
+            },
+            is_default: false,
+        };
+        let add = Edit::Add {
+            entry: a.clone(),
+            is_default: false,
+        };
+        let meanwhile = EditError::ChangedMeanwhile;
+        for (edit, error) in [
+            (change(&other, "a"), &meanwhile),
+            (change(&entry("gone"), "x"), &meanwhile),
+            (Edit::Remove(other), &meanwhile),
+            (Edit::MoveUp("gone".into()), &meanwhile),
+            (Edit::MakeDefault("gone".into()), &meanwhile),
+            (change(a, "b"), &EditError::KeyTaken("b".into())),
+            (add, &EditError::KeyTaken("a".into())),
+            (Edit::Remove(a.clone()), &EditError::IsDefault("a".into())),
+        ] {
+            assert_eq!(edit.apply(&list).as_ref(), Err(error), "{edit:?}");
+        }
+        // The last entry can go, although no other one can become the default.
+        let list = edited(BY_HAND, &Edit::Remove(b.clone())).1;
+        let empty = Edit::Remove(a.clone()).apply(&list).unwrap().registry;
+        assert_eq!(empty, Registry::default());
+        // The first entry is the default without a question.
+        let first = Edit::Add {
+            entry: a.clone(),
+            is_default: false,
+        };
+        let list = first.apply(&empty).unwrap().registry;
+        assert_eq!(list.default_key.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn a_list_in_another_style() {
+        let inline = r#"version = 1
+models = [ # all
+  { key = "a", runner = "llama_cpp", file = "/a", alias = "a", context = 1 }, # one
+]
+"#;
+        let path = Path::new("/models.toml");
+        let list = Registry::from_bytes(path, inline.as_bytes()).unwrap();
+        let before = list.entries[0].clone();
+        let change = Edit::Change {
+            after: Entry {
+                context: 2,
+                ..before.clone()
+            },
+            before,
+            is_default: false,
+        };
+        let (text, _) = edited(inline, &change);
+        assert_eq!(text, inline.replace("context = 1", "context = 2"));
+
+        // Anything that would lose a part of it is refused, and the file stays as it is.
+        let (_root, paths) = temp_paths();
+        fs::create_dir_all(&paths.app_support).unwrap();
+        fs::write(paths.models_file(), inline).unwrap();
+        let add = Edit::Add {
+            entry: entry("b"),
+            is_default: false,
+        };
+        let result = Registry::update(&paths, |current| {
+            add.apply(current)
+                .map_err(|error| panic_free(&paths, &error))
+        });
+        assert!(matches!(result, Err(RegistryError::Damaged { .. })));
+        assert_eq!(fs::read_to_string(paths.models_file()).unwrap(), inline);
+    }
+
+    /// A second window saves between reading and writing.
+    #[test]
+    fn a_change_at_the_same_moment_is_not_lost() {
+        let (_root, paths) = temp_paths();
+        by_hand().save(&paths).unwrap();
+        let calls = std::cell::Cell::new(0);
+        let result = Registry::update(&paths, |current| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 1 {
+                let mut other = current.clone();
+                other.entries[1].description = "from the other window".into();
+                other.save(&paths).unwrap();
+            }
+            let mut mine = current.clone();
+            mine.entries[0].description = "mine".into();
+            Ok::<_, RegistryError>(mine.into())
+        })
+        .unwrap();
+        assert_eq!(calls.get(), 2);
+        assert_eq!(result.entries[0].description, "mine");
+        assert_eq!(result.entries[1].description, "from the other window");
+        assert_eq!(Registry::load(&paths).unwrap(), Some(result));
+
+        // Never without an end
+        let calls = std::cell::Cell::new(0);
+        let result = Registry::update(&paths, |current| {
+            calls.set(calls.get() + 1);
+            let mut other = current.clone();
+            other.entries[1].description = format!("change {}", calls.get());
+            other.save(&paths).unwrap();
+            let mut mine = current.clone();
+            mine.entries[0].description = "again".into();
+            Ok::<_, RegistryError>(mine.into())
+        });
+        assert!(matches!(result, Err(RegistryError::Write { .. })));
+        let list = Registry::load(&paths).unwrap().unwrap();
+        assert_eq!(list.entries[0].description, "mine");
     }
 
     #[test]

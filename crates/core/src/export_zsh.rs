@@ -66,13 +66,7 @@ pub fn generate(registry: &Registry, state_file: &Path) -> Result<String, Regist
     }
 
     let order: Vec<String> = entries.iter().map(|(entry, _)| quote(&entry.key)).collect();
-    // llama-serve falls back to the default model, so it must be one that is in this file.
-    let default_key = registry
-        .default_key
-        .as_deref()
-        .filter(|default| entries.iter().any(|(entry, _)| entry.key == *default))
-        .or(entries.first().map(|(entry, _)| entry.key.as_str()))
-        .unwrap_or_default();
+    let default_key = default_key(registry).unwrap_or_default();
     text.push('\n');
     push_line(
         &mut text,
@@ -88,6 +82,19 @@ pub fn generate(registry: &Registry, state_file: &Path) -> Result<String, Regist
         format_args!("LLM_STATE_FILE={}", quote(&state_file.to_string_lossy())),
     );
     Ok(text)
+}
+
+/// The default model of the terminal commands. `llama-serve` falls back to it, so it must be one
+/// that it can start: the one of the app, or the first if that one runs in LM Studio.
+pub(crate) fn default_key(registry: &Registry) -> Option<&str> {
+    let mut keys = registry
+        .entries
+        .iter()
+        .filter(|entry| matches!(entry.runner, Runner::LlamaCpp { .. }))
+        .map(|entry| entry.key.as_str());
+    let first = keys.clone().next();
+    let default = registry.default_key.as_deref();
+    keys.find(|key| Some(*key) == default).or(first)
 }
 
 fn push_line(text: &mut String, line: std::fmt::Arguments) {

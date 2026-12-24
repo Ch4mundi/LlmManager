@@ -87,23 +87,45 @@ pub struct Status {
     pub pid: Option<u32>,
     /// Key of the model that `llama-serve` was told to start
     pub key: Option<String>,
+    /// The loaded model file, if the server says it
+    pub file: Option<PathBuf>,
 }
 
 impl Status {
     /// The entry that is running or loading.
     ///
-    /// Several entries can have the same alias. Then the selected one counts, else the first.
+    /// Several entries can have the same alias. Then the selected one counts, else the first. If
+    /// the alias or the key was changed after the start, the file still tells the entry.
     pub fn entry<'a>(&self, entries: impl IntoIterator<Item = &'a Entry>) -> Option<&'a Entry> {
         let key = self.key.as_deref();
         match &self.state {
             State::Stopped | State::Other => None,
             State::Ready { alias } => {
-                let fitting: Vec<&Entry> = entries
+                let entries: Vec<&Entry> = entries
                     .into_iter()
-                    .filter(|entry| is_llama_cpp(entry) && entry.alias == *alias)
+                    .filter(|entry| is_llama_cpp(entry))
                     .collect();
-                let selected = fitting.iter().find(|entry| Some(entry.key.as_str()) == key);
-                selected.or(fitting.first()).copied()
+                let is_selected = |entry: &&&Entry| Some(entry.key.as_str()) == key;
+                let has_file = |entry: &&&Entry| match (&entry.runner, &self.file) {
+                    (Runner::LlamaCpp { file }, Some(loaded)) => file == loaded,
+                    _ => false,
+                };
+                let has_alias = |entry: &&&Entry| entry.alias == *alias;
+                let fitting = || entries.iter().filter(has_alias);
+                let same_file = || entries.iter().filter(has_file);
+                let only = || match same_file().count() {
+                    1 => same_file().next(),
+                    // One of them, but nobody knows which.
+                    _ => None,
+                };
+                let entry = fitting()
+                    .find(is_selected)
+                    .or_else(|| same_file().find(is_selected))
+                    // Another entry may have got the alias in the meantime.
+                    .or_else(|| fitting().find(has_file))
+                    .or_else(only)
+                    .or_else(|| fitting().next());
+                entry.copied()
             }
             State::Loading { .. } | State::Silent | State::Crashed | State::Failed(_) => entries
                 .into_iter()
@@ -189,6 +211,8 @@ pub struct LlamaServer {
     /// The last process that was seen, and when it started. Says nothing about the state, only how
     /// long launchd refuses to start the server again.
     last_start: Arc<Mutex<Option<(u32, Instant)>>>,
+    /// The process that was asked last for its model file, and the answer
+    file: Arc<Mutex<Option<(u32, PathBuf)>>>,
 }
 
 impl LlamaServer {
@@ -206,6 +230,7 @@ impl LlamaServer {
             timing,
             agent: Arc::default(),
             last_start: Arc::default(),
+            file: Arc::default(),
         }
     }
 
@@ -231,6 +256,7 @@ impl LlamaServer {
                     state: State::Other,
                     pid: None,
                     key: None,
+                    file: None,
                 },
             });
         };
@@ -245,10 +271,12 @@ impl LlamaServer {
                 running_for: launchd::running_for(pid),
             },
         };
+        let is_ready = matches!(state, State::Ready { .. });
         Ok(Status {
             state,
             pid: Some(pid),
             key: self.selected_key(),
+            file: is_ready.then(|| self.loaded_file(pid)).flatten(),
         })
     }
 
@@ -275,6 +303,7 @@ impl LlamaServer {
             state,
             pid: None,
             key,
+            file: None,
         }
     }
 
@@ -287,22 +316,22 @@ impl LlamaServer {
         progress: &dyn Fn(Phase),
     ) -> Result<Outcome, Failure> {
         let _lock = control::lock(&self.paths)?;
-        match self.check(entry)? {
+        match self.check(entry, false)? {
             Some(_) => self.start_checked(entry, cancel, progress),
             None => Ok(Outcome::Ready),
         }
     }
 
     /// Everything that can be checked while the old model is still running. The result is the
-    /// state before the start, or `None` if this model already runs.
-    pub(crate) fn check(&self, entry: &Entry) -> Result<Option<Status>, Failure> {
+    /// state before the start, or `None` if this model already runs and must not start `again`.
+    pub(crate) fn check(&self, entry: &Entry, again: bool) -> Result<Option<Status>, Failure> {
         check_files(entry)?;
         self.check_zsh_list(entry)?;
         let status = self.status()?;
         match &status.state {
             State::Other => Err(Reason::PortInUse.into()),
             State::Ready { alias }
-                if *alias == entry.alias && status.key.as_ref() == Some(&entry.key) =>
+                if !again && *alias == entry.alias && status.key.as_ref() == Some(&entry.key) =>
             {
                 Ok(None)
             }
@@ -392,6 +421,7 @@ impl LlamaServer {
                     },
                     pid: None,
                     key: None,
+                    file: None,
                 })
             }
             status => status,
@@ -677,6 +707,21 @@ impl LlamaServer {
         })
     }
 
+    /// Asked once for each process, because it never changes.
+    fn loaded_file(&self, pid: u32) -> Option<PathBuf> {
+        let mut known = self.file.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, file)) = known.as_ref().filter(|(of, _)| *of == pid) {
+            return Some(file.clone());
+        }
+        // Without an answer, the alias has to do.
+        let Ok(Answer::Status { code: 200, body }) = http::get(self.port, "/props") else {
+            return None;
+        };
+        let file = PathBuf::from(body["model_path"].as_str()?);
+        *known = Some((pid, file.clone()));
+        Some(file)
+    }
+
     fn selected_key(&self) -> Option<String> {
         let text = fs::read_to_string(self.paths.selected_file()).ok()?;
         // Like `$(< file)` in the script
@@ -839,8 +884,13 @@ pub(crate) mod tests {
                 entry("twin", "big.gguf", "big-27b"),
             ];
             for entry in &entries {
-                let aliases = &mut fake.world().aliases;
-                aliases.insert(entry.key.clone(), entry.alias.clone());
+                let Runner::LlamaCpp { file } = &entry.runner else {
+                    unreachable!()
+                };
+                let mut world = fake.world();
+                let key = &entry.key;
+                world.aliases.insert(key.clone(), entry.alias.clone());
+                world.files.insert(key.clone(), file.clone());
             }
             for file in ["small.gguf", "big.gguf"] {
                 let content = GgufBuilder::model("test").build();
@@ -1037,6 +1087,7 @@ pub(crate) mod tests {
                 state,
                 pid: Some(1),
                 key: key.map(str::to_owned),
+                file: None,
             };
             status.entry(&mac.entries).map(|entry| entry.key.clone())
         };
@@ -1052,6 +1103,90 @@ pub(crate) mod tests {
         assert_eq!(entry(unknown, Some("big")), None);
         assert_eq!(entry(State::Silent, Some("twin")).as_deref(), Some("twin"));
         assert_eq!(entry(State::Stopped, Some("twin")), None);
+    }
+
+    /// Key, alias and other settings can change while the server runs with the former ones.
+    #[test]
+    fn a_running_model_is_found_after_a_change() {
+        let mac = Mac::new();
+        let ok = mac
+            .server
+            .start(mac.entry("big"), &Cancel::default(), &|_| {});
+        assert_eq!(ok, Ok(Outcome::Ready));
+        let status = mac.server.status().unwrap();
+        assert_eq!(status.file, Some(mac.root.path().join("big.gguf")));
+
+        let found = |status: &Status, change: &dyn Fn(&mut Vec<Entry>)| {
+            let mut entries = mac.entries.clone();
+            change(&mut entries);
+            status.entry(&entries).map(|entry| entry.key.clone())
+        };
+        let find = |change: &dyn Fn(&mut Vec<Entry>)| found(&status, change);
+        let some = |key: &str| Some(key.to_owned());
+        assert_eq!(find(&|_| {}), some("big"));
+        // Although its twin still has the alias
+        assert_eq!(find(&|e| e[1].alias = "new".into()), some("big"));
+        assert_eq!(
+            find(&|e| {
+                e.pop();
+                e[1].alias = "new".into();
+            }),
+            some("big")
+        );
+        assert_eq!(
+            find(&|e| {
+                e.pop();
+                e[1].alias = "new".into();
+                e[1].key = "new".into();
+            }),
+            some("new")
+        );
+        // Another entry gets the former alias of the running one.
+        assert_eq!(
+            find(&|e| {
+                e.pop();
+                e[1].alias = "new".into();
+                e[0].alias = "big-27b".into();
+            }),
+            some("big")
+        );
+        // Both have the file, and none has the alias or the key: no guessing.
+        assert_eq!(
+            find(&|e| {
+                e[1].alias = "one".into();
+                e[1].key = "one".into();
+                e[2].alias = "two".into();
+            }),
+            None
+        );
+        // The selected one of both
+        let renamed = Status {
+            key: some("two"),
+            ..status.clone()
+        };
+        assert_eq!(
+            found(&renamed, &|e| {
+                e[1].alias = "one".into();
+                e[2].alias = "two".into();
+                e[2].key = "two".into();
+            }),
+            some("two")
+        );
+    }
+
+    #[test]
+    fn a_server_that_does_not_name_its_file() {
+        let mac = Mac::new();
+        mac.fake.world().files.clear();
+        let entry = mac.entry("small");
+        let ok = mac.server.start(entry, &Cancel::default(), &|_| {});
+        assert_eq!(ok, Ok(Outcome::Ready));
+        let status = mac.server.status().unwrap();
+        assert_eq!(
+            (status.file.as_ref(), status.key.as_deref()),
+            (None, Some("small"))
+        );
+        assert_eq!(status.entry(&mac.entries), Some(entry));
     }
 
     #[test]

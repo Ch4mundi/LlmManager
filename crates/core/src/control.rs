@@ -20,7 +20,8 @@ use crate::llama_server::{self, LlamaServer, Stopped};
 use crate::lm_studio::{self, Instance, LmStudio, Wanted};
 use crate::memory;
 use crate::paths::Paths;
-use crate::registry::{Entry, Runner};
+use crate::registry::{Edit, Entry, Registry, Runner};
+use crate::zsh_sync::{self, Saved, SyncError};
 
 /// Embedding models below this size fit next to a large model.
 const MINOR_BYTES: u64 = 2_000_000_000;
@@ -484,9 +485,34 @@ impl Control {
         cancel: &Cancel,
         progress: &dyn Fn(Phase),
     ) -> Result<Outcome, Failure> {
+        self.start_or_restart(entry, false, agreed, cancel, progress)
+    }
+
+    /// The same, but also if the model already runs: after a change of its settings.
+    pub fn restart(
+        &self,
+        entry: &Entry,
+        agreed: &[Occupant],
+        cancel: &Cancel,
+        progress: &dyn Fn(Phase),
+    ) -> Result<Outcome, Failure> {
+        self.start_or_restart(entry, true, agreed, cancel, progress)
+    }
+
+    fn start_or_restart(
+        &self,
+        entry: &Entry,
+        again: bool,
+        agreed: &[Occupant],
+        cancel: &Cancel,
+        progress: &dyn Fn(Phase),
+    ) -> Result<Outcome, Failure> {
         let mut lock = self.lock()?;
         match &entry.runner {
-            Runner::LlamaCpp { .. } => self.start_llama(&mut lock, entry, agreed, cancel, progress),
+            Runner::LlamaCpp { .. } => {
+                self.start_llama(&mut lock, entry, again, agreed, cancel, progress)
+            }
+            // LM Studio says with which settings a model is loaded, so there is nothing to force.
             Runner::LmStudio { lms_key } => {
                 let identifier = entry.model_name();
                 let wanted = Wanted {
@@ -503,12 +529,13 @@ impl Control {
         &self,
         lock: &mut Lock,
         entry: &Entry,
+        again: bool,
         agreed: &[Occupant],
         cancel: &Cancel,
         progress: &dyn Fn(Phase),
     ) -> Result<Outcome, Failure> {
         // Everything that can be checked comes first, while the old model is still running.
-        let Some(llama) = self.llama.check(entry)? else {
+        let Some(llama) = self.llama.check(entry, again)? else {
             return Ok(Outcome::Ready);
         };
         let status = Status {
@@ -617,6 +644,49 @@ impl Control {
             }
         }
         Ok(Outcome::Stopped)
+    }
+
+    /// Changes the model list. A model that runs cannot be removed from it, because then nobody
+    /// could say what is running. Everything else changes nothing for a running model until its
+    /// next start.
+    pub fn edit(&self, edit: &Edit) -> Result<Saved, SyncError> {
+        // Not at the same time as a start, which has just compared the lists.
+        let lock = zsh_sync::lock(&self.paths)?;
+        if let Edit::Remove(entry) = edit
+            && self.runs(entry)
+        {
+            return Err(SyncError::Runs(entry.key.clone()));
+        }
+        zsh_sync::edit(&lock, &self.paths, edit)
+    }
+
+    fn runs(&self, entry: &Entry) -> bool {
+        match &entry.runner {
+            Runner::LlamaCpp { .. } => {
+                let Ok(status) = self.llama.status() else {
+                    return false;
+                };
+                let entries = Registry::load(&self.paths).ok().flatten();
+                let entries = entries.map(|registry| registry.entries).unwrap_or_default();
+                let may_run = status.pid.is_some() || status.state == llama_server::State::Crashed;
+                may_run
+                    && status
+                        .entry(&entries)
+                        .is_some_and(|other| other.key == entry.key)
+            }
+            Runner::LmStudio { lms_key } => match self.lm_studio.status() {
+                lm_studio::State::Running { loaded, .. } => {
+                    let name = entry.model_name();
+                    // Its name is the former one if the alias was changed since.
+                    let is_file =
+                        |own: &Instance| own.is_own() && own.key.as_ref() == Some(lms_key);
+                    let is_it =
+                        |own: &Instance| own.identifier.as_ref() == Some(&name) || is_file(own);
+                    loaded.iter().any(is_it)
+                }
+                _ => false,
+            },
+        }
     }
 
     /// Unloads everything large in LM Studio, but of the models of others only what the user has
@@ -974,6 +1044,108 @@ mod tests {
         let load = "load maker/gemma -c 32768 --identifier llm-manager/gemma -y";
         assert_eq!(desk.calls(), ["unload llm-manager/gemma", load]);
         desk.assert_one_at_a_time();
+    }
+
+    /// A list with the entries of the desk, which the app has written into both files.
+    fn with_list(desk: &Desk) {
+        let mut entries: Vec<Entry> = ["small", "big", "twin"].map(|key| desk.gguf(key)).into();
+        entries.push(mlx("gemma", 65_536));
+        let registry = Registry {
+            default_key: Some("small".to_owned()),
+            entries,
+        };
+        registry.save(&desk.mac.paths).unwrap();
+        fs::remove_file(desk.mac.paths.zsh_list()).unwrap();
+        let look = zsh_sync::look(&desk.mac.paths).unwrap();
+        zsh_sync::write(&desk.mac.paths, &look).unwrap();
+    }
+
+    fn changed(before: &Entry, change: impl FnOnce(&mut Entry)) -> (Entry, Edit) {
+        let mut after = before.clone();
+        change(&mut after);
+        let edit = Edit::Change {
+            before: before.clone(),
+            after: after.clone(),
+            is_default: false,
+        };
+        (after, edit)
+    }
+
+    #[test]
+    fn a_running_model_can_be_changed_and_restarted_but_not_removed() {
+        let desk = Desk::new();
+        with_list(&desk);
+        let big = desk.gguf("big");
+        assert_eq!(desk.start(&big), ready());
+        let runs = |entry: &Entry| Err(SyncError::Runs(entry.key.clone()));
+        assert_eq!(desk.control.edit(&Edit::Remove(big.clone())), runs(&big));
+
+        // The server still has the former name, and everybody still finds it.
+        let (new, edit) = changed(&big, |entry| {
+            entry.key = "new".to_owned();
+            entry.alias = "new-27b".to_owned();
+            entry.context = 32_768;
+        });
+        let saved = desk.control.edit(&edit).unwrap();
+        assert_eq!(saved.terminal, zsh_sync::Terminal::Written);
+        assert_eq!(desk.mac.fake.world().starts, 1);
+        let status = desk.control.llama_status().unwrap();
+        let alias = "big-27b".to_owned();
+        assert_eq!(status.state, Llama::Ready { alias });
+        assert_eq!(status.key.as_deref(), Some("new"));
+        assert_eq!(status.entry(&saved.registry.entries), Some(&new));
+        assert_eq!(desk.control.edit(&Edit::Remove(new.clone())), runs(&new));
+        // Its twin with the same file does not run.
+        assert!(desk.control.edit(&Edit::Remove(desk.gguf("twin"))).is_ok());
+
+        // The next start uses the new values.
+        {
+            let mut world = desk.mac.fake.world();
+            world.aliases.insert("new".to_owned(), new.alias.clone());
+        }
+        assert_eq!(desk.start(&new), ready());
+        assert_eq!(desk.mac.fake.world().starts, 2);
+        assert_eq!(desk.journal(), ["+ big", "- big", "+ new"]);
+
+        // Only the context is new, so neither alias nor key tell that a restart is needed.
+        let (new, edit) = changed(&new, |entry| entry.context = 8192);
+        desk.control.edit(&edit).unwrap();
+        assert_eq!(desk.start(&new), ready());
+        assert_eq!(desk.mac.fake.world().starts, 2);
+        let restart = || {
+            let cancel = Cancel::default();
+            desk.control.restart(&new, &[], &cancel, &|_| {})
+        };
+        assert_eq!(restart(), ready());
+        assert_eq!(desk.mac.fake.world().starts, 3);
+
+        assert_eq!(
+            desk.control.stop(&Target::LlamaServer),
+            Ok(Outcome::Stopped)
+        );
+        assert!(desk.control.edit(&Edit::Remove(new)).is_ok());
+        let selected = fs::read_to_string(desk.mac.paths.selected_file()).unwrap();
+        assert_eq!(selected, "small\n");
+    }
+
+    #[test]
+    fn a_loaded_mlx_model_cannot_be_removed() {
+        let desk = Desk::new();
+        with_list(&desk);
+        let gemma = mlx("gemma", 65_536);
+        assert_eq!(desk.start(&gemma), ready());
+        let remove = Edit::Remove(gemma.clone());
+        let runs = Err(SyncError::Runs("gemma".to_owned()));
+        assert_eq!(desk.control.edit(&remove), runs);
+        let target = Target::LmStudio {
+            instance: match desk.control.others().lm_studio {
+                lm_studio::State::Running { loaded, .. } => loaded[0].clone(),
+                state => panic!("{state:?}"),
+            },
+            agreed: false,
+        };
+        assert_eq!(desk.control.stop(&target), Ok(Outcome::Stopped));
+        assert!(desk.control.edit(&remove).is_ok());
     }
 
     #[test]
@@ -1504,6 +1676,7 @@ mod tests {
             state: Llama::Stopped,
             pid: None,
             key: Some("big".to_owned()),
+            file: None,
         };
         assert_eq!(status.llama, Ok(stopped));
         assert_eq!(desk.loaded(), ["maker/gpt"]);

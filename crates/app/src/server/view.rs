@@ -56,6 +56,8 @@ pub struct View {
     pub since: Option<Instant>,
     /// The app itself is starting or stopping something. Until that ends, nothing else can start.
     pub is_own: bool,
+    /// llama-server still has the settings from before a change of the entry.
+    pub is_outdated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,6 +76,7 @@ impl View {
             model_name: None,
             since: None,
             is_own: false,
+            is_outdated: false,
         }
     }
 
@@ -191,7 +194,7 @@ impl ServerState {
         let seen = self.seen.read();
         let mut llama = seen.as_ref().map_or_else(
             || View::new(Activity::Checking),
-            |seen| of_llama_server(seen, entries),
+            |seen| of_llama_server(seen, entries, self.outdated.read().as_ref()),
         );
         let llama_activity = llama.activity;
         if llama.activity == Activity::Stopped
@@ -264,11 +267,15 @@ impl ServerState {
     }
 }
 
-fn of_llama_server(seen: &Seen, entries: &[&Entry]) -> View {
+fn of_llama_server(seen: &Seen, entries: &[&Entry], outdated: Option<&(u32, String)>) -> View {
     let Ok(status) = &seen.status else {
         return View::new(Activity::Unknown);
     };
-    let entry = status.entry(entries.iter().copied());
+    let marked = outdated.filter(|(pid, _)| Some(*pid) == status.pid);
+    let marked = marked.and_then(|(_, key)| entries.iter().find(|entry| entry.key == *key));
+    let entry = marked
+        .copied()
+        .or_else(|| status.entry(entries.iter().copied()));
     let alias = match &status.state {
         State::Ready { alias } => Some(alias.clone()),
         _ => None,
@@ -284,8 +291,12 @@ fn of_llama_server(seen: &Seen, entries: &[&Entry]) -> View {
         State::Other => Activity::Other,
     };
     let runs = !matches!(activity, Activity::Stopped | Activity::Other);
+    // The other name also tells it after the app was started again.
+    let has_other_alias = |entry: &Entry| alias.as_ref().is_some_and(|alias| *alias != entry.alias);
+    let is_outdated = marked.is_some() || entry.is_some_and(has_other_alias);
     let name = entry.map(|entry| entry.key.clone());
     View {
+        is_outdated: runs && is_outdated,
         name: name.or_else(|| alias.clone()).filter(|_| runs),
         entry: entry.filter(|_| runs).cloned(),
         model_name: alias,
@@ -310,7 +321,13 @@ fn of_instance(instance: &Instance, entries: &[&Entry]) -> View {
         matches!(entry.runner, Runner::LmStudio { .. })
             && instance.identifier.as_ref() == Some(&entry.model_name())
     };
-    let entry = entries.iter().find(is_started).copied();
+    // The alias of the entry may be another one since.
+    let is_file = |entry: &&&Entry| match &entry.runner {
+        Runner::LmStudio { lms_key } => instance.is_own() && instance.key.as_ref() == Some(lms_key),
+        Runner::LlamaCpp { .. } => false,
+    };
+    let entry = entries.iter().find(is_started);
+    let entry = entry.or_else(|| entries.iter().find(is_file)).copied();
     let name = entry.map(|entry| entry.key.as_str());
     View {
         host: Host::LmStudio(Some(instance.clone())),

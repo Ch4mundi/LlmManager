@@ -26,13 +26,18 @@ pub struct Paths {
     pub launch_agents: PathBuf,
     /// The app's own files, the only folder here that belongs to LlmManager
     pub app_support: PathBuf,
+    /// llama-server from Homebrew. The app only asks it for its help text; `llama-serve` starts it.
+    pub llama_server: PathBuf,
 }
 
 impl Paths {
     /// The locations of the current user.
     pub fn real() -> Result<Self, NoHomeFolder> {
         match std::env::home_dir() {
-            Some(home) if home.is_absolute() => Ok(Self::under(&home)),
+            Some(home) if home.is_absolute() => Ok(Self {
+                llama_server: "/opt/homebrew/bin/llama-server".into(),
+                ..Self::under(&home)
+            }),
             _ => Err(NoHomeFolder),
         }
     }
@@ -48,6 +53,7 @@ impl Paths {
             llm_serve: root.join(".config/llm-serve"),
             launch_agents: root.join("Library/LaunchAgents"),
             app_support: root.join("Library/Application Support/LlmManager"),
+            llama_server: root.join("homebrew/bin/llama-server"),
         }
     }
 
@@ -71,6 +77,12 @@ impl Paths {
     /// The model list of the terminal commands
     pub fn zsh_list(&self) -> PathBuf {
         self.scripts.join("llm-models.zsh")
+    }
+
+    /// Checksum of the [`Self::zsh_list`] that the app has written last. Without this file, the app
+    /// has never written it.
+    pub fn zsh_checksum(&self) -> PathBuf {
+        self.app_support.join("llm-models.zsh.sha256")
     }
 
     /// The command line tool of LM Studio
@@ -110,9 +122,11 @@ mod tests {
             &paths.llm_serve,
             &paths.launch_agents,
             &paths.app_support,
+            &paths.llama_server,
             &paths.settings_file(),
             &paths.models_file(),
             &paths.zsh_list(),
+            &paths.zsh_checksum(),
             &paths.lms(),
             &paths.llama_serve(),
             &paths.selected_file(),

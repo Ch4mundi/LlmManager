@@ -3,7 +3,9 @@
 mod atomic_file;
 pub mod control;
 pub mod disk;
+pub mod draft;
 pub mod export_zsh;
+pub mod flags;
 pub mod gguf;
 mod http;
 pub mod i18n;
@@ -21,6 +23,7 @@ pub mod paths;
 pub mod registry;
 pub mod scan;
 pub mod settings;
+pub mod zsh_sync;
 
 #[cfg(test)]
 #[path = "../tests/support/fake_launchd.rs"]

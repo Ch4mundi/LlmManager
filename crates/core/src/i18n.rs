@@ -139,6 +139,144 @@ pub struct Texts {
     pub stays_on_ssd: &'static str,
     pub not_measured: &'static str,
 
+    pub edit: &'static str,
+    /// Read out in place of "Edit". Takes the key.
+    pub edit_key: fn(&str) -> String,
+    pub add_entry: &'static str,
+    pub editing: &'static str,
+    pub adding: &'static str,
+    pub key: &'static str,
+    pub key_hint: &'static str,
+    /// For a model that `llm-start` cannot start
+    pub key_hint_lm_studio: &'static str,
+    pub alias_hint: &'static str,
+    /// Takes the name for other programs.
+    pub alias_in_lm_studio: fn(&str) -> String,
+    pub context_hint: &'static str,
+    /// Takes the maximum of the model.
+    pub context_hint_max: fn(&str) -> String,
+    pub flags_hint: &'static str,
+    pub description: &'static str,
+    pub description_hint: &'static str,
+    pub notes_hint: &'static str,
+    pub use_as_default: &'static str,
+    pub is_default_hint: &'static str,
+    pub save: &'static str,
+    pub saving: &'static str,
+    pub unsaved_question: &'static str,
+    pub keep_editing: &'static str,
+    pub discard: &'static str,
+    pub saved: &'static str,
+    pub saved_in_app_only: &'static str,
+    pub saved_not_written: &'static str,
+    pub not_saved: &'static str,
+
+    pub key_missing: &'static str,
+    pub key_invalid: &'static str,
+    pub key_taken: fn(&str) -> String,
+    pub alias_missing: &'static str,
+    pub alias_invalid: &'static str,
+    pub context_invalid: &'static str,
+    pub context_too_large: &'static str,
+    /// Takes the maximum of the model.
+    pub context_above_max: fn(&str) -> String,
+    pub text_invalid: &'static str,
+
+    /// Each takes the flag or the word as it was typed.
+    pub flag_is_file: fn(&str) -> String,
+    pub flag_is_context: fn(&str) -> String,
+    pub flag_is_alias: fn(&str) -> String,
+    pub flag_is_address: fn(&str) -> String,
+    pub flag_opens_network: fn(&str) -> String,
+    pub flag_runs_tools: fn(&str) -> String,
+    pub flag_opens_folder: fn(&str) -> String,
+    pub flag_loads_other_model: fn(&str) -> String,
+    pub flag_only_prints: fn(&str) -> String,
+    pub flag_is_variable: fn(&str) -> String,
+    pub flag_has_space: fn(&str) -> String,
+    pub flag_has_quotes: fn(&str) -> String,
+    /// Takes the whole path.
+    pub flag_has_home: fn(&str) -> String,
+    pub flag_unknown: fn(&str) -> String,
+    pub flag_removed: fn(&str) -> String,
+    pub flag_without_value: fn(&str) -> String,
+    pub flag_missing: fn(&str) -> String,
+    pub flag_with_equals_sign: fn(&str) -> String,
+    pub flag_set_twice: fn(&str) -> String,
+    pub flag_is_secret: fn(&str) -> String,
+    pub flag_writes_files: fn(&str) -> String,
+    pub flag_hides_log: fn(&str) -> String,
+    pub flag_not_counted: fn(&str) -> String,
+    pub flag_runs_program: fn(&str) -> String,
+
+    pub more: &'static str,
+    /// Place of an entry and number of all entries
+    pub place_in_list: fn(usize, usize) -> String,
+    pub make_default: &'static str,
+    pub move_up: &'static str,
+    pub move_down: &'static str,
+    pub remove: &'static str,
+    pub remove_key: fn(&str) -> String,
+    pub remove_question: fn(&str) -> String,
+    pub remove_yes: &'static str,
+    pub why_default_stays: &'static str,
+    pub why_running_stays: &'static str,
+    pub not_changed: &'static str,
+    pub changes_after_restart: &'static str,
+    pub restart: &'static str,
+
+    pub zsh_not_taken_over: &'static str,
+    pub zsh_not_taken_over_same: &'static str,
+    pub zsh_changed_outside: &'static str,
+    pub zsh_changed_outside_same: &'static str,
+    pub zsh_behind: &'static str,
+    pub zsh_missing: &'static str,
+    pub zsh_unreadable: &'static str,
+    pub take_over: &'static str,
+    pub later: &'static str,
+    pub use_app_list: &'static str,
+    pub use_zsh_list: &'static str,
+    pub create_zsh_list: &'static str,
+    pub try_again: &'static str,
+    pub differences: fn(usize) -> String,
+    /// Key, name of the field, value in the app and value in the file
+    pub value_differs: fn(&str, &str, &str, &str) -> String,
+    pub only_in_app: fn(&str) -> String,
+    pub only_in_zsh: fn(&str) -> String,
+    /// In the app and in the file
+    pub order_differs: fn(&str, &str) -> String,
+    pub default_differs: fn(&str, &str) -> String,
+    pub in_order_without_entry: fn(&str) -> String,
+    pub entry_not_in_order: fn(&str) -> String,
+    pub model_file: &'static str,
+    pub empty: &'static str,
+    pub replace_question: &'static str,
+    pub adopt_question: &'static str,
+    pub create_question: &'static str,
+    pub backup_hint: &'static str,
+    /// After taking over the values, the text of the file is often the same as before.
+    pub backup_if_changed: &'static str,
+    pub app_writes_from_now_on: &'static str,
+    /// Keys of entries that only the app has
+    pub adopt_removes: fn(&str) -> String,
+    /// Number of lines that only the backup will have
+    pub lost_lines: fn(usize) -> String,
+    pub replace: &'static str,
+    pub adopt: &'static str,
+    pub create: &'static str,
+    pub zsh_written: &'static str,
+    /// Takes the path of the backup.
+    pub backup_is_at: fn(&str) -> String,
+    pub zsh_not_written: &'static str,
+
+    pub why_changed_meanwhile: &'static str,
+    pub why_entry_changed: &'static str,
+    pub why_symbolic_link: fn(&str) -> String,
+    pub why_not_writable: fn(&str) -> String,
+    pub why_check_failed: &'static str,
+    pub why_list_problem: &'static str,
+    pub only_app_changed: &'static str,
+
     pub model_list: &'static str,
     pub no_list_entry: &'static str,
     pub mlx_without_entry: &'static str,
@@ -203,7 +341,7 @@ pub struct Texts {
     pub unload_it_there: &'static str,
     pub ollama_hint: fn(&str) -> String,
     pub other_is_busy: fn(&str) -> String,
-    pub gguf_soon: &'static str,
+    pub gguf_without_entry: &'static str,
     pub mlx_without_key: &'static str,
 
     /// Takes the key.
@@ -435,9 +573,202 @@ pub const DE: Texts = Texts {
     stays_on_ssd: "Bleibt auf der SSD",
     not_measured: "Aus Dateigrößen und Modelldaten berechnet, nicht gemessen.",
 
+    edit: "Bearbeiten",
+    edit_key: |key| format!("{key} bearbeiten"),
+    add_entry: "Eintrag anlegen",
+    editing: "Eintrag bearbeiten",
+    adding: "Neuer Eintrag",
+    key: "Schlüssel",
+    key_hint: "Damit startet llm-start das Modell. Kleinbuchstaben, Ziffern, Punkt, Binde- und Unterstrich.",
+    key_hint_lm_studio: "Kurzer Name in der Modellliste. Kleinbuchstaben, Ziffern, Punkt, Binde- und Unterstrich.",
+    alias_hint: "Diesen Modellnamen geben andere Programme an.",
+    alias_in_lm_studio: |name| format!("Andere Programme geben {name} als Modellnamen an."),
+    context_hint: "Anzahl der Tokens, zum Beispiel 65536 oder 64K.",
+    context_hint_max: |max| {
+        format!("Anzahl der Tokens, zum Beispiel 65536 oder 64K. Das Modell kann höchstens {max}.")
+    },
+    flags_hint: "Für llama-server, getrennt durch Leerzeichen.",
+    description: "Beschreibung",
+    description_hint: "Steht im Menü von llm-start.",
+    notes_hint: "Nur für dich.",
+    use_as_default: "Als Standardmodell verwenden",
+    is_default_hint: "Das ist das Standardmodell. Um das zu ändern, lege bei einem anderen Modell den Standard fest.",
+    save: "Speichern",
+    saving: "Wird gespeichert …",
+    unsaved_question: "Deine Änderungen sind noch nicht gespeichert.",
+    keep_editing: "Weiter bearbeiten",
+    discard: "Verwerfen",
+    saved: "Gespeichert.",
+    saved_in_app_only: "Nur in der App gespeichert. Die Terminal-Befehle kennen die Änderung noch nicht: Die Meldung über der Modellliste zeigt, was fehlt.",
+    saved_not_written: "In der App gespeichert, aber llm-models.zsh wurde nicht geschrieben.",
+    not_saved: "Nicht gespeichert.",
+
+    key_missing: "Der Schlüssel fehlt.",
+    key_invalid: "Erlaubt sind Kleinbuchstaben a–z, Ziffern, Punkt, Binde- und Unterstrich. Das erste Zeichen ist ein Buchstabe oder eine Ziffer.",
+    key_taken: |key| format!("Den Schlüssel {key} hat schon ein anderer Eintrag."),
+    alias_missing: "Der Alias fehlt.",
+    alias_invalid: "Der Alias darf weder Komma noch Leerzeichen enthalten und nicht mit einem Bindestrich beginnen.",
+    context_invalid: "Gib eine Zahl größer als 0 ein, zum Beispiel 65536 oder 64K.",
+    context_too_large: "Diese Zahl ist zu groß.",
+    context_above_max: |max| {
+        format!(
+            "Das Modell ist nur für {max} Tokens gemacht. Darüber werden Antworten oft unbrauchbar."
+        )
+    },
+    text_invalid: "Der Text enthält ein Zeichen, das nicht gespeichert werden kann.",
+
+    flag_is_file: |flag| format!("{flag} geht hier nicht: Die Modelldatei steht schon im Eintrag."),
+    flag_is_context: |flag| format!("{flag} geht hier nicht: Nimm dafür das Feld Kontext."),
+    flag_is_alias: |flag| format!("{flag} geht hier nicht: Nimm dafür das Feld Alias."),
+    flag_is_address: |flag| {
+        format!(
+            "{flag} geht hier nicht: App und Terminal-Befehle würden den Server nicht mehr finden."
+        )
+    },
+    flag_opens_network: |flag| {
+        format!(
+            "{flag} geht hier nicht: Damit könnten andere Geräte den Server erreichen, oder er selbst fremde Adressen."
+        )
+    },
+    flag_runs_tools: |flag| {
+        format!(
+            "{flag} geht hier nicht: Damit könnte jede Anfrage an den Server Programme auf diesem Mac ausführen."
+        )
+    },
+    flag_opens_folder: |flag| {
+        format!(
+            "{flag} geht hier nicht: Damit könnte jede Anfrage an den Server Dateien dieses Macs lesen."
+        )
+    },
+    flag_loads_other_model: |flag| {
+        format!(
+            "{flag} geht hier nicht: llama-server würde ein anderes Modell wählen oder herunterladen."
+        )
+    },
+    flag_only_prints: |flag| {
+        format!("{flag} geht hier nicht: llama-server zeigt damit nur einen Text und beendet sich.")
+    },
+    flag_is_variable: |word| {
+        format!("{word}: Umgebungsvariablen wirken hier nicht. Verwende das passende Flag.")
+    },
+    flag_has_space: |word| {
+        format!(
+            "{word}: Werte mit Leerzeichen sind nicht möglich, auch nicht in Anführungszeichen. llama-serve trennt an jedem Leerzeichen."
+        )
+    },
+    flag_has_quotes: |word| {
+        format!("{word}: Lass die Anführungszeichen weg, sie würden zum Wert gehören.")
+    },
+    flag_has_home: |path| {
+        format!("~ und $HOME wirken hier nicht. Schreibe den ganzen Pfad: {path}")
+    },
+    flag_unknown: |flag| {
+        format!("Dein llama-server kennt {flag} nicht. Der Start wird vermutlich scheitern.")
+    },
+    flag_removed: |flag| {
+        format!("Dein llama-server unterstützt {flag} nicht mehr. Der Start wird scheitern.")
+    },
+    flag_without_value: |flag| format!("Hinter {flag} fehlt ein Wert."),
+    flag_missing: |word| format!("„{word}“ gehört zu keinem Flag."),
+    flag_with_equals_sign: |flag| {
+        format!(
+            "Schreibe hinter {flag} ein Leerzeichen statt „=“, sonst versteht es llama-server nicht."
+        )
+    },
+    flag_set_twice: |flag| {
+        format!("{flag} legt llama-serve schon selbst fest. Dein Wert ersetzt den üblichen.")
+    },
+    flag_is_secret: |flag| format!("Den Wert von {flag} kann jedes Programm auf diesem Mac lesen."),
+    flag_writes_files: |flag| {
+        format!("Mit {flag} schreibt der Server Dateien, vielleicht auch mit deinen Fragen.")
+    },
+    flag_hides_log: |flag| {
+        format!("Mit {flag} kann LlmManager nach einem Fehlstart keinen Grund mehr nennen.")
+    },
+    flag_not_counted: |flag| format!("Die Datei hinter {flag} fehlt in der Speicherberechnung."),
+    flag_runs_program: |flag| {
+        format!("Mit {flag} startet der Server ein Programm aus diesem Ordner.")
+    },
+
+    more: "Mehr",
+    place_in_list: |place, count| format!("Platz {place} von {count} in der Modellliste"),
+    make_default: "Als Standard festlegen",
+    move_up: "Nach oben",
+    move_down: "Nach unten",
+    remove: "Aus der Liste entfernen",
+    remove_key: |key| format!("{key} aus der Liste entfernen"),
+    remove_question: |key| {
+        format!("{key} aus der Modellliste entfernen? Die Modelldateien bleiben auf dem Mac.")
+    },
+    remove_yes: "Entfernen",
+    why_default_stays: "Das Standardmodell kannst du erst entfernen, wenn ein anderes der Standard ist.",
+    why_running_stays: "Das Modell läuft gerade. Stoppe es zuerst.",
+    not_changed: "Die Liste wurde nicht geändert.",
+    changes_after_restart: "Die neuen Einstellungen gelten erst nach einem Neustart des Modells.",
+    restart: "Neu starten",
+
+    zsh_not_taken_over: "Die Liste der Terminal-Befehle (llm-models.zsh) hat andere Werte als die App.",
+    zsh_not_taken_over_same: "Die Terminal-Befehle haben noch ihre eigene Liste (llm-models.zsh), zurzeit mit denselben Werten. Soll LlmManager sie ab jetzt aktuell halten?",
+    zsh_changed_outside: "llm-models.zsh wurde außerhalb von LlmManager geändert und hat jetzt andere Werte als die App.",
+    zsh_changed_outside_same: "llm-models.zsh wurde außerhalb von LlmManager geändert. Die Werte sind gleich geblieben.",
+    zsh_behind: "Die letzte Änderung fehlt noch in llm-models.zsh. Die Terminal-Befehle kennen sie nicht.",
+    zsh_missing: "Die Liste der Terminal-Befehle (llm-models.zsh) fehlt. Ohne sie startet kein GGUF-Modell.",
+    zsh_unreadable: "Die Liste der Terminal-Befehle (llm-models.zsh) ist nicht lesbar. So startet kein GGUF-Modell.",
+    take_over: "Aktuell halten …",
+    later: "Später",
+    use_app_list: "Werte der App verwenden …",
+    use_zsh_list: "Werte der Datei verwenden …",
+    create_zsh_list: "Anlegen …",
+    try_again: "Noch einmal versuchen",
+    differences: |number| count(Language::German, number, "Unterschied", "Unterschiede"),
+    value_differs: |key, field, app, zsh| {
+        format!("{key}, {field}: {app} in der App, {zsh} in der Datei")
+    },
+    only_in_app: |key| format!("{key} fehlt in der Datei"),
+    only_in_zsh: |key| format!("{key} fehlt in der App"),
+    order_differs: |app, zsh| format!("Reihenfolge: {app} in der App, {zsh} in der Datei"),
+    default_differs: |app, zsh| format!("Standardmodell: {app} in der App, {zsh} in der Datei"),
+    in_order_without_entry: |key| format!("{key} steht in LLM_ORDER, aber ohne Modell"),
+    entry_not_in_order: |key| format!("{key} fehlt in LLM_ORDER"),
+    model_file: "Datei",
+    empty: "leer",
+    replace_question: "llm-models.zsh durch die Liste der App ersetzen?",
+    adopt_question: "Die Werte aus llm-models.zsh in die App übernehmen? Danach schreibt LlmManager auch die Datei neu.",
+    create_question: "llm-models.zsh mit der Liste der App anlegen?",
+    backup_hint: "Die jetzige Datei bleibt als Kopie daneben liegen (llm-models.zsh.bak. mit Datum und Uhrzeit).",
+    backup_if_changed: "Ändert sich dabei ihr Text, bleibt die jetzige Datei als Kopie daneben liegen (llm-models.zsh.bak. mit Datum und Uhrzeit).",
+    app_writes_from_now_on: "Ab dann steht jede Änderung in der App auch sofort dort.",
+    adopt_removes: |keys| format!("Aus der App verschwinden dabei: {keys}"),
+    lost_lines: |number| {
+        let lines = count(Language::German, number, "Zeile steht", "Zeilen stehen");
+        format!("{lines} danach nur noch in der Kopie")
+    },
+    replace: "Ersetzen",
+    adopt: "Übernehmen",
+    create: "Anlegen",
+    zsh_written: "Beide Listen sind jetzt gleich, und LlmManager schreibt jede Änderung in beide.",
+    backup_is_at: |path| format!("Die frühere Fassung liegt hier: {path}"),
+    zsh_not_written: "llm-models.zsh wurde nicht geschrieben.",
+
+    why_changed_meanwhile: "Eine der beiden Listen wurde gerade an anderer Stelle geändert. Es wurde nichts überschrieben. Sieh dir den neuen Stand an und versuche es noch einmal.",
+    why_entry_changed: "Der Eintrag wurde inzwischen an anderer Stelle geändert. Es wurde nichts überschrieben. Schließe das Formular und öffne es neu, um den jetzigen Stand zu sehen.",
+    why_symbolic_link: |path| {
+        format!(
+            "{path} ist eine Verknüpfung auf eine andere Datei. LlmManager ersetzt sie nicht. Lege dort eine normale Datei an."
+        )
+    },
+    why_not_writable: |path| {
+        format!(
+            "{path} lässt sich nicht schreiben. Prüfe die Zugriffsrechte und den freien Speicherplatz."
+        )
+    },
+    why_check_failed: "Die neue Datei hat die Prüfung mit zsh nicht bestanden und wurde verworfen.",
+    why_list_problem: "Die Modellliste (models.toml) lässt sich nicht lesen oder schreiben.",
+    only_app_changed: "In der App sind die Werte schon übernommen.",
+
     model_list: "Modellliste",
     no_list_entry: "Für dieses Modell gibt es noch keinen Eintrag.",
-    mlx_without_entry: "Nach dem ersten Start steht das Modell hier mit dem gewählten Kontext.",
+    mlx_without_entry: "Noch kein Eintrag. Der erste Start legt einen mit dem gewählten Kontext an.",
     ollama_only_listed: "Modelle von Ollama zeigt LlmManager nur an.",
     reading_list: "Die Modellliste wird gelesen …",
     default_model: "Standard",
@@ -503,7 +834,7 @@ pub const DE: Texts = Texts {
         )
     },
     other_is_busy: |key| format!("Zuerst muss {key} fertig sein oder abgebrochen werden."),
-    gguf_soon: "Zum Starten fehlt ein Eintrag in der Modellliste. Bald kannst du ihn hier anlegen.",
+    gguf_without_entry: "Zum Starten fehlt ein Eintrag in der Modellliste. Weiter unten kannst du ihn anlegen.",
     mlx_without_key: "Für dieses Modell ist kein eindeutiger Name für LM Studio bekannt. Lade es direkt in LM Studio.",
 
     start_failed: |key| format!("{key} wurde nicht gestartet."),
@@ -536,10 +867,10 @@ pub const DE: Texts = Texts {
     },
     why_file_damaged: "Die Modelldatei ist beschädigt. Lade sie noch einmal herunter.",
     why_list_unreadable: "Die Liste der Terminal-Befehle (llm-models.zsh) ist nicht lesbar. Prüfe die letzten Änderungen darin.",
-    why_not_in_zsh_list: "Das Modell fehlt in llm-models.zsh, und nur diese Liste liest der Server. Trage es dort ein.",
+    why_not_in_zsh_list: "Das Modell fehlt in llm-models.zsh, und nur diese Liste liest der Server. Die Meldung über der Modellliste hilft weiter.",
     why_list_differs: |names| {
         format!(
-            "In llm-models.zsh stehen andere Werte als in der App ({names}), und nur diese Liste liest der Server. Gleiche beide an."
+            "In llm-models.zsh stehen andere Werte als in der App ({names}), und nur diese Liste liest der Server. Die Meldung über der Modellliste hilft weiter."
         )
     },
     why_other_state_file: |path| {
@@ -760,9 +1091,196 @@ pub const EN: Texts = Texts {
     stays_on_ssd: "Stays on the SSD",
     not_measured: "Calculated from file sizes and model data, not measured.",
 
+    edit: "Edit",
+    edit_key: |key| format!("Edit {key}"),
+    add_entry: "Add entry",
+    editing: "Edit entry",
+    adding: "New entry",
+    key: "Key",
+    key_hint: "llm-start uses it to start the model. Small letters, digits, dot, hyphen and underscore.",
+    key_hint_lm_studio: "Short name in the model list. Small letters, digits, dot, hyphen and underscore.",
+    alias_hint: "Other programs use this model name.",
+    alias_in_lm_studio: |name| format!("Other programs use {name} as the model name."),
+    context_hint: "Number of tokens, for example 65536 or 64K.",
+    context_hint_max: |max| {
+        format!("Number of tokens, for example 65536 or 64K. The model can do at most {max}.")
+    },
+    flags_hint: "For llama-server, separated by spaces.",
+    description: "Description",
+    description_hint: "Shown in the menu of llm-start.",
+    notes_hint: "Only for you.",
+    use_as_default: "Use as the default model",
+    is_default_hint: "This is the default model. To change that, make another model the default.",
+    save: "Save",
+    saving: "Saving …",
+    unsaved_question: "Your changes are not saved yet.",
+    keep_editing: "Keep editing",
+    discard: "Discard",
+    saved: "Saved.",
+    saved_in_app_only: "Only saved in the app. The terminal commands do not know the change yet: the message above the model list shows what is missing.",
+    saved_not_written: "Saved in the app, but llm-models.zsh was not written.",
+    not_saved: "Not saved.",
+
+    key_missing: "The key is missing.",
+    key_invalid: "Small letters a–z, digits, dot, hyphen and underscore are allowed. The first character is a letter or a digit.",
+    key_taken: |key| format!("Another entry already has the key {key}."),
+    alias_missing: "The alias is missing.",
+    alias_invalid: "The alias must not contain a comma or a space, and not start with a hyphen.",
+    context_invalid: "Enter a number greater than 0, for example 65536 or 64K.",
+    context_too_large: "This number is too large.",
+    context_above_max: |max| {
+        format!(
+            "The model is only made for {max} tokens. Above that, answers often become useless."
+        )
+    },
+    text_invalid: "The text has a character that cannot be saved.",
+
+    flag_is_file: |flag| {
+        format!("{flag} is not possible here: the entry already has the model file.")
+    },
+    flag_is_context: |flag| format!("{flag} is not possible here: use the field Context instead."),
+    flag_is_alias: |flag| format!("{flag} is not possible here: use the field Alias instead."),
+    flag_is_address: |flag| {
+        format!(
+            "{flag} is not possible here: the app and the terminal commands would no longer find the server."
+        )
+    },
+    flag_opens_network: |flag| {
+        format!(
+            "{flag} is not possible here: other devices could reach the server, or the server itself other addresses."
+        )
+    },
+    flag_runs_tools: |flag| {
+        format!(
+            "{flag} is not possible here: every request to the server could run programs on this Mac."
+        )
+    },
+    flag_opens_folder: |flag| {
+        format!(
+            "{flag} is not possible here: every request to the server could read files of this Mac."
+        )
+    },
+    flag_loads_other_model: |flag| {
+        format!("{flag} is not possible here: llama-server would choose or download another model.")
+    },
+    flag_only_prints: |flag| {
+        format!("{flag} is not possible here: llama-server would only print a text and quit.")
+    },
+    flag_is_variable: |word| {
+        format!("{word}: environment variables have no effect here. Use the flag for it.")
+    },
+    flag_has_space: |word| {
+        format!(
+            "{word}: values with spaces are not possible, not even in quotes. llama-serve splits at every space."
+        )
+    },
+    flag_has_quotes: |word| {
+        format!("{word}: leave out the quotes, they would become a part of the value.")
+    },
+    flag_has_home: |path| format!("~ and $HOME have no effect here. Write the whole path: {path}"),
+    flag_unknown: |flag| {
+        format!("Your llama-server does not know {flag}. The start will probably fail.")
+    },
+    flag_removed: |flag| {
+        format!("Your llama-server no longer supports {flag}. The start will fail.")
+    },
+    flag_without_value: |flag| format!("A value is missing after {flag}."),
+    flag_missing: |word| format!("“{word}” belongs to no flag."),
+    flag_with_equals_sign: |flag| {
+        format!(
+            "Write a space after {flag} instead of “=”, else llama-server does not understand it."
+        )
+    },
+    flag_set_twice: |flag| {
+        format!("llama-serve already sets {flag} itself. Your value replaces the usual one.")
+    },
+    flag_is_secret: |flag| format!("Every program on this Mac can read the value of {flag}."),
+    flag_writes_files: |flag| {
+        format!("With {flag}, the server writes files, maybe with your questions in them.")
+    },
+    flag_hides_log: |flag| {
+        format!("With {flag}, LlmManager can no longer say why a start has failed.")
+    },
+    flag_not_counted: |flag| format!("The file after {flag} is missing in the memory calculation."),
+    flag_runs_program: |flag| format!("With {flag}, the server starts a program from this folder."),
+
+    more: "More",
+    place_in_list: |place, count| format!("Place {place} of {count} in the model list"),
+    make_default: "Make default",
+    move_up: "Move up",
+    move_down: "Move down",
+    remove: "Remove from list",
+    remove_key: |key| format!("Remove {key} from the list"),
+    remove_question: |key| {
+        format!("Remove {key} from the model list? The model files stay on this Mac.")
+    },
+    remove_yes: "Remove",
+    why_default_stays: "You can only remove the default model after you have made another one the default.",
+    why_running_stays: "The model is running. Stop it first.",
+    not_changed: "The list was not changed.",
+    changes_after_restart: "The new settings only apply after the model is restarted.",
+    restart: "Restart",
+
+    zsh_not_taken_over: "The list of the terminal commands (llm-models.zsh) has other values than the app.",
+    zsh_not_taken_over_same: "The terminal commands still have a list of their own (llm-models.zsh), with the same values at the moment. Should LlmManager keep it up to date from now on?",
+    zsh_changed_outside: "llm-models.zsh was changed outside LlmManager and now has other values than the app.",
+    zsh_changed_outside_same: "llm-models.zsh was changed outside LlmManager. The values are still the same.",
+    zsh_behind: "The last change is still missing in llm-models.zsh. The terminal commands do not know it.",
+    zsh_missing: "The list of the terminal commands (llm-models.zsh) is missing. No GGUF model starts without it.",
+    zsh_unreadable: "The list of the terminal commands (llm-models.zsh) cannot be read. No GGUF model starts like this.",
+    take_over: "Keep up to date …",
+    later: "Later",
+    use_app_list: "Use the values of the app …",
+    use_zsh_list: "Use the values of the file …",
+    create_zsh_list: "Create …",
+    try_again: "Try again",
+    differences: |number| count(Language::English, number, "difference", "differences"),
+    value_differs: |key, field, app, zsh| {
+        format!("{key}, {field}: {app} in the app, {zsh} in the file")
+    },
+    only_in_app: |key| format!("{key} is missing in the file"),
+    only_in_zsh: |key| format!("{key} is missing in the app"),
+    order_differs: |app, zsh| format!("Order: {app} in the app, {zsh} in the file"),
+    default_differs: |app, zsh| format!("Default model: {app} in the app, {zsh} in the file"),
+    in_order_without_entry: |key| format!("{key} is in LLM_ORDER, but without a model"),
+    entry_not_in_order: |key| format!("{key} is missing in LLM_ORDER"),
+    model_file: "File",
+    empty: "empty",
+    replace_question: "Replace llm-models.zsh by the list of the app?",
+    adopt_question: "Take the values from llm-models.zsh into the app? After that, LlmManager also writes the file again.",
+    create_question: "Create llm-models.zsh with the list of the app?",
+    backup_hint: "A copy of the present file stays next to it (llm-models.zsh.bak. with date and time).",
+    backup_if_changed: "If this changes its text, a copy of the present file stays next to it (llm-models.zsh.bak. with date and time).",
+    app_writes_from_now_on: "From then on, every change in the app is there at once too.",
+    adopt_removes: |keys| format!("These disappear from the app: {keys}"),
+    lost_lines: |number| {
+        let lines = count(Language::English, number, "line", "lines");
+        format!("{lines} will only be in the copy")
+    },
+    replace: "Replace",
+    adopt: "Take over",
+    create: "Create",
+    zsh_written: "Both lists are the same now, and LlmManager writes every change into both.",
+    backup_is_at: |path| format!("The former version is here: {path}"),
+    zsh_not_written: "llm-models.zsh was not written.",
+
+    why_changed_meanwhile: "One of the two lists was changed somewhere else just now. Nothing was overwritten. Look at the new state and try again.",
+    why_entry_changed: "The entry was changed somewhere else in the meantime. Nothing was overwritten. Close the form and open it again to see the present state.",
+    why_symbolic_link: |path| {
+        format!(
+            "{path} is a link to another file. LlmManager does not replace it. Put a normal file there."
+        )
+    },
+    why_not_writable: |path| {
+        format!("{path} cannot be written. Check the permissions and the free disk space.")
+    },
+    why_check_failed: "The new file did not pass the check with zsh and was thrown away.",
+    why_list_problem: "The model list (models.toml) cannot be read or written.",
+    only_app_changed: "The app already has the values.",
+
     model_list: "Model list",
     no_list_entry: "There is no entry for this model yet.",
-    mlx_without_entry: "After the first start, the model is listed here with the chosen context.",
+    mlx_without_entry: "There is no entry yet. The first start adds one with the chosen context.",
     ollama_only_listed: "LlmManager only lists the models of Ollama.",
     reading_list: "Reading the model list …",
     default_model: "Default",
@@ -826,7 +1344,7 @@ pub const EN: Texts = Texts {
         )
     },
     other_is_busy: |key| format!("First, {key} has to finish or be cancelled."),
-    gguf_soon: "To start it, the model needs an entry in the model list. You can soon add it here.",
+    gguf_without_entry: "To start it, the model needs an entry in the model list. You can add it below.",
     mlx_without_key: "No unique name for LM Studio is known for this model. Load it in LM Studio itself.",
 
     start_failed: |key| format!("{key} was not started."),
@@ -858,10 +1376,10 @@ pub const EN: Texts = Texts {
     },
     why_file_damaged: "The model file is damaged. Download it again.",
     why_list_unreadable: "The list of the terminal commands (llm-models.zsh) cannot be read. Check the latest changes in it.",
-    why_not_in_zsh_list: "The model is missing in llm-models.zsh, the only list the server reads. Add it there.",
+    why_not_in_zsh_list: "The model is missing in llm-models.zsh, the only list the server reads. The message above the model list helps.",
     why_list_differs: |names| {
         format!(
-            "llm-models.zsh has other values than the app ({names}), and it is the only list the server reads. Make both the same."
+            "llm-models.zsh has other values than the app ({names}), and it is the only list the server reads. The message above the model list helps."
         )
     },
     why_other_state_file: |path| {

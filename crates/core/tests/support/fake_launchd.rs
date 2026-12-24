@@ -47,6 +47,8 @@ pub struct World {
     pub end: End,
     /// Alias for each key. llama-server would get it from llm-models.zsh.
     pub aliases: HashMap<String, String>,
+    /// Model file for each key. The server only names those that are here.
+    pub files: HashMap<String, PathBuf>,
     /// Without it, `launchctl list` does not know the label.
     pub loaded: bool,
     pub pid: Option<u32>,
@@ -230,6 +232,10 @@ impl World {
                 200,
                 format!(r#"{{"object":"list","data":[{{"id":"{}"}}]}}"#, self.alias),
             ),
+            "/props" if self.is_ready() && self.files.contains_key(&self.key) => (
+                200,
+                format!(r#"{{"model_path":{:?}}}"#, self.files[&self.key]),
+            ),
             _ => (404, String::new()),
         }
     }
@@ -274,6 +280,7 @@ impl FakeLaunchd {
             run: Run::Loads(2),
             end: End::Clean,
             aliases: HashMap::new(),
+            files: HashMap::new(),
             loaded: true,
             pid: None,
             wait_status: 0,

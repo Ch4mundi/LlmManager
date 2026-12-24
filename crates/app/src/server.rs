@@ -127,6 +127,8 @@ pub struct ServerState {
     pub question: Signal<Option<String>>,
     /// Something is loaded that the app has not loaded itself.
     pub consent: Signal<Option<Consent>>,
+    /// Process of llama-server that still has the former settings of the entry with this key
+    outdated: Signal<Option<(u32, String)>>,
     /// Changes when an action begins or ends. A look that began before shows an old state.
     changes: Signal<u64>,
 }
@@ -143,6 +145,7 @@ impl ServerState {
             problem: Signal::new(None),
             question: Signal::new(None),
             consent: Signal::new(None),
+            outdated: Signal::new(None),
             changes: Signal::new(0),
         }
     }
@@ -153,6 +156,47 @@ impl ServerState {
 
     pub fn lm_studio_port(self) -> u16 {
         self.control.read().lm_studio_port()
+    }
+
+    pub fn control(self) -> Control {
+        self.control.peek().clone()
+    }
+
+    pub fn paths(self) -> Paths {
+        self.control.peek().paths().clone()
+    }
+
+    /// Whether the entry is loaded, or about to be.
+    pub fn runs(self, entry: &Entry) -> bool {
+        let views = self.views(&self.models.list.read().entries());
+        let mut all = std::iter::once(&views.main).chain(&views.rest);
+        all.any(|view| {
+            let is_it = view.entry.as_ref().is_some_and(|own| own.key == entry.key);
+            is_it && (view.is_own || view.runs())
+        })
+    }
+
+    /// The process of llama-server that has loaded the entry
+    pub fn pid_of(self, entry: &Entry) -> Option<u32> {
+        let seen = self.seen.peek();
+        let status = seen.as_ref()?.status.as_ref().ok()?;
+        let list = self.models.list.peek();
+        let running = status.entry(list.entries())?;
+        status.pid.filter(|_| running.key == entry.key)
+    }
+
+    /// Remembers that the process has been started with other settings than those in the list now.
+    pub fn entry_changed(mut self, pid: Option<u32>, before: &Entry, after: &Entry) {
+        let Some(pid) = pid else {
+            return;
+        };
+        let was_outdated = self.outdated.peek().as_ref() == Some(&(pid, before.key.clone()));
+        let starts_the_same = (&before.runner, &before.alias, before.context)
+            == (&after.runner, &after.alias, after.context)
+            && before.extra_flags == after.extra_flags;
+        if was_outdated || !starts_the_same {
+            self.outdated.set(Some((pid, after.key.clone())));
+        }
     }
 
     /// Looks at the programs while the window is visible. Each look waits for the one before.
@@ -179,6 +223,9 @@ impl ServerState {
                         others_seen.set(Some(Instant::now()));
                     }
                     self.look(with_others).await;
+                }
+                if *visible.peek() {
+                    self.models.notice_changes(self.paths()).await;
                 }
                 sleep(interval).await;
             }
@@ -258,6 +305,10 @@ impl ServerState {
         if self.action.peek().is_some() {
             return;
         }
+        let pid = self.pid_of(&entry);
+        let is_outdated =
+            |(process, key): &(u32, String)| Some(*process) == pid && *key == entry.key;
+        let again = self.outdated.peek().as_ref().is_some_and(is_outdated);
         let cancel = Cancel::default();
         self.begin(Action::Start {
             entry: entry.clone(),
@@ -274,10 +325,16 @@ impl ServerState {
             let work = control.clone();
             let wanted = entry.clone();
             let start = spawn_blocking(move || {
-                let outcome = work.start(&wanted, &agreed, &cancel, &|phase| {
+                let progress = |phase| {
                     // Fails only if the window is gone, and then nobody needs to know.
                     let _ = sender.send(phase);
-                })?;
+                };
+                let outcome = if again {
+                    // Neither name nor alias would tell that something is new.
+                    work.restart(&wanted, &agreed, &cancel, &progress)
+                } else {
+                    work.start(&wanted, &agreed, &cancel, &progress)
+                }?;
                 // The entries of llama-server are in the list already.
                 let is_new =
                     outcome == Outcome::Ready && matches!(wanted.runner, Runner::LmStudio { .. });

@@ -8,7 +8,7 @@ use llm_core::i18n::{DE, EN, Language, Texts};
 use llm_core::llama_server::{State, Status};
 use llm_core::memory::MemoryLimit;
 use llm_core::overview::Overview;
-use llm_core::registry::{Entry, Registry};
+use llm_core::registry::{Entry, Registry, Runner};
 use llm_core::scan::scan;
 
 use self::fake_launchd::{FakeLaunchd, Run, World};
@@ -17,6 +17,7 @@ use crate::state::Screen;
 use crate::testing::{GB, Programs, TestApp, TestHome, home_with_entries, shows, text_of};
 
 // The tests of llm-core use all of it.
+mod edit;
 #[allow(dead_code)]
 #[path = "../../../core/tests/support/fake_launchd.rs"]
 mod fake_launchd;
@@ -59,6 +60,7 @@ fn seen(state: State, key: &str) -> Option<Seen> {
         state,
         pid,
         key: Some(key.to_owned()),
+        file: None,
     };
     Some(Seen::new(Ok(status), None))
 }
@@ -343,7 +345,7 @@ fn models_without_a_button_say_why() {
             let html = app.change_models(|models| models.select(id));
             parts(&html).controls
         };
-        assert_eq!(controls(NO_ENTRY), texts.gguf_soon);
+        assert_eq!(controls(NO_ENTRY), texts.gguf_without_entry);
         assert_eq!(controls(MLX), texts.mlx_without_key);
     }
 }
@@ -417,6 +419,12 @@ impl Mac {
         ]
         .map(|(key, alias)| (key.to_owned(), alias.to_owned()))
         .into();
+        let entries = Registry::load(paths).unwrap().unwrap().entries.into_iter();
+        let files = entries.filter_map(|entry| match entry.runner {
+            Runner::LlamaCpp { file } => Some((entry.key, file)),
+            Runner::LmStudio { .. } => None,
+        });
+        fake.world().files = files.collect();
         let interval = Duration::from_millis(20);
         let programs = Programs {
             launchctl: fake.launchctl.clone(),
@@ -446,7 +454,7 @@ fn start_switch_and_stop_with_clicks() {
     mac.wait_for_sidebar("Gestoppt");
     let html = mac.app.change_models(|models| models.select(SMALL));
     assert_eq!(parts(&html).controls, "Starten");
-    let html = mac.app.click_newest(0);
+    let html = mac.app.click("Starten");
     assert!(parts(&html).controls.starts_with("Wird geladen"), "{html}");
     mac.wait_for_sidebar("Läuft qwen3.5 Stoppen");
 
@@ -578,7 +586,7 @@ fn a_model_that_is_too_big_asks_first() {
     let mut mac = Mac::new(Language::English);
     mac.wait_for_sidebar("Stopped");
     mac.app.change_models(|models| models.select(HUGE));
-    let html = mac.app.click_newest(0);
+    let html = mac.app.click("Start");
     let controls = parts(&html).controls;
     assert!(
         controls.starts_with("The model needs about 24."),
@@ -589,11 +597,11 @@ fn a_model_that_is_too_big_asks_first() {
     assert!(mac.fake.world().calls.is_empty());
 
     // Cancel, and ask again
-    let html = mac.app.click_newest(1);
+    let html = mac.app.click("Cancel");
     assert_eq!(parts(&html).controls, "Start");
-    let html = mac.app.click_newest(0);
+    let html = mac.app.click("Start");
     assert!(parts(&html).controls.ends_with("Start anyway"));
-    mac.app.click_newest(0);
+    mac.app.click("Start anyway");
     mac.wait_for_sidebar("Running qwen4");
 
     // The question is gone when other details are open.
@@ -677,7 +685,8 @@ pub fn preview(language: Language, write: impl Fn(&str, &str)) {
     let open = html.replacen("<details>", "<details open>", 1);
     write("35-least-space", &open);
 
-    lm_studio::preview(language, write);
+    lm_studio::preview(language, &write);
+    edit::preview(language, &write);
 }
 
 #[test]

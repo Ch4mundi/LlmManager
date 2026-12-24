@@ -5,6 +5,7 @@ use llm_core::memory::{Verdict, default_context};
 use llm_core::model::{Format, Model, Source, Status};
 use llm_core::overview::{StartList, judge};
 use llm_core::registry::{Entry, Runner};
+use llm_core::zsh_sync;
 
 use super::state::{ListState, ModelsState};
 use crate::server::{
@@ -60,9 +61,25 @@ pub fn Controls(id: String) -> Element {
     let chosen_context = models.selection.read().as_ref().map(|s| s.context);
     let candidates = candidates(start_list, model, chosen_context);
     let entries = candidates.len();
+    // It runs, but with the settings from before a change.
+    let is_outdated = |candidate: &Candidate| {
+        let mut views = mine.iter();
+        views.any(|view| view.is_outdated && candidate.is_running(view))
+    };
+    let has_outdated = candidates.iter().any(is_outdated);
+    // llama-serve reads the list of the terminal commands, so without the change there, a restart
+    // would be refused. The message above the list of models says what to do.
+    let can_restart = {
+        let look = models.sync.look.read();
+        let state = look.as_ref().map(|look| &look.state);
+        state == Some(&zsh_sync::State::Same)
+    };
     let others: Vec<_> = candidates
         .iter()
-        .filter(|candidate| !mine.iter().any(|view| candidate.is_running(view)))
+        .filter(|candidate| {
+            !mine.iter().any(|view| candidate.is_running(view))
+                || can_restart && is_outdated(candidate)
+        })
         .collect();
     let can_start_now = |candidate: &Candidate| {
         let knows = match (candidate.is_lm_studio(), views.llama) {
@@ -101,7 +118,7 @@ pub fn Controls(id: String) -> Element {
     let is_in_lm_studio = mine.iter().any(in_lm_studio);
     let cannot_start = match model.format {
         _ if !candidates.is_empty() => None,
-        Format::Gguf => Some(texts.gguf_soon),
+        Format::Gguf => Some(texts.gguf_without_entry),
         Format::Mlx => Some(texts.mlx_without_key),
     };
     let needs_port = others.iter().any(|candidate| !candidate.is_lm_studio());
@@ -143,6 +160,9 @@ pub fn Controls(id: String) -> Element {
                 if is_tight(view) {
                     p { class: "hint", {texts.tight_hint} }
                 }
+            }
+            if has_outdated {
+                p { class: "hint", role: "status", {texts.changes_after_restart} }
             }
             if let Some(why) = cannot_start {
                 p { class: "hint", {why} }
@@ -220,6 +240,7 @@ pub fn Controls(id: String) -> Element {
                                 }
                             },
                             match (views.runs(), entries > 1) {
+                                _ if is_outdated(candidate) => texts.restart.to_owned(),
                                 _ if is_in_lm_studio && candidate.is_lm_studio() => {
                                     let context = language.context(candidate.entry.context);
                                     (texts.restart_with_context)(&context)

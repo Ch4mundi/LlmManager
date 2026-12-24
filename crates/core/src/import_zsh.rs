@@ -117,8 +117,23 @@ pub(crate) fn read(paths: &Paths) -> Result<(Registry, Vec<Notice>), ImportError
     import(paths, TIMEOUT)
 }
 
+/// The same for a list that is not in its place yet.
+pub(crate) fn read_file(
+    path: &Path,
+    paths: &Paths,
+) -> Result<(Registry, Vec<Notice>), ImportError> {
+    import_file(path.to_owned(), paths, TIMEOUT)
+}
+
 fn import(paths: &Paths, timeout: Duration) -> Result<(Registry, Vec<Notice>), ImportError> {
-    let path = paths.zsh_list();
+    import_file(paths.zsh_list(), paths, timeout)
+}
+
+fn import_file(
+    path: PathBuf,
+    paths: &Paths,
+    timeout: Duration,
+) -> Result<(Registry, Vec<Notice>), ImportError> {
     let bytes = fs::read(&path).map_err(|source| ImportError::Read {
         path: path.clone(),
         source,
@@ -205,7 +220,7 @@ fn to_entry(raw: RawEntry, comments: &[(String, String)]) -> Result<Entry, Impor
 ///
 /// Comments in front of the general settings (`typeset`, `LLM_ORDER` and so on) explain the file
 /// format and belong to no model.
-fn comments_by_key(text: &str) -> Vec<(String, String)> {
+pub(crate) fn comments_by_key(text: &str) -> Vec<(String, String)> {
     let mut by_key: Vec<(String, Vec<&str>)> = Vec::new();
     let mut waiting: Vec<&str> = Vec::new();
     for line in text.lines().map(str::trim) {

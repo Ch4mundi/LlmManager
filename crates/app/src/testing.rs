@@ -7,19 +7,23 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
-use dioxus::core::{ElementId, Mutation, Mutations, ScopeId};
+use dioxus::core::{
+    AttributeValue, DynamicNode, ElementId, Mutation, Mutations, ScopeId, TemplateAttribute,
+    TemplateNode, VNode,
+};
 use dioxus::html::{
-    PlatformEventData, SerializedHtmlEventConverter, SerializedMouseData, set_event_converter,
+    PlatformEventData, SerializedFormData, SerializedHtmlEventConverter, SerializedKeyboardData,
+    SerializedMouseData, set_event_converter,
 };
 use dioxus::prelude::*;
 use llm_core::control::Control;
-use llm_core::export_zsh;
 use llm_core::i18n::Language;
 use llm_core::llama_server::{self, LlamaServer};
 use llm_core::lm_studio::{self, LmStudio};
 use llm_core::paths::Paths;
 use llm_core::registry::{Entry, Registry, Runner};
 use llm_core::settings::Settings;
+use llm_core::zsh_sync;
 use tokio::runtime::Runtime;
 
 use crate::App;
@@ -87,6 +91,7 @@ impl TestApp {
         assert_ne!(paths.launch_agents, real.launch_agents);
         assert_ne!(paths.llm_serve, real.llm_serve);
         assert_ne!(paths.app_support, real.app_support);
+        assert_ne!(paths.scripts, real.scripts);
 
         Settings { language }.save(paths).unwrap();
         let poll = Duration::from_millis(5);
@@ -224,17 +229,130 @@ impl TestApp {
         self.draw()
     }
 
-    /// Clicks one of the elements that appeared last, 0 is the newest. The buttons that start a
-    /// model are the newest ones after its details have been opened, because Dioxus creates the
-    /// parts of a component from the end to the start.
-    pub fn click_newest(&mut self, index: usize) -> String {
-        let mut clicks = self
-            .listeners
-            .iter()
-            .rev()
-            .filter(|(name, _)| name == "click");
-        let (_, element) = clicks.nth(index).expect("nothing to click");
-        self.send_to("click", *element, SerializedMouseData::default())
+    /// Clicks the only button with this text. If a label for screen readers says more, that one
+    /// counts.
+    pub fn click(&mut self, label: &str) -> String {
+        let buttons = self.elements().into_iter().filter(|element| {
+            let spoken = element.attribute("aria-label");
+            element.tag == "button" && spoken.unwrap_or(&element.text) == label
+        });
+        let buttons: Vec<Found> = buttons.collect();
+        let [button] = &buttons[..] else {
+            let text = text_of(&self.html());
+            panic!("{} buttons {label:?} in {text}", buttons.len());
+        };
+        assert_ne!(button.attribute("disabled"), Some("true"), "{label}");
+        if button.attribute("type") == Some("submit") {
+            // What the window does after a click on it
+            let form = self.element(|element| element.tag == "form");
+            let data = SerializedFormData::new(String::new(), Vec::new());
+            return self.send_to("submit", form, data);
+        }
+        let id = button.id.expect("nobody listens");
+        self.send_to("click", id, SerializedMouseData::default())
+    }
+
+    /// Changes the text of a field.
+    pub fn type_into(&mut self, id: &str, text: &str) -> String {
+        let field = self.element(|element| element.attribute("id") == Some(id));
+        let data = SerializedFormData::new(text.to_owned(), Vec::new());
+        self.send_to("input", field, data)
+    }
+
+    /// Presses a key while the element with this id has the keyboard focus.
+    pub fn press(&mut self, id: &str, key: Key) -> String {
+        let element = self.element(|element| element.attribute("id") == Some(id));
+        let data = SerializedKeyboardData::new(
+            key,
+            Code::Unidentified,
+            Location::Standard,
+            false,
+            Modifiers::empty(),
+            false,
+        );
+        self.send_to("keydown", element, data)
+    }
+
+    /// Changes the only checkbox.
+    pub fn tick(&mut self, checkbox: bool) -> String {
+        let field = self.element(|element| element.attribute("type") == Some("checkbox"));
+        let data = SerializedFormData::new(checkbox.to_string(), Vec::new());
+        self.send_to("change", field, data)
+    }
+
+    fn element(&self, is_it: impl Fn(&Found) -> bool) -> ElementId {
+        let found = self.elements().into_iter().find(is_it);
+        let id = found.and_then(|element| element.id);
+        id.unwrap_or_else(|| panic!("no such element in {}", text_of(&self.html())))
+    }
+
+    /// Everything that is drawn now, in the order on the screen
+    fn elements(&self) -> Vec<Found> {
+        let mut found = Vec::new();
+        self.collect(self.dom.base_scope().root_node(), &mut found);
+        found
+    }
+
+    /// Returns the text inside.
+    fn collect(&self, node: &VNode, found: &mut Vec<Found>) -> String {
+        let roots = node.template.roots.iter();
+        let texts = roots.map(|root| self.collect_part(node, root, found));
+        join(texts)
+    }
+
+    fn collect_part(&self, node: &VNode, part: &TemplateNode, found: &mut Vec<Found>) -> String {
+        match part {
+            TemplateNode::Text { text } => (*text).to_owned(),
+            TemplateNode::Dynamic { id } => match &node.dynamic_nodes[*id] {
+                DynamicNode::Text(text) => text.value.clone(),
+                DynamicNode::Placeholder(_) => String::new(),
+                DynamicNode::Fragment(nodes) => {
+                    join(nodes.iter().map(|node| self.collect(node, found)))
+                }
+                DynamicNode::Component(component) => {
+                    let scope = component.mounted_scope(*id, node, &self.dom);
+                    scope.map_or_else(String::new, |scope| self.collect(scope.root_node(), found))
+                }
+            },
+            TemplateNode::Element {
+                tag,
+                attrs,
+                children,
+                ..
+            } => {
+                let mut element = Found {
+                    tag,
+                    text: String::new(),
+                    attributes: Vec::new(),
+                    id: None,
+                };
+                for attribute in *attrs {
+                    match attribute {
+                        TemplateAttribute::Static { name, value, .. } => {
+                            element.attributes.push((name, (*value).to_owned()));
+                        }
+                        TemplateAttribute::Dynamic { id } => {
+                            element.id = node.mounted_dynamic_attribute(*id, &self.dom);
+                            for attribute in &*node.dynamic_attrs[*id] {
+                                let value = match &attribute.value {
+                                    AttributeValue::Text(text) => text.clone(),
+                                    AttributeValue::Bool(value) => value.to_string(),
+                                    _ => continue,
+                                };
+                                element.attributes.push((attribute.name, value));
+                            }
+                        }
+                    }
+                }
+                // Parents come first, as on the screen.
+                let index = found.len();
+                found.push(element);
+                let parts = children.iter();
+                let text = join(parts.map(|part| self.collect_part(node, part, found)));
+                found[index].text.clone_from(&text);
+                text
+            }
+        }
     }
 
     pub fn html(&self) -> String {
@@ -247,6 +365,34 @@ impl TestApp {
             .settings
             .language
     }
+}
+
+/// An element on the screen
+struct Found {
+    tag: &'static str,
+    /// All text inside
+    text: String,
+    attributes: Vec<(&'static str, String)>,
+    /// Only elements that can change have one.
+    id: Option<ElementId>,
+}
+
+impl Found {
+    fn attribute(&self, name: &str) -> Option<&str> {
+        let mut attributes = self.attributes.iter();
+        let (_, value) = attributes.find(|(other, _)| *other == name)?;
+        Some(value)
+    }
+}
+
+/// With one space between the parts, like [`text_of`]
+fn join(parts: impl Iterator<Item = String>) -> String {
+    let parts: Vec<String> = parts.collect();
+    let words: Vec<&str> = parts
+        .iter()
+        .flat_map(|part| part.split_whitespace())
+        .collect();
+    words.join(" ")
 }
 
 fn listeners(changes: Mutations) -> Vec<(String, ElementId)> {
@@ -262,6 +408,20 @@ fn listeners(changes: Mutations) -> Vec<(String, ElementId)> {
 /// Compares whole text nodes, because "Find" is also part of "Finden".
 pub fn shows(html: &str, text: &str) -> bool {
     html.contains(&format!(">{text}<"))
+}
+
+/// Fields get their text from a script in the window. A page without one needs it in the HTML.
+pub fn with_values(html: &str) -> String {
+    let html = html.split("<textarea").enumerate().map(|(index, part)| {
+        if index == 0 {
+            return part.to_owned();
+        }
+        let (_, value) = part.split_once("initial_value=\"").unwrap();
+        let (value, _) = value.split_once('"').unwrap();
+        let (tag, rest) = part.split_once("></textarea>").unwrap();
+        format!("<textarea{tag}>{value}</textarea>{rest}")
+    });
+    html.collect::<String>().replace("initial_value=", "value=")
 }
 
 /// The visible text with one space between the elements.
@@ -371,8 +531,10 @@ pub fn home_with_entries() -> TestHome {
         ],
     };
     registry.save(&home.paths).unwrap();
-    let selected = home.paths.selected_file();
-    export_zsh::write(&registry, &selected, &home.paths.zsh_list()).unwrap();
+    // The user has already agreed that the app writes both lists.
+    fs::create_dir_all(&home.paths.scripts).unwrap();
+    let look = zsh_sync::look(&home.paths).unwrap();
+    zsh_sync::write(&home.paths, &look).unwrap();
     home
 }
 

@@ -5,7 +5,6 @@ use std::fs;
 use llm_core::control::{InOllama, Occupant, Others, Program};
 use llm_core::lm_studio::{self, Instance};
 use llm_core::model::Format;
-use llm_core::registry::Runner;
 
 use super::fake_lm_studio::{FakeLmStudio, FakeModel, Load};
 use super::*;
@@ -314,15 +313,15 @@ fn the_question_names_what_is_unloaded() {
 }
 
 /// The app with both runners
-struct Both {
-    app: TestApp,
-    studio: FakeLmStudio,
-    mac: FakeLaunchd,
-    home: TestHome,
+pub struct Both {
+    pub app: TestApp,
+    pub studio: FakeLmStudio,
+    pub mac: FakeLaunchd,
+    pub home: TestHome,
 }
 
 impl Both {
-    fn new(language: Language) -> Self {
+    pub fn new(language: Language) -> Self {
         let home = home();
         let paths = &home.paths;
         let mac = FakeLaunchd::install(
@@ -367,7 +366,7 @@ impl Both {
         }
     }
 
-    fn wait_for_sidebar(&mut self, expected: &str) -> String {
+    pub fn wait_for_sidebar(&mut self, expected: &str) -> String {
         self.app
             .wait_for(|html| parts(html).sidebar.contains(expected))
     }
@@ -402,7 +401,7 @@ fn start_switch_and_stop_an_mlx_model_with_clicks() {
     });
     let expected = "Starten Startet mit 128K Kontext, wie unten gewählt.";
     assert_eq!(parts(&html).controls, expected);
-    both.app.click_newest(0);
+    both.app.click(DE.start);
     let html = both.wait_for_sidebar("Läuft gemma-4-26b in LM Studio Stoppen");
     assert!(connection(&html).contains("Kontext 131.072"));
     assert_eq!(parts(&html).controls, "Läuft Stoppen");
@@ -424,7 +423,7 @@ fn start_switch_and_stop_an_mlx_model_with_clicks() {
     let html = both.app.change_models(|models| models.select(MLX));
     let hint = (DE.starts_with_chosen)("128K");
     assert_eq!(parts(&html).controls, format!("{} {hint}", DE.switch));
-    both.app.click_newest(0);
+    both.app.click(DE.switch);
     both.wait_for_sidebar("Läuft gemma-4-26b");
     // One start for each model, and no other calls
     assert_eq!(both.mac.world().calls, ["kickstart", "kill SIGTERM"]);
@@ -454,7 +453,7 @@ fn a_failed_load_explains_itself() {
     both.wait_for_sidebar("Stopped");
     both.studio.world().load = Load::Fails("Error: something new\n");
     both.app.change_models(|models| models.select(MLX));
-    both.app.click_newest(0);
+    both.app.click(EN.start);
     let html = both.wait_for_sidebar("Start failed gemma-4-26b");
     let text = text_of(&html);
     let expected = format!("gemma-4-26b was not started. {}", EN.why_lm_studio_failed);
@@ -475,14 +474,14 @@ fn a_model_that_a_program_has_loaded_needs_a_yes() {
                     Cancel Unload and start";
     assert_eq!(both.wait_for_question(), expected);
     // Nothing has happened, and "no" leaves it like that.
-    let html = both.app.click_newest(1);
+    let html = both.app.click(EN.cancel);
     assert_eq!(question(&html), None);
     assert_eq!(both.journal(), [format!("+ {KEY}")]);
     assert!(both.studio.world().calls.is_empty());
 
     both.app.change_server(|server| server.start(entry));
     both.wait_for_question();
-    both.app.click_newest(0);
+    both.app.click(EN.unload_and_start);
     both.wait_for_sidebar("Running qwen3.5 Stop");
     let expected = [format!("+ {KEY}"), format!("- {KEY}"), "+ qwen3.5".into()];
     assert_eq!(both.journal(), expected);
@@ -531,7 +530,7 @@ fn a_context_that_cannot_be_saved_does_not_stop_the_model() {
     both.wait_for_sidebar("Stopped");
     both.app.change_models(|models| models.select(MLX));
     fs::write(both.home.paths.models_file(), "damaged").unwrap();
-    both.app.click_newest(0);
+    both.app.click(EN.start);
     let html = both.wait_for_sidebar("in LM Studio Stop");
     let text = text_of(&html);
     assert!(text.contains(EN.not_remembered) && text.contains(EN.why_not_remembered));
@@ -544,8 +543,7 @@ fn a_context_that_cannot_be_saved_does_not_stop_the_model() {
 #[test]
 fn copying_says_whether_it_has_worked() {
     let home = home();
-    // The newest button is "Stop", see `click_newest`. Then come the two for copying.
-    for index in [1, 2] {
+    for label in [EN.copy_address, EN.copy_model_name] {
         let mut app = start(&home, Language::English);
         app.change_server(|mut server| {
             server.seen.set(seen(State::Stopped, ""));
@@ -553,7 +551,7 @@ fn copying_says_whether_it_has_worked() {
         });
         let html = app.change_models(|models| models.select(MLX));
         assert!(!html.contains(EN.text_not_copied));
-        app.click_newest(index);
+        app.click(label);
         app.wait_for(|html| shows(html, EN.text_not_copied));
     }
 }

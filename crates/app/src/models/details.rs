@@ -13,10 +13,12 @@ use llm_core::paths::Paths;
 use tokio::task::spawn_blocking;
 
 use super::connection::Connection;
+use super::edit::{AddEntry, EditForm, EntryActions, Report};
 use super::files::Files;
 use super::start::Controls;
 use super::state::{ListState, ModelsState};
 use super::{VerdictLabel, actions, reasons};
+use crate::server::Place;
 use crate::state::AppState;
 
 #[component]
@@ -27,6 +29,11 @@ pub fn Details(id: String) -> Element {
     let Some(model) = overview.as_ref().and_then(|overview| overview.model(&id)) else {
         return rsx! {};
     };
+    let form = {
+        let form = models.editing.form.read();
+        let form = form.as_ref().filter(|form| form.model == id);
+        form.map(|form| form.number)
+    };
     let mut subtitle = vec![model.source.name(), model.format.name()];
     subtitle.extend(model.quantization.as_deref());
 
@@ -35,7 +42,13 @@ pub fn Details(id: String) -> Element {
             class: "details",
             aria_labelledby: "details-title",
             onkeydown: move |event| {
-                if event.key() == Key::Escape {
+                // Some keyboards for other languages end a word with Escape.
+                if event.key() != Key::Escape || event.is_composing() {
+                    return;
+                }
+                if models.editing.form.peek().is_some() {
+                    models.leave_form();
+                } else {
                     models.close_details();
                 }
             },
@@ -54,25 +67,30 @@ pub fn Details(id: String) -> Element {
                     span { aria_hidden: "true", "×" }
                 }
             }
-            Controls { id: id.clone() }
-            // The part above stays. This one scrolls, so the keyboard must be able to reach it.
-            div {
-                class: "details-body",
-                role: "group",
-                aria_labelledby: "details-title",
-                tabindex: "0",
-                Connection { id: id.clone() }
-                if let Some(path) = model.location() {
-                    Actions { path: path.to_owned() }
+            for number in form {
+                EditForm { key: "{number}", id: id.clone() }
+            }
+            if form.is_none() {
+                Controls { id: id.clone() }
+                // The part above stays. This one scrolls, so the keyboard must be able to reach it.
+                div {
+                    class: "details-body",
+                    role: "group",
+                    aria_labelledby: "details-title",
+                    tabindex: "0",
+                    Connection { id: id.clone() }
+                    if let Some(path) = model.location() {
+                        Actions { path: path.to_owned() }
+                    }
+                    if model.status == Status::Ready {
+                        Memory { id: id.clone() }
+                        Entries { id: id.clone() }
+                    } else {
+                        NotReady { id: id.clone() }
+                    }
+                    Facts { id: id.clone() }
+                    Files { id: id.clone() }
                 }
-                if model.status == Status::Ready {
-                    Memory { id: id.clone() }
-                    Entries { id: id.clone() }
-                } else {
-                    NotReady { id: id.clone() }
-                }
-                Facts { id: id.clone() }
-                Files { id: id.clone() }
             }
         }
     }
@@ -208,6 +226,11 @@ fn Memory(id: String) -> Element {
     let has_flags = used.is_some_and(|configured| !configured.entry.extra_flags.is_empty());
     let judgement = judge(model, used, selection.context, overview.limit());
     let too_small = selection.context < DEFAULT_CONTEXT;
+    let mut choices = context_choices(model);
+    // The form for the entry takes other numbers too.
+    if let Err(index) = choices.binary_search(&selection.context) {
+        choices.insert(index, selection.context);
+    }
 
     rsx! {
         section { class: "part",
@@ -217,7 +240,7 @@ fn Memory(id: String) -> Element {
             fieldset { class: "segments", aria_describedby: "hermes",
                 legend { {texts.context} }
                 div {
-                    for context in context_choices(model) {
+                    for context in choices {
                         label { key: "{context}",
                             input {
                                 r#type: "radio",
@@ -279,7 +302,7 @@ fn Memory(id: String) -> Element {
 
 /// The verdict in a word, in numbers and with what to do about it.
 #[component]
-fn Answer(judgement: Judgement) -> Element {
+pub fn Answer(judgement: Judgement) -> Element {
     let state = use_context::<AppState>();
     let (language, texts) = (state.language(), state.texts());
     let paths = use_context::<Paths>();
@@ -384,6 +407,7 @@ fn Entries(id: String) -> Element {
     let state = use_context::<AppState>();
     let (language, texts) = (state.language(), state.texts());
     let models = use_context::<ModelsState>();
+    let mut place: Place = use_signal(|| None);
     let overview = models.overview.read();
     let list = models.list.read();
     let selection = models.selection.read();
@@ -410,10 +434,17 @@ fn Entries(id: String) -> Element {
     };
 
     rsx! {
-        section { class: "part",
-            h3 { {texts.model_list} }
+        // Gets the keyboard focus when an entry is gone.
+        section {
+            class: "part",
+            aria_labelledby: "entries-title",
+            tabindex: "-1",
+            onmounted: move |event| place.set(Some(event.data())),
+            h3 { id: "entries-title", {texts.model_list} }
+            Report {}
             if let Some(missing) = missing {
                 p { class: "hint", {missing} }
+                AddEntry { id: id.clone() }
             }
             for configured in &entries {
                 Entry {
@@ -428,6 +459,13 @@ fn Entries(id: String) -> Element {
                     // With one entry, it would only repeat what is written above.
                     judgement: (entries.len() > 1)
                         .then(|| judge(model, Some(configured), context, overview.limit())),
+                    EntryActions {
+                        id: id.clone(),
+                        entry: configured.entry.clone(),
+                        is_default: configured.is_default,
+                        is_only: entries.len() == 1,
+                        near: place,
+                    }
                 }
             }
         }
@@ -444,6 +482,7 @@ fn Entry(
     description: String,
     notes: String,
     judgement: Option<Judgement>,
+    children: Element,
 ) -> Element {
     let state = use_context::<AppState>();
     let (language, texts) = (state.language(), state.texts());
@@ -490,6 +529,7 @@ fn Entry(
                     p { class: "notes", {notes} }
                 }
             }
+            {children}
         }
     }
 }

@@ -57,6 +57,18 @@ pub struct Configured {
     pub is_file_missing: bool,
 }
 
+impl Configured {
+    /// Reads the files that the flags name.
+    pub fn new(entry: Entry, default_key: Option<&str>) -> Self {
+        Self {
+            setup: Setup::from_flags(&entry.extra_flags),
+            is_default: default_key == Some(&entry.key),
+            is_file_missing: entry.is_file_missing(),
+            entry,
+        }
+    }
+}
+
 /// The models that can be started.
 #[derive(Debug, Clone, Default)]
 pub struct StartList {
@@ -70,15 +82,12 @@ impl StartList {
     /// This can take some seconds.
     pub fn open(paths: &Paths) -> Result<Self, ImportError> {
         let opened = import_zsh::open(paths)?;
-        let default_key = opened.registry.default_key;
-        let entries = opened.registry.entries.into_iter().map(|entry| Configured {
-            setup: Setup::from_flags(&entry.extra_flags),
-            is_default: default_key.as_ref() == Some(&entry.key),
-            is_file_missing: entry.is_file_missing(),
-            entry,
-        });
+        let default_key = opened.registry.default_key.as_deref();
+        let entries = opened.registry.entries.into_iter();
         Ok(Self {
-            entries: entries.collect(),
+            entries: entries
+                .map(|entry| Configured::new(entry, default_key))
+                .collect(),
             imported: opened.imported,
         })
     }

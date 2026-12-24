@@ -16,7 +16,7 @@ Checked on 2026-12-23 by reading only; no model was loaded. Items marked **open*
 
 ## `llm-start` does more than start
 - It waits up to 5 minutes for `/health`, warns if the GPU limit is below 20480, and checks a server of another project. The app only needs the first two
-- **It runs `hermes config set model.context_length <context>`.** hermes uses Orion by default, so the setting of a local model ends up in the Orion setting. Harmless today, because every entry has 65,536 (ISS-010). The app must never call hermes
+- Until 2026-12-24 it also wrote the context into the hermes settings, where it ended up in the Orion setting. Removed in 02-03 (ISS-010). The app must never call hermes
 
 ## LM Studio
 - Runs in the background (`--run-as-service`), server on 127.0.0.1:1234, starts with LM Studio. `lms server status --json` gives `{"running":true,"port":1234}`

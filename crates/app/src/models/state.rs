@@ -12,7 +12,11 @@ use llm_core::model::Model;
 use llm_core::overview::{Filter, Overview, Sort, StartList};
 use llm_core::paths::Paths;
 use llm_core::registry::{Entry, RegistryError, Runner};
+use llm_core::zsh_sync::{self, Fingerprint, Look, SyncError};
 use tokio::task::{JoinError, spawn_blocking};
+
+use super::edit::{Editing, Leave};
+use super::sync::SyncState;
 
 /// Why the app's own list cannot be used, as far as it matters to the user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,12 +71,23 @@ impl ListState {
             return None;
         };
         let entry = &list.main_entry(model)?.entry;
-        let is_possible = context_choices(model).contains(&entry.context);
-        (is_possible && matches!(entry.runner, Runner::LmStudio { .. })).then_some(entry.context)
+        let is_lm_studio = matches!(entry.runner, Runner::LmStudio { .. });
+        (is_lm_studio && is_possible(model, entry.context)).then_some(entry.context)
     }
 }
 
-type OpenedList = Result<StartList, (ListProblem, String)>;
+/// The form for an entry takes every number up to the maximum, not only the usual ones.
+fn is_possible(model: &Model, context: u64) -> bool {
+    let choices = context_choices(model);
+    choices.last().is_some_and(|&max| context <= max)
+}
+
+struct OpenedList {
+    list: Result<StartList, (ListProblem, String)>,
+    /// How it compares to the list of the terminal commands
+    look: Result<Look, SyncError>,
+    fingerprint: Fingerprint,
+}
 
 /// The model in the details and what is chosen there.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,6 +115,8 @@ pub struct ModelsState {
     /// Where the arrow keys go on after the details were closed
     last_selected: Signal<Option<String>>,
     pub list_element: Signal<Option<Rc<MountedData>>>,
+    pub sync: SyncState,
+    pub editing: Editing,
 }
 
 impl ModelsState {
@@ -117,6 +134,8 @@ impl ModelsState {
             selection: Signal::new(None),
             last_selected: Signal::new(None),
             list_element: Signal::new(None),
+            sync: SyncState::new(),
+            editing: Editing::new(),
         }
     }
 
@@ -159,6 +178,27 @@ impl ModelsState {
         self.show_list(number, list);
     }
 
+    /// Reads the list again if one of its files was changed outside this window.
+    pub async fn notice_changes(self, paths: Paths) {
+        let Some(known) = self.sync.fingerprint.peek().clone() else {
+            return;
+        };
+        if *self.refreshing.peek() {
+            return;
+        }
+        let work = paths.clone();
+        let now = spawn_blocking(move || zsh_sync::fingerprint(&work)).await;
+        let is_known = |now: &Fingerprint| {
+            let last = self.sync.fingerprint.peek();
+            // The app itself may have changed them while this look was going on.
+            *now == known || last.as_ref() != Some(&known)
+        };
+        if now.is_ok_and(|now| !is_known(&now)) {
+            info!("the model list was changed");
+            self.reload_list(paths).await;
+        }
+    }
+
     fn is_newest(self, number: u64) -> bool {
         *self.newest.peek() == number
     }
@@ -181,11 +221,14 @@ impl ModelsState {
         if let Some(mut selection) = selection {
             let kept = overview.model(&selection.id).map(|model| {
                 // The model may be another one now, with another maximum.
-                if !context_choices(model).contains(&selection.context) {
+                if !is_possible(model, selection.context) {
                     selection.context = default_context(model);
                 }
                 selection
             });
+            if kept.is_none() {
+                self.editing.forget();
+            }
             self.selection.set(kept);
         }
         self.scan_failed.set(false);
@@ -196,6 +239,11 @@ impl ModelsState {
         if !self.is_newest(number) {
             return;
         }
+        let result = result.map(|opened| {
+            self.sync.show(opened.look);
+            self.sync.fingerprint.set(Some(opened.fingerprint));
+            opened.list
+        });
         let list = match result {
             Ok(Ok(mut list)) => {
                 info!("model list: {} entries", list.entries.len());
@@ -230,9 +278,12 @@ impl ModelsState {
         self.last_selected.peek().clone()
     }
 
+    /// Asks first if the form has changes that are not saved.
     pub fn select(mut self, id: &str) {
         let is_selected = |selection: &Selection| selection.id == id;
-        if self.selection.peek().as_ref().is_some_and(is_selected) {
+        if self.selection.peek().as_ref().is_some_and(is_selected)
+            || !self.editing.may_leave(Leave::Select(id.to_owned()))
+        {
             return;
         }
         let list = self.list.peek();
@@ -249,9 +300,17 @@ impl ModelsState {
         self.selection.set(selection);
     }
 
-    /// Gives the keyboard focus back to the list. It would be lost with the closed details.
+    /// Asks first if the form has changes that are not saved.
     pub fn close_details(mut self) {
+        if !self.editing.may_leave(Leave::Details) {
+            return;
+        }
         self.selection.set(None);
+        self.focus_list();
+    }
+
+    /// The keyboard focus would be lost with the closed details.
+    pub fn focus_list(self) {
         let element = self.list_element.peek().clone();
         if let Some(element) = element {
             // Not `spawn`: the task would end together with the details.
@@ -274,10 +333,16 @@ impl ModelsState {
 fn open_list(paths: &Paths) -> OpenedList {
     static OPENING: Mutex<()> = Mutex::new(());
     let _only_one = OPENING.lock().unwrap_or_else(PoisonError::into_inner);
-    StartList::open(paths).map_err(|error| {
+    let list = StartList::open(paths).map_err(|error| {
         let exists = paths.models_file().exists();
         (ListProblem::new(&error, exists), error.to_string())
-    })
+    });
+    OpenedList {
+        list,
+        // Before the look, so a change during the look is noticed the next time.
+        fingerprint: zsh_sync::fingerprint(paths),
+        look: zsh_sync::look(paths),
+    }
 }
 
 fn log(overview: &Overview) {

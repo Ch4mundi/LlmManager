@@ -36,14 +36,6 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Quick
 - **Suggested phase:** Future
 
-### ISS-005: Extra flags can override fixed settings
-- **Discovered:** Phase 1 Plan 3 Task 2 (2026-12-23)
-- **Type:** Robustness
-- **Description:** `llama-serve` puts the extra flags last, so `-c`, `-m`, `--alias`, `--host` or `--port` in them win over the other fields. The memory estimate and the displayed context would then be wrong, and `--host` could open the server to the network. The form for model settings should refuse these flags
-- **Impact:** Low (works correctly, this would enhance). The current list has none of them
-- **Effort:** Quick
-- **Suggested phase:** 2 (02-03)
-
 ### ISS-006: Memory for old prompts is not shown
 - **Discovered:** Phase 1 Plan 3 Task 1 (2026-12-23)
 - **Type:** UX
@@ -68,14 +60,6 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Quick
 - **Suggested phase:** 5 (05-02)
 
-### ISS-010: `llm-start` writes the context of a local model into the hermes setting of Orion
-- **Discovered:** Planning of phase 2 (2026-12-23)
-- **Type:** Robustness
-- **Description:** `llm-start` runs `hermes config set model.context_length <context>` after each start. That made sense while hermes used the local server. Now hermes uses Orion by default, so the value ends up in the Orion setting. Nothing happens today, because all entries and Orion have 65,536. An entry with another context would change it. The fix is to remove `sync_hermes_ctx` from the script, which is the user's decision; the app itself never calls hermes
-- **Impact:** Low today, medium once an entry has another context
-- **Effort:** Quick
-- **Suggested phase:** 2 (02-03, ask the user)
-
 ### ISS-011: Once, the window did not appear after the start
 - **Discovered:** Phase 2 Plan 1 Task 2 (2026-12-23)
 - **Type:** Robustness
@@ -84,7 +68,32 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Medium
 - **Suggested phase:** 5 (05-02, or as soon as it happens again)
 
+### ISS-013: Quitting the app loses changes in an open form
+- **Discovered:** Phase 2 Plan 3 Task 2 (2026-12-24)
+- **Type:** UX
+- **Description:** Escape, the close button, Cancel and another model ask before changes in the form are lost. Closing the window or quitting with Command-Q does not. Quitting is a predefined entry of the default menu and ends the app without asking it. It needs the own menu of ISS-001
+- **Impact:** Low (works correctly, this would enhance)
+- **Effort:** Medium
+- **Suggested phase:** 2 (02-05, together with ISS-001)
+
+### ISS-014: Entries without a model file cannot be edited or removed in the window
+- **Discovered:** Phase 2 Plan 3 Task 2 (2026-12-24)
+- **Type:** UX
+- **Description:** The buttons for an entry are in the details of its model. If the file is gone, there are no details, and the entry is only named below the list ("Entries in the model list without a file"). It can be removed in `models.toml`. A button next to the name would fix it, and `Edit::Remove` already works for such entries
+- **Impact:** Low today, medium once the app deletes models
+- **Effort:** Quick
+- **Suggested phase:** 3 (together with deleting models)
+
 ## Closed Enhancements
+
+### ISS-005: Extra flags can override fixed settings
+- **Discovered:** Phase 1 Plan 3 Task 2 (2026-12-23)
+- **Type:** Robustness
+- **Description:** `llama-serve` puts the extra flags last, so `-c`, `-m`, `--alias`, `--host` or `--port` in them win over the other fields. The memory estimate and the displayed context would then be wrong, and `--host` could open the server to the network. The form for model settings should refuse these flags
+- **Impact:** Low (works correctly, this would enhance). The current list has none of them
+- **Effort:** Quick
+- **Suggested phase:** 2 (02-03)
+- **Closed:** Phase 2 Plan 3 Task 2 (2026-12-24). The form refuses these flags in every spelling, also with `=`, `_`, capital letters or as an environment variable, together with flags that load other models, run tools, serve folders or only print a text. The list is in `crates/core/src/flags.rs`. An entry that somebody writes by hand into `models.toml` or `llm-models.zsh` is not checked until it is opened in the form
 
 ### ISS-008: The close button of the details scrolls away
 - **Discovered:** Phase 1 Plan 4 Task 2 (2026-12-23)
@@ -103,3 +112,12 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Quick
 - **Suggested phase:** 2 (as soon as no model runs)
 - **Closed:** 2026-12-24. The user agreed, `ThrottleInterval` is 10 now. Backup next to the plist: `.bak.20261224`
+
+### ISS-010: `llm-start` writes the context of a local model into the hermes setting of Orion
+- **Discovered:** Planning of phase 2 (2026-12-23)
+- **Type:** Robustness
+- **Description:** `llm-start` runs `hermes config set model.context_length <context>` after each start. That made sense while hermes used the local server. Now hermes uses Orion by default, so the value ends up in the Orion setting. Nothing happens today, because all entries and Orion have 65,536. An entry with another context would change it. The fix is to remove `sync_hermes_ctx` from the script, which is the user's decision; the app itself never calls hermes
+- **Impact:** Low today, medium once an entry has another context
+- **Effort:** Quick
+- **Suggested phase:** 2 (02-03, ask the user)
+- **Closed:** 2026-12-24 in 02-03. The user agreed, the step is removed from the script. Backup next to it: `llm-start.bak.20261224`
