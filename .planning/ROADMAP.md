@@ -41,13 +41,15 @@ Plans:
 
 ### Phase 3: Find and download
 **Goal**: From search to a startable model without the terminal.
+**Note**: Facts about Hugging Face are in FINDINGS.md of this phase. Models are only downloaded or loaded for tests after the user agrees; the exception is one file of at most 500 MB in 03-03, outside of the model folder.
 **Depends on**: Phase 2
-**Plans**: 3 plans
+**Plans**: 4 plans
 
 Plans:
-- [ ] 03-01: Hugging Face client: search, versions, sizes, verdict from the remote GGUF header (range request)
-- [ ] 03-02: Download engine: parallel parts, resume after quit, renew expired links (403), SHA-256, disk check
-- [ ] 03-03: Search and download screens; add finished models to the list with sensible defaults
+- [ ] 03-01: Hugging Face client: search, versions, sizes, verdict from the remote GGUF header
+- [ ] 03-02: Find screen: search, versions, recommendation for this Mac (ends with a check by the user)
+- [ ] 03-03: Download engine: resume after any break, renew expired links (403), checksums, queue, disk check
+- [ ] 03-04: Downloads in the window and the menu bar, new models in the list and ready to start (ends with a check by the user)
 
 ### Phase 4: Test and clean up
 **Goal**: Decide with numbers which models to keep, and free the space.
@@ -74,6 +76,6 @@ Plans:
 |-------|----------------|--------|-----------|
 | 1. Model overview | 4/4 | Complete | 2026-12-23 |
 | 2. Start and stop | 5/5 | Complete | 2026-12-24 |
-| 3. Find and download | 0/3 | Not started | - |
+| 3. Find and download | 0/4 | Not started | - |
 | 4. Test and clean up | 0/3 | Not started | - |
 | 5. Finish | 0/2 | Not started | - |

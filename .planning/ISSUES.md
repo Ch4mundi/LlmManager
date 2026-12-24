@@ -18,7 +18,7 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Description:** GGUF files are checked for their full length, safetensors files only by the part numbers in their names. An interrupted copy would show as Ready and fail in LM Studio. The header of a safetensors file names the end of its data (`data_offsets`), so a small check is possible. Unfinished downloads are not affected, they have other names
 - **Impact:** Low (works correctly, this would enhance)
 - **Effort:** Quick
-- **Suggested phase:** 3 (03-02, together with the download checks)
+- **Suggested phase:** 3 (03-03, together with the download checks)
 
 ### ISS-004: Other model folders are not found
 - **Discovered:** Phase 1 Plan 2 Task 2 (2026-12-23)
@@ -50,7 +50,7 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Description:** The buttons for an entry are in the details of its model. If the file is gone, there are no details, and the entry is only named below the list ("Entries in the model list without a file"). It can be removed in `models.toml`. A button next to the name would fix it, and `Edit::Remove` already works for such entries
 - **Impact:** Low today, medium once the app deletes models
 - **Effort:** Quick
-- **Suggested phase:** 3 (together with deleting models)
+- **Suggested phase:** 4 (04-03, together with deleting models)
 
 ### ISS-015: Context checkpoints may be missing in the estimate
 - **Discovered:** Phase 2 Plan 4 Task 1 (2026-12-24)
