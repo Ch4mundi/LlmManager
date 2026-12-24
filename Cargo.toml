@@ -16,9 +16,11 @@ dioxus-ssr = "=0.7.10"
 fastrand = "2"
 # The functions of macOS that say how much memory is in use. Was already part of the program.
 libc = "0.2"
-# Without TLS: so far, it only asks programs on this Mac.
-reqwest = { version = "0.13", default-features = false, features = ["json"] }
+# TLS is for Hugging Face, with the certificates of macOS.
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
 rustix = { version = "1", features = ["fs", "process"] }
+# Only to choose ring for the encryption: reqwest itself would bring the larger aws-lc.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

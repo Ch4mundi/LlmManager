@@ -1,0 +1,5 @@
+[
+  {"id": "mlx-community/Qwen3.8-27B-4bit", "author": "mlx-community", "gated": false, "lastModified": "2026-11-11T08:42:04.000Z", "likes": 275, "sha": "b935172e4bb5dcd0543774a34748fb92422e3027", "downloads": 1691612, "safetensors": {"parameters": {"U32": 26893352960, "BF16": 463375600}, "total": 27356728560, "totalFileSize": 16054759630}, "tags": ["mlx", "safetensors", "license:apache-2.0", "region:us"]},
+  {"id": "lmstudio-community/Qwen3.5-9B-MLX-4bit", "author": "lmstudio-community", "gated": false, "lastModified": "2026-06-02T15:51:13.000Z", "likes": 32, "sha": "b455506b0f574c74616dbcd56879bde38fafcff3", "downloads": 456486, "safetensors": {"parameters": {"U32": 8952741888, "BF16": 457071088, "F32": 768}, "total": 9409813744, "totalFileSize": 5950344734}, "tags": ["safetensors", "mlx", "license:apache-2.0", "region:us"]},
+  {"id": "lmstudio-community/Qwen3-VL-8B-Instruct-MLX-4bit", "author": "lmstudio-community", "sha": "a0afc48efd9308fb14b4d58bbd49d382f7d4f845", "lastModified": "2025-10-28T14:02:03.000Z", "gated": false, "downloads": 61468, "likes": 4, "tags": ["mlx", "safetensors", "license:apache-2.0", "region:us"]}
+]

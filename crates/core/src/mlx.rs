@@ -86,6 +86,11 @@ impl MlxConfig {
         Ok(Self::from_json(&read_json(path)?))
     }
 
+    /// The same for a file that is not on the disk.
+    pub(crate) fn parse(content: &[u8]) -> Result<Self, JsonError> {
+        Ok(Self::from_json(&serde_json::from_slice(content)?))
+    }
+
     fn from_json(config: &Map<String, Value>) -> Self {
         // Models that also read images keep the values of the language model in `text_config`.
         let text = config.get("text_config").and_then(Value::as_object);

@@ -26,7 +26,7 @@ use std::{fs, io};
 use serde::{Deserialize, Serialize};
 
 use crate::gguf::{self, GgufError, GgufInfo};
-use crate::mlx::{self, MlxConfig, read_json};
+use crate::mlx::{self, JsonError, MlxConfig, read_json};
 use crate::model::{
     Format, Helper, HelperKind, Missing, Model, ModelFile, SharedFile, Source, Status,
 };
@@ -142,17 +142,18 @@ pub(crate) fn walk(root: &Path, problems: &mut Vec<Problem>) -> BTreeMap<PathBuf
     files
 }
 
-/// A file in the LM Studio folder. `name` is the name it has, or will have after its download.
-struct Found {
-    path: PathBuf,
-    size_bytes: u64,
+/// A file in the LM Studio folder, or one that may be loaded into it. `name` is the name it has, or
+/// will have after its download.
+pub(crate) struct Found {
+    pub path: PathBuf,
+    pub size_bytes: u64,
     folder: PathBuf,
     name: String,
     partial: bool,
 }
 
 impl Found {
-    fn new(path: PathBuf, size_bytes: u64) -> Self {
+    pub fn new(path: PathBuf, size_bytes: u64) -> Self {
         let folder = path.parent().map(Path::to_owned).unwrap_or_default();
         let on_disk = path
             .file_name()
@@ -187,7 +188,7 @@ fn finished_name(name: &str) -> &str {
 }
 
 /// The name without `extension`, if it has this extension in upper or lower case.
-fn stem<'a>(name: &'a str, extension: &str) -> Option<&'a str> {
+pub(crate) fn stem<'a>(name: &'a str, extension: &str) -> Option<&'a str> {
     let (stem, found) = name.rsplit_once('.')?;
     found.eq_ignore_ascii_case(extension).then_some(stem)
 }
@@ -205,11 +206,11 @@ fn split_name(stem: &str) -> Option<(&str, u32, u32)> {
 }
 
 /// A model with what is needed to find its helper files.
-struct Entry {
+pub(crate) struct Entry {
     folder: PathBuf,
     /// Lower case, without quantization
     base_name: String,
-    model: Model,
+    pub model: Model,
 }
 
 fn scan_lmstudio(paths: &Paths, scan: &mut Scan) {
@@ -298,7 +299,7 @@ fn scan_repo(root: &Path, repo: &Path, files: Vec<Found>, scan: &mut Scan) -> Ve
     entries.extend(
         mlx_files
             .into_iter()
-            .map(|(folder, files)| mlx_entry(root, repo, folder, files)),
+            .map(|(folder, files)| mlx_entry(root, repo, folder, files, MlxConfig::read)),
     );
 
     entries.sort_by(|a, b| a.model.id.cmp(&b.model.id));
@@ -406,25 +407,41 @@ fn is_companion(name: &str) -> bool {
 }
 
 /// One GGUF file, or all parts of a model that is split into several.
-struct GgufGroup {
+pub(crate) struct GgufGroup {
     /// Path of the (first) file, also if it is missing or not finished
     first_path: PathBuf,
     folder: PathBuf,
     /// File name without part number and extension
-    stem: String,
+    pub stem: String,
     part_count: Option<u32>,
     /// In the order of the parts
-    files: Vec<Found>,
+    pub files: Vec<Found>,
 }
 
 /// The combined headers of all parts.
-struct Headers {
-    info: Option<GgufInfo>,
+#[derive(Default)]
+pub(crate) struct Headers {
+    pub info: Option<GgufInfo>,
     error: Option<(PathBuf, String)>,
 }
 
+impl Headers {
+    /// Must be called in the order of the parts, because only the first one describes the model.
+    pub fn add(&mut self, info: GgufInfo) {
+        let Some(first) = &mut self.info else {
+            self.info = Some(info);
+            return;
+        };
+        first.tensor_count = first.tensor_count.saturating_add(info.tensor_count);
+        first.blocks_in_file = first.blocks_in_file.saturating_add(info.blocks_in_file);
+        first.per_layer_token_embd_bytes = first
+            .per_layer_token_embd_bytes
+            .or(info.per_layer_token_embd_bytes);
+    }
+}
+
 impl GgufGroup {
-    fn collect(files: Vec<Found>) -> Vec<Self> {
+    pub fn collect(files: Vec<Found>) -> Vec<Self> {
         let mut groups: BTreeMap<PathBuf, Self> = BTreeMap::new();
         for file in files {
             let whole_stem = stem(&file.name, "gguf").unwrap_or(&file.name);
@@ -456,28 +473,17 @@ impl GgufGroup {
         groups
     }
 
-    fn is_downloading(&self) -> bool {
+    pub fn is_downloading(&self) -> bool {
         self.files.iter().any(|file| file.partial)
     }
 
     fn read_headers(&self, root: &Path) -> Headers {
-        let mut headers = Headers {
-            info: None,
-            error: None,
-        };
+        let mut headers = Headers::default();
         for file in self.files.iter().filter(|file| !file.partial) {
             let path = root.join(&file.path);
-            match (GgufInfo::read(&path), &mut headers.info) {
-                (Ok(info), None) => headers.info = Some(info),
-                // Only the first part describes the model.
-                (Ok(info), Some(first)) => {
-                    first.tensor_count = first.tensor_count.saturating_add(info.tensor_count);
-                    first.blocks_in_file = first.blocks_in_file.saturating_add(info.blocks_in_file);
-                    first.per_layer_token_embd_bytes = first
-                        .per_layer_token_embd_bytes
-                        .or(info.per_layer_token_embd_bytes);
-                }
-                (Err(error), _) => {
+            match GgufInfo::read(&path) {
+                Ok(info) => headers.add(info),
+                Err(error) => {
                     headers.error.get_or_insert((path, error.to_string()));
                 }
             }
@@ -485,7 +491,7 @@ impl GgufGroup {
         headers
     }
 
-    fn missing_parts(&self, info: Option<&GgufInfo>) -> Option<Missing> {
+    pub fn missing_parts(&self, info: Option<&GgufInfo>) -> Option<Missing> {
         let (present, count) = match (self.part_count, info.and_then(|info| info.split.as_ref())) {
             (Some(count), _) => {
                 let part = |file: &Found| Some(split_name(stem(&file.name, "gguf")?)?.1);
@@ -507,8 +513,8 @@ impl GgufGroup {
         (!numbers.is_empty()).then_some(Missing::Parts { numbers, of: count })
     }
 
-    /// `None` if this is a model of its own.
-    fn helper_kind(&self, headers: &Headers) -> Option<HelperKind> {
+    /// `None` if this is a model of its own, as far as the headers tell it.
+    pub fn helper_kind(&self, headers: &Headers) -> Option<HelperKind> {
         let name = self.stem.to_lowercase();
         let by_name = HELPER_NAMES
             .iter()
@@ -516,6 +522,10 @@ impl GgufGroup {
             .map(|&(_, kind)| kind);
         if by_name.is_some() {
             return by_name;
+        }
+        // Its header says it too, but before a download only the name is known.
+        if name.starts_with("imatrix") || name.ends_with("imatrix") {
+            return Some(HelperKind::Other);
         }
 
         let info = headers.info.as_ref();
@@ -538,7 +548,7 @@ impl GgufGroup {
         (tensors < info.block_count?).then_some(HelperKind::Draft)
     }
 
-    fn into_entry(self, root: &Path, repo: &Path, headers: Headers) -> Entry {
+    pub fn into_entry(self, root: &Path, repo: &Path, headers: Headers) -> Entry {
         let Headers { info, error } = headers;
         let status = if self.is_downloading() {
             Status::Downloading
@@ -599,7 +609,14 @@ fn lmstudio_id(relative: &Path) -> String {
     format!("lmstudio:{}", relative.display())
 }
 
-fn mlx_entry(root: &Path, repo: &Path, folder: PathBuf, files: Vec<Found>) -> Entry {
+/// `read_config` is only called if there is a finished config.json.
+pub(crate) fn mlx_entry(
+    root: &Path,
+    repo: &Path,
+    folder: PathBuf,
+    files: Vec<Found>,
+    read_config: impl FnOnce(&Path) -> Result<MlxConfig, JsonError>,
+) -> Entry {
     // Files in folders below do not make this folder loadable.
     let finished: Vec<&str> = files
         .iter()
@@ -607,16 +624,10 @@ fn mlx_entry(root: &Path, repo: &Path, folder: PathBuf, files: Vec<Found>) -> En
         .map(|file| file.name.as_str())
         .collect();
 
-    let mut missing = missing_weights(&finished);
-    let has_config = finished.contains(&"config.json");
-    if !has_config {
-        missing.push(Missing::Config);
-    }
-    if !mlx::has_tokenizer(finished.iter().copied()) {
-        missing.push(Missing::Tokenizer);
-    }
+    let missing = mlx_missing(&finished);
     let config_path = root.join(&folder).join("config.json");
-    let config = has_config.then(|| MlxConfig::read(&config_path));
+    let has_config = finished.contains(&"config.json");
+    let config = has_config.then(|| read_config(&config_path));
 
     let (config, status) = match config {
         _ if files.iter().any(|file| file.partial) => {
@@ -671,6 +682,18 @@ fn mlx_entry(root: &Path, repo: &Path, folder: PathBuf, files: Vec<Found>) -> En
         folder,
         model,
     }
+}
+
+/// What an MLX model with these file names in its folder still needs.
+pub(crate) fn mlx_missing(names: &[&str]) -> Vec<Missing> {
+    let mut missing = missing_weights(names);
+    if !names.contains(&"config.json") {
+        missing.push(Missing::Config);
+    }
+    if !mlx::has_tokenizer(names.iter().copied()) {
+        missing.push(Missing::Tokenizer);
+    }
+    missing
 }
 
 /// Checks the part numbers in the file names. `model.safetensors.index.json` is no help: it can
@@ -1033,6 +1056,7 @@ pub(crate) mod tests {
                 "a/M-GGUF/imatrix.gguf",
                 projector("general.type", "imatrix"),
             )
+            .model("a/M-GGUF/M.imatrix.gguf")
             .write("a/M-GGUF/README.md", "text")
             .model("a/Other-GGUF/Other-Q4_K_M.gguf");
         let scan = disk.scan();
@@ -1054,6 +1078,7 @@ pub(crate) mod tests {
             kinds,
             [
                 ("DSpark-M.gguf", HelperKind::Draft),
+                ("M.imatrix.gguf", HelperKind::Other),
                 ("MTP/mtp-M-Q4_0.gguf", HelperKind::Draft),
                 ("README.md", HelperKind::Companion),
                 ("dflash-M.gguf", HelperKind::Draft),

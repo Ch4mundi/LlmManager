@@ -8,9 +8,11 @@ pub mod export_zsh;
 pub mod flags;
 pub mod gguf;
 mod http;
+pub mod hugging_face;
 pub mod i18n;
 pub mod import_zsh;
 pub mod launchd;
+pub mod llama_library;
 mod llama_log;
 pub mod llama_server;
 pub mod lm_studio;
@@ -28,6 +30,9 @@ pub mod settings;
 pub mod system;
 pub mod zsh_sync;
 
+#[cfg(test)]
+#[path = "../tests/support/fake_hugging_face.rs"]
+mod fake_hugging_face;
 #[cfg(test)]
 #[path = "../tests/support/fake_launchd.rs"]
 mod fake_launchd;

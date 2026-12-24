@@ -1,9 +1,11 @@
-//! Questions to servers on this Mac. Nothing here ever leaves it.
+//! Questions to servers on this Mac. Nothing here ever leaves it. The only module that reaches the
+//! internet is [`crate::hugging_face`].
 
 use std::io;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
+use reqwest::ClientBuilder;
 use serde_json::Value;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
@@ -43,8 +45,20 @@ fn ask(port: u16, path: &str, body: Option<&Value>, timeout: Duration) -> io::Re
     runtime.block_on(send(url, body, timeout))
 }
 
+/// The start of every client. reqwest panics if nobody has chosen the encryption before, also for
+/// addresses that need none.
+#[expect(
+    deprecated,
+    reason = "ring cannot protect against future quantum computers, but only public data is loaded"
+)]
+pub(crate) fn client() -> ClientBuilder {
+    // An error only means that it was chosen before.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    reqwest::Client::builder()
+}
+
 async fn send(url: String, body: Option<&Value>, timeout: Duration) -> io::Result<Answer> {
-    let client = reqwest::Client::builder()
+    let client = client()
         // A proxy would send the question away from this Mac, and so would a redirection.
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())

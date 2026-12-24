@@ -1,4 +1,4 @@
-//! Reads the header of GGUF model files (versions 2 and 3).
+//! Reads the header of GGUF model files (versions 2 and 3), from the disk or while it is loaded.
 //!
 //! Model files come from the internet, so nothing in them is trusted: every length is checked
 //! against the size of the file before it is used, and there are fixed limits for everything that
@@ -6,7 +6,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{self, BufReader, Read};
+use std::io::{self, BufReader, ErrorKind, Read};
+use std::ops::Range;
 use std::path::Path;
 
 use serde::Serialize;
@@ -108,13 +109,44 @@ pub struct GgufInfo {
     pub per_layer_token_embd_bytes: Option<u64>,
 }
 
+/// Where a header comes from
+pub(crate) trait Source: Read + Sized {
+    fn skip(&mut self, bytes: u64) -> io::Result<()> {
+        let skipped = io::copy(&mut self.take(bytes), &mut io::sink())?;
+        if skipped == bytes {
+            Ok(())
+        } else {
+            Err(ErrorKind::UnexpectedEof.into())
+        }
+    }
+}
+
+impl Source for BufReader<File> {
+    fn skip(&mut self, bytes: u64) -> io::Result<()> {
+        // No file is that long.
+        let distance = i64::try_from(bytes).map_err(|_| ErrorKind::UnexpectedEof)?;
+        self.seek_relative(distance)
+    }
+}
+
 impl GgufInfo {
     /// Opens the file read-only and reads its header. The model data itself is not read.
     pub fn read(path: &Path) -> Result<Self, GgufError> {
         let file = File::open(path)?;
         let file_bytes = file.metadata()?.len();
+        let source = BufReader::with_capacity(256 * 1024, file);
+        Self::read_from(source, file_bytes, path)
+    }
+
+    /// Reads nothing behind the header. `file_bytes` is the size of the whole file, and `path` is
+    /// only needed for its name.
+    pub(crate) fn read_from(
+        source: impl Source,
+        file_bytes: u64,
+        path: &Path,
+    ) -> Result<Self, GgufError> {
         let mut reader = Reader {
-            inner: BufReader::with_capacity(256 * 1024, file),
+            inner: source,
             position: 0,
             file_bytes,
         };
@@ -200,6 +232,26 @@ fn no_magic(error: GgufError) -> GgufError {
 /// Divides a file name without extension into the model's name and its quantization:
 /// `Qwen4-35B-A3B-UD-IQ3_XXS` becomes `Qwen4-35B-A3B` and `UD-IQ3_XXS`.
 pub fn split_quantization(stem: &str) -> (&str, Option<String>) {
+    match find_quantization(stem) {
+        Some((range, label)) => (before(stem, &range), Some(label)),
+        None => (stem, None),
+    }
+}
+
+/// What the files of a repository have in common if they only differ in the quantization:
+/// `Model-Q4_K_M-mtp` and `Model-Q8_0-mtp` both become `model-mtp`.
+pub(crate) fn without_quantization(stem: &str) -> String {
+    match find_quantization(stem) {
+        Some((range, _)) => before(stem, &range).to_lowercase() + &stem[range.end..].to_lowercase(),
+        None => stem.to_lowercase(),
+    }
+}
+
+fn before<'a>(stem: &'a str, quantization: &Range<usize>) -> &'a str {
+    stem[..quantization.start].trim_end_matches(['-', '.', '_'])
+}
+
+fn find_quantization(stem: &str) -> Option<(Range<usize>, String)> {
     let mut found = None;
     let mut start = 0;
     let mut dynamic_start = None;
@@ -208,25 +260,24 @@ pub fn split_quantization(stem: &str) -> (&str, Option<String>) {
         if is_quantization(word) {
             // The last match wins, because a model name can also contain something like "q4".
             let label = word.to_ascii_uppercase();
+            let end = start + word.len();
             found = Some(match dynamic_start {
                 // Unsloth marks its own mixtures with "UD".
-                Some(dynamic) => (dynamic, format!("UD-{label}")),
-                None => (start, label),
+                Some(dynamic) => (dynamic..end, format!("UD-{label}")),
+                None => (start..end, label),
             });
         }
         dynamic_start = part.eq_ignore_ascii_case("UD-").then_some(start);
         start += part.len();
     }
-    match found {
-        Some((start, label)) => (stem[..start].trim_end_matches(['-', '.', '_']), Some(label)),
-        None => (stem, None),
-    }
+    found
 }
 
 /// `Q4_K_M`, `IQ3_XXS`, `TQ1_0`, `Q8`, `F16`, `MXFP4`, in upper or lower case.
 fn is_quantization(word: &str) -> bool {
     let word = word.to_ascii_uppercase();
-    if ["F16", "F32", "F64", "BF16", "MXFP4", "NVFP4"].contains(&word.as_str()) {
+    const WHOLE: [&str; 7] = ["F16", "F32", "F64", "BF16", "MXFP4", "MXFP4_MOE", "NVFP4"];
+    if WHOLE.contains(&word.as_str()) {
         return true;
     }
     let digits = ["IQ", "TQ", "Q"]
@@ -359,7 +410,7 @@ fn is_needed(key: &str) -> bool {
     FIXED.contains(&key) || OF_MODEL.iter().any(|end| key.ends_with(end))
 }
 
-fn read_values(reader: &mut Reader, count: u64) -> Result<Values, GgufError> {
+fn read_values(reader: &mut Reader<impl Source>, count: u64) -> Result<Values, GgufError> {
     if count > MAX_KEYS {
         return Err(GgufError::TooLarge("too many keys"));
     }
@@ -385,7 +436,11 @@ struct Tensors {
 }
 
 /// Checks that the data of all tensors is inside the file.
-fn read_tensors(reader: &mut Reader, count: u64, alignment: u64) -> Result<Tensors, GgufError> {
+fn read_tensors(
+    reader: &mut Reader<impl Source>,
+    count: u64,
+    alignment: u64,
+) -> Result<Tensors, GgufError> {
     const DAMAGED: GgufError = GgufError::Damaged("a tensor has an impossible size");
     if count > MAX_TENSORS {
         return Err(GgufError::TooLarge("too many tensors"));
@@ -489,13 +544,21 @@ fn block_layout(tensor_type: u32) -> Option<(u64, u64)> {
     })
 }
 
-struct Reader {
-    inner: BufReader<File>,
+struct Reader<S> {
+    inner: S,
     position: u64,
     file_bytes: u64,
 }
 
-impl Reader {
+/// The source has ended before the size that was promised.
+fn cut_off(error: io::Error) -> GgufError {
+    match error.kind() {
+        ErrorKind::UnexpectedEof => GgufError::HeaderCutOff,
+        _ => error.into(),
+    }
+}
+
+impl<S: Source> Reader<S> {
     /// Must be called before anything is read, skipped or allocated.
     fn advance(&mut self, bytes: u64) -> Result<(), GgufError> {
         let end = self.position.checked_add(bytes);
@@ -512,15 +575,13 @@ impl Reader {
     fn bytes<const N: usize>(&mut self) -> Result<[u8; N], GgufError> {
         self.advance(N as u64)?;
         let mut bytes = [0; N];
-        self.inner.read_exact(&mut bytes)?;
+        self.inner.read_exact(&mut bytes).map_err(cut_off)?;
         Ok(bytes)
     }
 
     fn skip(&mut self, bytes: u64) -> Result<(), GgufError> {
         self.advance(bytes)?;
-        let distance = i64::try_from(bytes).map_err(|_| GgufError::HeaderCutOff)?;
-        self.inner.seek_relative(distance)?;
-        Ok(())
+        self.inner.skip(bytes).map_err(cut_off)
     }
 
     fn u32(&mut self) -> Result<u32, GgufError> {
@@ -536,7 +597,7 @@ impl Reader {
         self.advance(length)?;
         let length = usize::try_from(length).map_err(|_| GgufError::HeaderCutOff)?;
         let mut bytes = vec![0; length];
-        self.inner.read_exact(&mut bytes)?;
+        self.inner.read_exact(&mut bytes).map_err(cut_off)?;
         Ok(bytes)
     }
 
@@ -1066,6 +1127,42 @@ mod tests {
         }
     }
 
+    /// Something that is loaded, and can end too early
+    struct Stream<'a>(&'a [u8]);
+
+    impl Read for Stream<'_> {
+        /// In small pieces, like from the network
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            let length = buffer.len().min(7);
+            self.0.read(&mut buffer[..length])
+        }
+    }
+
+    impl Source for Stream<'_> {}
+
+    #[test]
+    fn a_header_that_is_loaded() {
+        let file = GgufBuilder::model("a")
+            .array("list", value_type::STRING, 2, &text("ab").repeat(2))
+            .array("numbers", value_type::U64, 9, &[1; 72])
+            .tensor("per_layer_token_embd.weight", 8);
+        let (header, bytes) = (file.header(), file.build());
+        let path = Path::new("M-Q4_0.gguf");
+        let load = |start| GgufInfo::read_from(Stream(start), bytes.len() as u64, path);
+
+        // The rest of the file is not needed.
+        let whole = read_named("M-Q4_0.gguf", &bytes).unwrap();
+        assert_eq!(load(&header).unwrap(), whole);
+        for length in 0..header.len() {
+            let error = load(&header[..length]).unwrap_err();
+            let expected = match length {
+                0..4 => matches!(error, GgufError::WrongMagic),
+                _ => matches!(error, GgufError::HeaderCutOff),
+            };
+            assert!(expected, "{length} bytes: {error}");
+        }
+    }
+
     #[test]
     fn deep_nesting_and_strange_types_are_errors() {
         let mut list = Vec::new();
@@ -1126,6 +1223,7 @@ mod tests {
             ),
             ("model-q8_0", "model", Some("Q8_0")),
             ("model-UD-Q4_K_XL", "model", Some("UD-Q4_K_XL")),
+            ("model-MXFP4_MOE", "model", Some("MXFP4_MOE")),
             ("Q4_K_M", "", Some("Q4_K_M")),
             ("Qwen3.8-27B", "Qwen3.8-27B", None),
             ("Qwen3.8-27B-MLX-4bit", "Qwen3.8-27B-MLX-4bit", None),
@@ -1134,6 +1232,21 @@ mod tests {
         ] {
             let (found_name, found) = split_quantization(stem);
             assert_eq!((found_name, found.as_deref()), (name, quantization));
+        }
+    }
+
+    #[test]
+    fn names_that_only_differ_in_the_quantization() {
+        for (stem, expected) in [
+            ("Qwen4-35B-A3B-UD-IQ3_XXS", "qwen4-35b-a3b"),
+            ("Qwen3.6-35B-A3B-MXFP4_MOE", "qwen3.6-35b-a3b"),
+            ("Model-Q4_K_M-mtp", "model-mtp"),
+            ("Model.q8_0-MTP", "model-mtp"),
+            ("Model-LoRA", "model-lora"),
+            ("Q4_K_M", ""),
+            ("", ""),
+        ] {
+            assert_eq!(without_quantization(stem), expected);
         }
     }
 

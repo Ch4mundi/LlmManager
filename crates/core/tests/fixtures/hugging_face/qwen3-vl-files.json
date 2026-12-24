@@ -1,0 +1,19 @@
+[
+  {"type": "file", "path": ".gitattributes", "size": 1570},
+  {"type": "file", "path": "README.md", "size": 2279},
+  {"type": "file", "path": "added_tokens.json", "size": 707},
+  {"type": "file", "path": "chat_template.jinja", "size": 5292},
+  {"type": "file", "path": "chat_template.json", "size": 5499},
+  {"type": "file", "path": "config.json", "size": 7140},
+  {"type": "file", "path": "generation_config.json", "size": 269},
+  {"type": "file", "path": "merges.txt", "size": 1671853},
+  {"type": "file", "path": "model-00001-of-00002.safetensors", "size": 5353972197},
+  {"type": "file", "path": "model-00002-of-00002.safetensors", "size": 406693049},
+  {"type": "file", "path": "model.safetensors.index.json", "size": 67759},
+  {"type": "file", "path": "preprocessor_config.json", "size": 782},
+  {"type": "file", "path": "special_tokens_map.json", "size": 613},
+  {"type": "file", "path": "tokenizer.json", "size": 11422654},
+  {"type": "file", "path": "tokenizer_config.json", "size": 10939},
+  {"type": "file", "path": "video_preprocessor_config.json", "size": 817},
+  {"type": "file", "path": "vocab.json", "size": 2776833}
+]

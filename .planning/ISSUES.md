@@ -85,6 +85,46 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Quick
 - **Suggested phase:** 5 (05-01)
 
+### ISS-019: The proxy in the settings of macOS is not used
+- **Discovered:** Phase 3 Plan 1 Task 1 (2026-12-24)
+- **Type:** Robustness
+- **Description:** The client for Hugging Face only follows the proxy variables of the terminal. An app that is started from the Dock does not get them, so behind a proxy it would be offline. reqwest has the feature `system-proxy` for it, which needs one more crate. This Mac has no proxy
+- **Impact:** Low (none on this Mac)
+- **Effort:** Quick
+- **Suggested phase:** Future
+
+### ISS-020: The recommendation only looks at the size
+- **Discovered:** Phase 3 Plan 1 Task 2 (2026-12-24)
+- **Type:** UX
+- **Description:** The largest version that needs at most 95 % of the limit is recommended. This can be an older type that is not better than a smaller one (Q4_0, Q4_1). Options: ignore these types if there are others, or prefer "Fits" for small models. Real tests in phase 4 will show what matters
+- **Impact:** Low (works as planned, this would enhance)
+- **Effort:** Quick
+- **Suggested phase:** 4 (after the tests)
+
+### ISS-021: A check cannot be stopped
+- **Discovered:** Phase 3 Plan 1 Task 2 (2026-12-24)
+- **Type:** UX
+- **Description:** `check` and `check_version` load 11 to 16 MB. If the user has already clicked on another model, the old check goes on to its end and takes part of the slow connection. A flag that `Connection::next` looks at would be enough
+- **Impact:** Low (4 to 5 s)
+- **Effort:** Quick
+- **Suggested phase:** 3 (03-02, or 03-03, which needs a way to stop anyway)
+
+### ISS-022: Some versions of unusual repositories are not offered
+- **Discovered:** Phase 3 Plan 1 Task 1 (2026-12-24)
+- **Type:** UX
+- **Description:** Left out without a word are versions that share their last part under another name (ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF: 8 versions, only the two shared tables are listed), and files whose name is there again: the one closest to the main folder counts, and none if several are equally close, because all would get the same path on this Mac. The Find screen could at least say that there are more files
+- **Impact:** Low. Of 45 popular GGUF repositories, 2 have versions with a shared part, and 2 have files with the same name in a deeper folder. Several equally close ones were not seen
+- **Effort:** Medium
+- **Suggested phase:** Future
+
+### ISS-023: rustls marks its connection to ring as deprecated
+- **Discovered:** Phase 3 Plan 1 Task 1 (2026-12-24)
+- **Type:** Maintenance
+- **Description:** Since 0.23.48, because ring has no protection against future quantum computers. It works, and only public data is loaded. A later version of rustls can remove it, then `http::client()` needs another provider; aws-lc is the usual one, with C code and a larger program
+- **Impact:** Low today
+- **Effort:** Quick
+- **Suggested phase:** 5 (05-02, look at it again)
+
 ## Closed Enhancements
 
 ### ISS-005: Extra flags can override fixed settings
