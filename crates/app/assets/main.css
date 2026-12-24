@@ -339,6 +339,14 @@ h1 {
   white-space: nowrap;
 }
 
+/* A link to a page in the browser */
+a.button {
+  display: inline-flex;
+  align-items: center;
+  color: inherit;
+  text-decoration: none;
+}
+
 .button:hover {
   background: var(--hover);
 }
@@ -1249,6 +1257,7 @@ fieldset .hint {
   color: var(--text-soft);
   font-size: 11px;
   font-weight: 400;
+  white-space: nowrap;
 }
 
 .notes {
@@ -1290,4 +1299,219 @@ fieldset .hint {
 
 details .files {
   margin-top: 6px;
+}
+
+/* Find screen */
+
+.field-problem {
+  padding: 0 20px 10px;
+}
+
+/* Always there for screen readers, but without a line of its own */
+.field-problem:empty {
+  padding: 0;
+}
+
+/* The arrow keys have reached this one. It is only opened with Return. */
+.rows:focus-visible .row.active {
+  outline: 2px solid var(--focus);
+  outline-offset: -4px;
+}
+
+.hit {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.hit .name {
+  grid-area: 1 / 1;
+}
+
+.hit .meta {
+  grid-area: 2 / 1;
+  overflow-wrap: anywhere;
+}
+
+.hit .meta span {
+  white-space: nowrap;
+}
+
+/* The details next to the list show it. */
+.hit .license {
+  display: none;
+}
+
+/* A dot between two values */
+.hit .meta span:not(:empty):has(~ span:not(:empty, .license))::after {
+  content: " ·";
+}
+
+.more-hits {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  padding: 14px 20px 20px;
+}
+
+.more-hits:empty {
+  display: none;
+}
+
+/* With enough room, every value has its own column. */
+@container list (min-width: 620px) {
+  .hit {
+    grid-template-columns: minmax(0, 1fr) 400px;
+  }
+
+  .hit .meta {
+    display: grid;
+    grid-area: 1 / 2;
+    grid-template-columns: 122px 122px minmax(0, 1fr);
+    column-gap: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .hit .meta span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .hit .license {
+    display: block;
+  }
+
+  .hit .meta span:not(:empty):has(~ span:not(:empty, .license))::after {
+    content: none;
+  }
+}
+
+/* The recommendation. It has about the same height while the versions are checked, so the list below
+   stays where it is. */
+.advice {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  justify-items: start;
+  gap: 6px;
+  min-height: 116px;
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--sidebar);
+}
+
+/* One more line of text */
+@media (max-width: 1080px) {
+  .advice {
+    min-height: 134px;
+  }
+}
+
+.advice h3 {
+  font-size: 13px;
+}
+
+.advice .best {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+}
+
+.advice .best strong {
+  overflow-wrap: anywhere;
+  font-size: 15px;
+}
+
+.found .notice {
+  margin: 14px 0 0;
+}
+
+.versions > ul {
+  margin: 0 -8px;
+  padding: 0;
+  list-style: none;
+}
+
+.versions li + li {
+  border-top: 1px solid var(--line);
+}
+
+/* A row that unfolds. The triangle is the one of WebKit for `summary`. */
+.fold {
+  position: relative;
+  width: 100%;
+  padding: 6px 8px 6px 22px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  text-align: left;
+}
+
+.fold:hover {
+  background: var(--sidebar);
+}
+
+.fold:focus-visible {
+  outline-offset: -2px;
+}
+
+.fold::before {
+  position: absolute;
+  top: 11px;
+  left: 8px;
+  border: solid transparent;
+  border-width: 4.5px 0 4.5px 8px;
+  border-left-color: var(--text-soft);
+  content: "";
+}
+
+.fold[aria-expanded="true"]::before {
+  transform: rotate(90deg);
+}
+
+.version .fold {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  column-gap: 12px;
+}
+
+.version .name {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+/* Without a line of text of its own, else the row would grow a little with the verdict. */
+.version .result {
+  display: flex;
+  align-self: start;
+}
+
+.version .fold .numbers {
+  grid-column: 1 / -1;
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
+.tag.best {
+  border-color: transparent;
+  background: var(--selected);
+  color: var(--selected-text);
+  font-weight: 500;
+}
+
+.about-version {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding: 4px 8px 16px 22px;
+}
+
+.about-version h4 {
+  font-size: 12px;
+}
+
+.about-version .actions {
+  margin-top: 0;
 }

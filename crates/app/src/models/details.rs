@@ -5,10 +5,7 @@ use std::path::PathBuf;
 use dioxus::prelude::*;
 use llm_core::draft::Input;
 use llm_core::flags;
-use llm_core::i18n::Texts;
-use llm_core::memory::{
-    DEFAULT_CONTEXT, EstimateKind, Judgement, Verdict, WhyUnknown, context_choices,
-};
+use llm_core::memory::{DEFAULT_CONTEXT, Judgement, context_choices};
 use llm_core::model::{Format, Model, Source, Status};
 use llm_core::overview::{Configured, judge};
 use llm_core::paths::Paths;
@@ -20,7 +17,8 @@ use super::edit::{AddEntry, EditForm, EntryActions, Report};
 use super::files::Files;
 use super::start::Controls;
 use super::state::{ListState, ModelsState};
-use super::{VerdictLabel, actions, reasons};
+use super::{actions, reasons};
+use crate::parts::{Answer, Calculation, VerdictLabel};
 use crate::server::Place;
 use crate::state::AppState;
 use crate::status::RoomNow;
@@ -300,100 +298,6 @@ fn Memory(id: String) -> Element {
                     " "
                 }
                 {texts.not_measured}
-            }
-        }
-    }
-}
-
-/// The verdict in a word, in numbers and with what to do about it.
-#[component]
-pub fn Answer(judgement: Judgement) -> Element {
-    let state = use_context::<AppState>();
-    let (language, texts) = (state.language(), state.texts());
-    let paths = use_context::<Paths>();
-
-    let need = language.estimate(judgement.need);
-    let numbers = match judgement.limit {
-        Some(limit) => (texts.need_of_limit)(&need, &language.size(limit.bytes)),
-        None => need,
-    };
-    let color = match judgement.verdict {
-        Verdict::Fits => "fits",
-        Verdict::Tight => "tight",
-        Verdict::TooBig => "too-big",
-        Verdict::Unknown => "unknown",
-    };
-
-    rsx! {
-        // Read out after every change of the context.
-        div { class: "answer", role: "status",
-            p {
-                VerdictLabel { verdict: judgement.verdict }
-                span { class: "numbers", {numbers} }
-            }
-            if let Some(percent) = percent_of_limit(&judgement) {
-                div { class: "meter", aria_hidden: "true",
-                    div { class: "{color}", style: "width: {percent}%" }
-                }
-            }
-            p { {advice(&judgement, texts, &paths)} }
-        }
-    }
-}
-
-/// How much of the limit is needed at most. `None` if there is nothing to draw.
-fn percent_of_limit(judgement: &Judgement) -> Option<u64> {
-    let limit = judgement.limit?.bytes;
-    let (EstimateKind::About(need) | EstimateKind::AtMost(need)) = judgement.need.kind() else {
-        return None;
-    };
-    Some((need.saturating_mul(100)).checked_div(limit)?.min(100))
-}
-
-fn advice(judgement: &Judgement, texts: &Texts, paths: &Paths) -> String {
-    let text = match (&judgement.why_unknown, judgement.verdict) {
-        (Some(WhyUnknown::MissingFiles(files)), _) => {
-            let files: Vec<String> = files.iter().map(|file| paths.short(file)).collect();
-            return (texts.why_missing_files)(&files.join(", "));
-        }
-        (Some(WhyUnknown::ModelNotReady), _) => texts.why_not_ready,
-        (Some(WhyUnknown::CacheType), _) => texts.why_cache_type,
-        (Some(WhyUnknown::MaybeTooBig), _) => texts.why_maybe_too_big,
-        (Some(WhyUnknown::NoLimit), _) => texts.why_no_limit,
-        (Some(WhyUnknown::MissingValues), _) | (None, Verdict::Unknown) => texts.why_missing_values,
-        (None, Verdict::Fits) => texts.fits_hint,
-        (None, Verdict::Tight) => texts.tight_hint,
-        (None, Verdict::TooBig) => texts.too_big_hint,
-    };
-    text.to_owned()
-}
-
-#[component]
-fn Calculation(judgement: Judgement) -> Element {
-    let state = use_context::<AppState>();
-    let (language, texts) = (state.language(), state.texts());
-    let limit_name = match judgement.limit {
-        Some(limit) if limit.macos_default => texts.gpu_limit_default,
-        _ => texts.gpu_limit,
-    };
-    let limit = match judgement.limit {
-        // Only roughly what macOS allows
-        Some(limit) if limit.macos_default => {
-            format!("{} {}", texts.about, language.size(limit.bytes))
-        }
-        Some(limit) => language.size(limit.bytes),
-        None => texts.unknown.to_owned(),
-    };
-
-    rsx! {
-        dl { class: "sum",
-            div { dt { {texts.weights} } dd { {language.estimate(judgement.weights)} } }
-            div { dt { {texts.context_cache} } dd { {language.estimate(judgement.cache)} } }
-            div { dt { {texts.working_space} } dd { {language.estimate(judgement.working_space)} } }
-            div { class: "total", dt { {texts.need} } dd { {language.estimate(judgement.need)} } }
-            div { dt { {limit_name} } dd { {limit} } }
-            if judgement.on_ssd_bytes > 0 {
-                div { dt { {texts.stays_on_ssd} } dd { {language.size(judgement.on_ssd_bytes)} } }
             }
         }
     }

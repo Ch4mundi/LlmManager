@@ -42,6 +42,16 @@ Checked on 2026-12-24 with public requests without an account. Items marked **op
 - `lms ls --json` has `path` and `modelKey` for every model. `/api/v1/models` has no path. Models from the LM Studio hub have the name of the hub as `path`, the others the path of the file
 - **An MLX model that the app downloads has no manifest in the hub, so today it gets no `lms_key` and cannot be started.** **Open:** what `path` looks like for an MLX model outside of the hub; there is none on this Mac. Call `lms` only if port 1234 answers, because it can start LM Studio
 
+## Links and the window (Dioxus 0.7.10)
+- A click on `<a href>` never reaches the page: Dioxus catches it and opens the address in the default browser. `target` and `rel` are not needed
+- The window itself could still be led to another page, for example by a script or a form: `http`, `https` and `mailto` go to the browser, but `file:`, `data:` and others are allowed. `Config::with_navigation_handler(|_| false)` refuses all of them. Checked in the real app: `location.href` with `data:` and `file:` changes nothing
+- A form needs `event.prevent_default()` in `onsubmit`
+- Signals for tasks from `spawn_forever` should belong to the root (`new_in_scope(_, ScopeId::ROOT)`), else Dioxus fills the log with warnings (ISS-024)
+
+## The Find screen in the real app (2026-12-24)
+- Search 0.5 s, list of versions 0.2 s, check of the 23 versions of Qwen4 10 s
+- The number of parameters counts everything in the file: 56 billion for Qwen4-35B, because of its lookup table
+
 ## Encryption
 - `reqwest` with `rustls-no-provider`, and `rustls` with `ring`: no C code of AWS, and the certificates of macOS (`rustls-platform-verifier`). The program is 1.9 MB larger
 - Without a chosen provider, reqwest panics for every client, also for one that only asks this Mac. `http::client()` chooses it

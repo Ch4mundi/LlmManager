@@ -133,6 +133,12 @@ impl StartList {
     }
 }
 
+/// What a model needs when it is started without further choices: with the flags of its main entry
+/// and the usual context.
+pub fn usual_judgement(model: &Model, list: &StartList, limit: Option<MemoryLimit>) -> Judgement {
+    judge(model, list.main_entry(model), default_context(model), limit)
+}
+
 /// Uses the flags of the entry, or none if there is no entry.
 pub fn judge(
     model: &Model,
@@ -214,12 +220,7 @@ pub fn rows<'a>(overview: &'a Overview, list: &StartList, filter: &Filter, sort:
         })
         .map(|model| Row {
             model,
-            judgement: judge(
-                model,
-                list.main_entry(model),
-                default_context(model),
-                overview.limit(),
-            ),
+            judgement: usual_judgement(model, list, overview.limit()),
         })
         .filter(|row| {
             filter

@@ -17,9 +17,9 @@ use llm_core::registry::{Edit, Entry, Runner};
 use llm_core::zsh_sync::{Saved, SyncError, Terminal};
 use tokio::task::spawn_blocking;
 
-use super::details::Answer;
 use super::state::{ListState, ModelsState};
 use super::sync::{error_text, technical};
+use crate::parts::Answer;
 use crate::server::{Place, ServerState, focus_on};
 use crate::state::AppState;
 

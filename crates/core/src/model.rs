@@ -34,6 +34,8 @@ pub enum Format {
 }
 
 impl Format {
+    pub const ALL: [Self; 2] = [Self::Gguf, Self::Mlx];
+
     /// The same in every language.
     pub fn name(self) -> &'static str {
         match self {

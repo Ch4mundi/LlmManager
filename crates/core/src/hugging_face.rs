@@ -19,6 +19,7 @@ use reqwest::{Client, Response, Url};
 use serde_json::Value;
 use tokio::runtime::Runtime;
 
+use crate::control::Cancel;
 use crate::http;
 use crate::model::Format;
 
@@ -61,6 +62,9 @@ pub enum HuggingFaceError {
     Unreadable(String),
     #[error("unexpected answer: {0}")]
     Unexpected(String),
+    /// Nobody waits for the answer any more.
+    #[error("cancelled")]
+    Cancelled,
 }
 
 impl From<reqwest::Error> for HuggingFaceError {
@@ -103,6 +107,11 @@ impl RepoId {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The page of the model, for people
+    pub fn page(&self) -> String {
+        format!("{ADDRESS}/{self}")
     }
 }
 
@@ -281,6 +290,7 @@ impl Default for Timing {
 pub struct HuggingFace {
     address: String,
     timing: Timing,
+    cancel: Cancel,
 }
 
 impl HuggingFace {
@@ -292,6 +302,16 @@ impl HuggingFace {
         Self {
             address: address.to_owned(),
             timing,
+            cancel: Cancel::default(),
+        }
+    }
+
+    /// The same client, whose questions end with the next piece of an answer after `cancel`. So
+    /// they do not go on using a slow connection when nobody wants to know any more.
+    pub fn until(&self, cancel: &Cancel) -> Self {
+        Self {
+            cancel: cancel.clone(),
+            ..self.clone()
         }
     }
 
@@ -318,13 +338,18 @@ impl HuggingFace {
 struct Connection {
     address: Url,
     timing: Timing,
+    cancel: Cancel,
     runtime: Runtime,
     client: Client,
 }
 
 impl Connection {
     fn open(hugging_face: &HuggingFace) -> Result<Self, HuggingFaceError> {
-        let HuggingFace { address, timing } = hugging_face;
+        let HuggingFace {
+            address,
+            timing,
+            cancel,
+        } = hugging_face;
         let address = Url::parse(address).map_err(unexpected)?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -348,9 +373,17 @@ impl Connection {
         Ok(Self {
             address,
             timing: *timing,
+            cancel: cancel.clone(),
             runtime,
             client,
         })
+    }
+
+    fn go_on(&self) -> Result<(), HuggingFaceError> {
+        if self.cancel.is_cancelled() {
+            return Err(HuggingFaceError::Cancelled);
+        }
+        Ok(())
     }
 
     fn url<'a>(&self, path: impl IntoIterator<Item = &'a str>) -> Result<Url, HuggingFaceError> {
@@ -364,6 +397,7 @@ impl Connection {
 
     /// Only returns an answer with the status 200, so its content is what was asked for.
     fn get(&self, url: Url, limit: Duration) -> Result<Response, HuggingFaceError> {
+        self.go_on()?;
         let request = self.client.get(url).timeout(limit);
         let response = self.runtime.block_on(async { request.send().await })?;
         match problem(response.status().as_u16(), response.headers()) {
@@ -374,6 +408,7 @@ impl Connection {
 
     /// The next piece of an answer, `None` at its end
     fn next(&self, response: &mut Response) -> Result<Option<Vec<u8>>, HuggingFaceError> {
+        self.go_on()?;
         let chunk = self.runtime.block_on(response.chunk())?;
         Ok(chunk.map(Vec::from))
     }
@@ -747,6 +782,9 @@ mod tests {
             (repo.owner(), repo.name()),
             ("mlx-community", "Qwen3.8-27B_4bit")
         );
+        let page = "https://huggingface.co/mlx-community/Qwen3.8-27B_4bit";
+        assert_eq!(repo.page(), page);
+        assert_eq!(Query::parse(page), Some(Query::Model(repo)));
         let long = format!("a/{}", "b".repeat(97));
         for text in [
             "", "a", "a/", "/a", "a/b/c", "../b", "a/..", ".a/b", "a/b c", "a/ü", "a/b\n", &long,

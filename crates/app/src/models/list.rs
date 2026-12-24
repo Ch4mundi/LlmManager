@@ -3,14 +3,14 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use dioxus::html::{ScrollBehavior, ScrollLogicalPosition, ScrollToOptions};
 use dioxus::prelude::*;
 use llm_core::i18n::{Language, Texts};
 use llm_core::model::{Model, Status};
 use llm_core::overview::{Row, StartList, rows};
 
 use super::state::{ListState, ModelsState};
-use super::{Leftovers, VerdictLabel, reasons, verdict_basis, verdict_name};
+use super::{Leftovers, reasons};
+use crate::parts::{VerdictLabel, next_row, scroll_to, verdict_basis, verdict_name};
 use crate::server::ServerState;
 use crate::state::AppState;
 
@@ -96,7 +96,7 @@ pub fn ModelList() -> Element {
     rsx! {
         section { class: "list-pane",
             div { class: "basis",
-                p { {verdict_basis(overview, language)} }
+                p { {verdict_basis(overview.limit(), language)} }
                 p { role: "status",
                     if filter.read().is_active() {
                         {(texts.shown_of)(rows.len(), overview.scan.models.len())}
@@ -181,52 +181,4 @@ fn spoken(row: &Row, running: Option<&str>, language: Language, texts: &Texts) -
     }
     parts.push(language.size(model.size_bytes));
     parts.join(", ")
-}
-
-/// The row that a key selects. `last` was selected before the details were closed: the first
-/// arrow key opens it again.
-fn next_row(key: &Key, count: usize, active: Option<usize>, last: Option<usize>) -> Option<usize> {
-    let end = count.checked_sub(1)?;
-    match (key, active) {
-        (Key::Home, _) => Some(0),
-        (Key::End, _) => Some(end),
-        (Key::ArrowDown, Some(active)) => Some((active + 1).min(end)),
-        (Key::ArrowUp, Some(active)) => Some(active.saturating_sub(1)),
-        (Key::ArrowDown, None) => Some(last.unwrap_or(0)),
-        (Key::ArrowUp, None) => Some(last.unwrap_or(end)),
-        _ => None,
-    }
-}
-
-fn scroll_to(element: Rc<MountedData>) {
-    spawn(async move {
-        let options = ScrollToOptions {
-            behavior: ScrollBehavior::Instant,
-            vertical: ScrollLogicalPosition::Nearest,
-            horizontal: ScrollLogicalPosition::Nearest,
-        };
-        if let Err(error) = element.scroll_to_with_options(options).await {
-            warn!("cannot scroll to the selected model: {error}");
-        }
-    });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn arrow_keys_stay_inside_the_list() {
-        let next = |key, active, last| next_row(&key, 5, active, last);
-        assert_eq!(next(Key::ArrowDown, None, None), Some(0));
-        assert_eq!(next(Key::ArrowUp, None, None), Some(4));
-        assert_eq!(next(Key::ArrowDown, None, Some(3)), Some(3));
-        assert_eq!(next(Key::ArrowDown, Some(3), Some(3)), Some(4));
-        assert_eq!(next(Key::ArrowDown, Some(4), None), Some(4));
-        assert_eq!(next(Key::ArrowUp, Some(0), None), Some(0));
-        assert_eq!(next(Key::Home, Some(3), None), Some(0));
-        assert_eq!(next(Key::End, None, None), Some(4));
-        assert_eq!(next(Key::Tab, Some(3), None), None);
-        assert_eq!(next_row(&Key::ArrowDown, 0, None, None), None);
-    }
 }

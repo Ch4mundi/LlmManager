@@ -2,9 +2,11 @@
 
 mod app_menu;
 mod desktop;
+mod find;
 mod menu;
 mod menu_bar;
 mod models;
+mod parts;
 mod server;
 mod shell;
 mod state;
@@ -19,12 +21,14 @@ use std::time::Duration;
 use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
 use dioxus::prelude::*;
 use llm_core::control::Control;
+use llm_core::hugging_face::{self, HuggingFace};
 use llm_core::llama_server::{self, LlamaServer};
 use llm_core::lm_studio::{self, LmStudio};
 use llm_core::paths::Paths;
 use llm_core::system::Memory;
 
 use crate::desktop::Desktop;
+use crate::find::FindState;
 use crate::models::ModelsState;
 use crate::server::{Pace, ServerAccess, ServerState};
 use crate::shell::Shell;
@@ -51,7 +55,9 @@ fn main() {
             std::process::exit(1);
         }
     };
-    // The only place that names the real programs. Tests start `App` with other ones.
+    // The only place that names the real programs and the real address of Hugging Face. Tests start
+    // `App` with other ones.
+    let hugging_face = HuggingFace::new(hugging_face::ADDRESS, hugging_face::Timing::default());
     let llama = LlamaServer::new(
         paths.clone(),
         PathBuf::from(LAUNCHCTL),
@@ -85,12 +91,15 @@ fn main() {
         .with_window(window)
         // The icon opens its menu.
         .with_tray_icon_show_window_on_click(false)
+        // Whatever happens on the page, the window never shows another one. Links open the browser.
+        .with_navigation_handler(|_| false)
         .with_custom_head(format!("<style>{CSS}</style>"));
 
     LaunchBuilder::desktop()
         .with_cfg(config)
         .with_context(paths)
         .with_context(access)
+        .with_context(hugging_face)
         .launch(Desktop);
 }
 
@@ -100,7 +109,9 @@ fn App(children: Element) -> Element {
     let paths = use_context::<Paths>();
     let app = use_context_provider(|| AppState::load(paths.clone()));
     let models = use_context_provider(ModelsState::new);
-    models.use_scanner(paths);
+    models.use_scanner(paths.clone());
+    let hugging_face = use_context::<HuggingFace>();
+    use_context_provider(|| FindState::new(hugging_face, paths));
     let ServerAccess { control, pace } = use_context();
     let source = control.memory().clone();
     let server = use_context_provider(|| ServerState::new(control, models));

@@ -9,17 +9,8 @@ use llm_core::overview::Overview;
 use llm_core::paths::Paths;
 
 use super::state::ModelsState;
+use crate::parts::{FileLine, FileList, is_small_file};
 use crate::state::AppState;
-
-/// One line of the file list.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Line {
-    name: String,
-    /// Shown when the pointer rests on the name
-    path: String,
-    size: String,
-    notes: Vec<String>,
-}
 
 #[component]
 pub fn Files(id: String) -> Element {
@@ -45,7 +36,7 @@ pub fn Files(id: String) -> Element {
             let users: Vec<String> = file.also_used_by.iter().map(|id| names.model(id)).collect();
             notes.push((texts.also_used_by)(&users.join(", ")));
         }
-        Line {
+        FileLine {
             name: names.file(&file.path),
             path: paths.short(&file.path),
             size: language.size(file.size_bytes),
@@ -53,8 +44,7 @@ pub fn Files(id: String) -> Element {
         }
     };
 
-    // An MLX model has a dozen small texts and settings, which would hide the weights.
-    let is_small = |file: &ModelFile| file.size_bytes < model.size_bytes / 100;
+    let is_small = |file: &ModelFile| is_small_file(file.size_bytes, model.size_bytes);
     let own = model.files.iter().map(|file| (file, None, false));
     let helpers = model
         .helpers
@@ -64,7 +54,7 @@ pub fn Files(id: String) -> Element {
         matches!(kind, None | Some(HelperKind::Companion)) && is_small(file)
     });
     let small_bytes = small.iter().map(|(file, ..)| file.size_bytes).sum();
-    let shared = model.shared.iter().map(|file| Line {
+    let shared = model.shared.iter().map(|file| FileLine {
         name: names.file(&file.path),
         path: paths.short(&file.path),
         size: language.size(file.size_bytes),
@@ -80,31 +70,10 @@ pub fn Files(id: String) -> Element {
     rsx! {
         section { class: "part",
             h3 { {texts.files} }
-            FileLines { lines: to_lines(&big).into_iter().chain(shared).collect::<Vec<_>>() }
-            if !small.is_empty() {
-                details {
-                    summary { tabindex: "0",
-                        {(texts.small_files)(small.len(), &language.size(small_bytes))}
-                    }
-                    FileLines { lines: to_lines(&small) }
-                }
-            }
-        }
-    }
-}
-
-#[component]
-fn FileLines(lines: Vec<Line>) -> Element {
-    rsx! {
-        ul { class: "files",
-            for line in lines {
-                li { key: "{line.path}",
-                    span { class: "file", title: line.path.clone(), {line.name.clone()} }
-                    span { class: "size", {line.size.clone()} }
-                    if !line.notes.is_empty() {
-                        span { class: "hint", {line.notes.join(", ")} }
-                    }
-                }
+            FileList {
+                big: to_lines(&big).into_iter().chain(shared).collect::<Vec<_>>(),
+                small: to_lines(&small),
+                small_bytes,
             }
         }
     }

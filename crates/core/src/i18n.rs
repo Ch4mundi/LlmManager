@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::hugging_face::Date;
 use crate::memory::{Estimate, EstimateKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,7 +24,6 @@ pub struct Texts {
     pub nav_tests: &'static str,
     pub nav_settings: &'static str,
 
-    pub find_about: &'static str,
     pub tests_about: &'static str,
     pub later_phase: &'static str,
 
@@ -445,6 +445,90 @@ pub struct Texts {
     /// Number and size
     pub small_files: fn(usize, &str) -> String,
 
+    pub find_title: &'static str,
+    pub find_intro: &'static str,
+    pub find_privacy: &'static str,
+    /// What the two formats mean
+    pub formats: &'static str,
+    /// Read out for the field, and shown in it as long as it is empty
+    pub find_field: &'static str,
+    pub format: &'static str,
+    pub find_go: &'static str,
+    pub most_downloads: &'static str,
+    pub newest: &'static str,
+    pub nothing_typed: &'static str,
+    pub other_address: &'static str,
+    pub find_searching: &'static str,
+    /// Number of hits, and whether there are more
+    pub hits: fn(usize, bool) -> String,
+    /// Takes the format and the program.
+    pub runs_in: fn(&str, &str) -> String,
+    pub downloads_basis: &'static str,
+    pub no_hits: &'static str,
+    /// Takes the other format.
+    pub no_hits_hint: fn(&str) -> String,
+    pub show_more: &'static str,
+    pub loading_more: &'static str,
+    /// Takes the number in its short form.
+    pub parameters: fn(&str) -> String,
+    pub parameters_hint: &'static str,
+    pub downloads: fn(u64) -> String,
+    pub downloads_30_days: fn(u64) -> String,
+    /// Takes the date of the last change.
+    pub updated: fn(&str) -> String,
+    pub license: fn(&str) -> String,
+    pub needs_account: &'static str,
+
+    pub hf_offline: &'static str,
+    pub hf_not_found: &'static str,
+    pub hf_gated: &'static str,
+    /// Takes the time to wait, if it is known.
+    pub hf_busy: fn(Option<&str>) -> String,
+    pub hf_server: &'static str,
+    pub hf_other_format: &'static str,
+    pub hf_unreadable: &'static str,
+    pub hf_unexpected: &'static str,
+
+    pub view_on_hugging_face: &'static str,
+    pub versions: &'static str,
+    pub versions_loading: &'static str,
+    pub no_versions: &'static str,
+    pub checking: &'static str,
+    pub checking_hint: &'static str,
+    pub recommended: &'static str,
+    pub recommended_here: &'static str,
+    pub recommended_hint: &'static str,
+    /// Below the list of versions. Takes the word for a verdict with little room.
+    pub larger_is_possible: fn(&str) -> String,
+    pub table_on_ssd: &'static str,
+    pub barely_fits: &'static str,
+    /// Name of the version, need and limit
+    pub barely_fits_hint: fn(&str, &str, &str) -> String,
+    pub nothing_fits: &'static str,
+    /// The same if some versions were not checked
+    pub nothing_checked_fits: &'static str,
+    /// Name of the version, need and limit
+    pub nothing_fits_hint: fn(&str, &str, &str) -> String,
+    pub no_recommendation: &'static str,
+    pub need_is: fn(&str) -> String,
+    pub on_this_mac: &'static str,
+    pub other_edition: &'static str,
+    /// Number of versions
+    pub versions_too_big: fn(usize) -> String,
+    /// Takes the type.
+    pub type_unknown_here: fn(&str) -> String,
+    pub not_checked: &'static str,
+    pub why_not_checked: &'static str,
+    pub check: &'static str,
+    /// Takes the name of the version.
+    pub check_version: fn(&str) -> String,
+    pub from_other_version: &'static str,
+    pub check_exactly: &'static str,
+    pub check_exactly_version: fn(&str) -> String,
+    pub checking_version: &'static str,
+    /// Number of files that belong together
+    pub in_parts: fn(usize) -> String,
+
     /// The menu of the app. It has the words of macOS.
     pub menu_about: &'static str,
     pub menu_settings: &'static str,
@@ -513,7 +597,6 @@ pub const DE: Texts = Texts {
     nav_tests: "Tests",
     nav_settings: "Einstellungen",
 
-    find_about: "Modelle auf Hugging Face suchen und herunterladen.",
     tests_about: "Geschwindigkeit und Werkzeugaufrufe der Modelle messen und vergleichen.",
     later_phase: "Kommt in einer späteren Phase.",
 
@@ -1072,6 +1155,110 @@ pub const DE: Texts = Texts {
         format!("{files} ({size})")
     },
 
+    find_title: "Modelle auf Hugging Face finden",
+    find_intro: "Gib einen Namen wie „qwen4“ oder die Adresse einer Modellseite ein.",
+    find_privacy: "Deine Eingabe geht nur an Hugging Face, und erst dann, wenn du auf „Suchen“ klickst oder die Eingabetaste drückst.",
+    formats: "GGUF läuft in llama.cpp, MLX in LM Studio.",
+    find_field: "Name oder Adresse eines Modells",
+    format: "Format",
+    find_go: "Suchen",
+    most_downloads: "Meiste Downloads zuerst",
+    newest: "Neueste zuerst",
+    nothing_typed: "Gib zuerst einen Namen oder eine Adresse ein.",
+    other_address: "Das ist keine Modellseite von Hugging Face. So sieht eine aus: huggingface.co/unsloth/Qwen3.5-9B-GGUF",
+    find_searching: "Hugging Face wird durchsucht …",
+    hits: |number, more| {
+        let hits = count(Language::German, number, "Modell", "Modelle");
+        if more {
+            format!("Die ersten {hits}")
+        } else {
+            hits
+        }
+    },
+    runs_in: |format, program| format!("{format} läuft in {program}."),
+    downloads_basis: "Downloads der letzten 30 Tage",
+    no_hits: "Nichts gefunden",
+    no_hits_hint: |format| {
+        format!("Versuche es mit weniger Wörtern oder mit dem anderen Format, {format}.")
+    },
+    show_more: "Mehr anzeigen",
+    loading_more: "Weitere werden geladen …",
+    parameters: |number| format!("{number} Parameter"),
+    parameters_hint: "So viele Zahlen hat das Modell. Manchmal sind es mehr als im Namen, weil eine Nachschlagetabelle mitzählt.",
+    downloads: |number| match number {
+        1 => "1 Download".to_owned(),
+        _ => format!("{} Downloads", Language::German.number(number)),
+    },
+    downloads_30_days: |number| format!("{} in den letzten 30 Tagen", (DE.downloads)(number)),
+    updated: |date| format!("Stand {date}"),
+    license: |name| format!("Lizenz {name}"),
+    needs_account: "Nur mit Konto",
+
+    hf_offline: "Keine Verbindung zu Hugging Face. Ist dieser Mac mit dem Internet verbunden?",
+    hf_not_found: "Dieses Modell gibt es auf Hugging Face nicht, oder es ist nicht öffentlich.",
+    hf_gated: "Dieses Modell gibt Hugging Face nur mit Konto heraus. LlmManager arbeitet ohne Konto und kann es deshalb nicht laden.",
+    hf_busy: |wait| {
+        let wait = wait.unwrap_or("einigen Minuten");
+        format!(
+            "Hugging Face nimmt gerade keine Anfragen mehr an. Versuche es in {wait} noch einmal."
+        )
+    },
+    hf_server: "Hugging Face hat gerade selbst ein Problem. Versuche es später noch einmal.",
+    hf_other_format: "Dieses Modell gibt es dort weder als GGUF noch als MLX, und nur diese Formate laufen hier. Suche nach seinem Namen: Oft hat es schon jemand umgewandelt.",
+    hf_unreadable: "Die Angaben in der Modelldatei sind nicht lesbar.",
+    hf_unexpected: "Hugging Face hat anders geantwortet als erwartet.",
+
+    view_on_hugging_face: "Auf Hugging Face ansehen",
+    versions: "Versionen",
+    versions_loading: "Versionen werden geladen …",
+    no_versions: "Hier gibt es keine vollständige Version als GGUF oder MLX.",
+    checking: "Speicherbedarf wird geprüft …",
+    checking_hint: "Das dauert je nach Verbindung meist 5 bis 15 Sekunden.",
+    recommended: "Empfohlen",
+    recommended_here: "Empfohlen für diesen Mac",
+    recommended_hint: "Die größte Version, die passt und noch etwas Speicher frei lässt. Je größer, desto genauer antwortet ein Modell.",
+    larger_is_possible: |tight| {
+        format!(
+            "Du kannst auch eine größere mit „{tight}“ nehmen. Schließe dann vorher große Apps."
+        )
+    },
+    table_on_ssd: "Dieses Modell hat eine Nachschlagetabelle, die auf der SSD bleibt. Deshalb braucht es weniger Speicher, als es groß ist.",
+    barely_fits: "Passt gerade so",
+    barely_fits_hint: |version, need, limit| {
+        format!(
+            "{version} braucht {need} von {limit}. Schließe vorher große Apps, oder suche ein Modell mit weniger Parametern."
+        )
+    },
+    nothing_fits: "Keine Version passt auf diesen Mac",
+    nothing_checked_fits: "Keine geprüfte Version passt auf diesen Mac",
+    nothing_fits_hint: |version, need, limit| {
+        format!(
+            "Am wenigsten braucht {version}: {need}. Die GPU darf aber nur {limit} nutzen. Suche ein Modell mit weniger Parametern."
+        )
+    },
+    no_recommendation: "Keine Empfehlung möglich",
+    need_is: |need| format!("braucht {need}"),
+    on_this_mac: "Auf diesem Mac",
+    other_edition: "Du hast eine ältere oder neuere Ausgabe dieser Version.",
+    versions_too_big: |number| {
+        let versions = count(Language::German, number, "Version ist", "Versionen sind");
+        format!("{versions} zu groß für diesen Mac")
+    },
+    type_unknown_here: |name| {
+        format!(
+            "Dein llama.cpp kennt den Modelltyp {name} vermutlich noch nicht. Dann startet das Modell erst, wenn du llama.cpp aktualisierst."
+        )
+    },
+    not_checked: "Nicht geprüft",
+    why_not_checked: "Diese Version heißt anders als die übrigen und ist vielleicht ein anderes Modell. Deshalb wurde sie nicht mitgeprüft.",
+    check: "Prüfen",
+    check_version: |version| format!("{version} prüfen"),
+    from_other_version: "Anhand einer anderen Version desselben Modells geschätzt, nicht gemessen.",
+    check_exactly: "Genauer prüfen",
+    check_exactly_version: |version| format!("{version} genauer prüfen"),
+    checking_version: "Wird geprüft …",
+    in_parts: |number| format!("Diese Version besteht aus {number} Teilen, die zusammengehören."),
+
     menu_about: "Über LlmManager",
     menu_settings: "Einstellungen …",
     menu_hide: "LlmManager ausblenden",
@@ -1126,7 +1313,6 @@ pub const EN: Texts = Texts {
     nav_tests: "Tests",
     nav_settings: "Settings",
 
-    find_about: "Search for models on Hugging Face and download them.",
     tests_about: "Measure and compare the speed and tool calling of your models.",
     later_phase: "Comes in a later phase.",
 
@@ -1672,6 +1858,104 @@ pub const EN: Texts = Texts {
         format!("{files} ({size})")
     },
 
+    find_title: "Find models on Hugging Face",
+    find_intro: "Type a name such as “qwen4”, or paste the address of a model page.",
+    find_privacy: "What you type only goes to Hugging Face, and only when you click “Search” or press Return.",
+    formats: "GGUF runs in llama.cpp, MLX in LM Studio.",
+    find_field: "Name or address of a model",
+    format: "Format",
+    find_go: "Search",
+    most_downloads: "Most downloads first",
+    newest: "Newest first",
+    nothing_typed: "Type a name or an address first.",
+    other_address: "This is not a model page of Hugging Face. One looks like this: huggingface.co/unsloth/Qwen3.5-9B-GGUF",
+    find_searching: "Searching Hugging Face …",
+    hits: |number, more| {
+        let hits = count(Language::English, number, "model", "models");
+        if more {
+            format!("The first {hits}")
+        } else {
+            hits
+        }
+    },
+    runs_in: |format, program| format!("{format} runs in {program}."),
+    downloads_basis: "Downloads of the last 30 days",
+    no_hits: "Nothing found",
+    no_hits_hint: |format| format!("Try fewer words or the other format, {format}."),
+    show_more: "Show more",
+    loading_more: "Loading more …",
+    parameters: |number| format!("{number} parameters"),
+    parameters_hint: "How many numbers the model has. Sometimes there are more than in its name, because a lookup table counts too.",
+    downloads: |number| match number {
+        1 => "1 download".to_owned(),
+        _ => format!("{} downloads", Language::English.number(number)),
+    },
+    downloads_30_days: |number| format!("{} in the last 30 days", (EN.downloads)(number)),
+    updated: |date| format!("updated {date}"),
+    license: |name| format!("license {name}"),
+    needs_account: "Needs an account",
+
+    hf_offline: "No connection to Hugging Face. Is this Mac connected to the internet?",
+    hf_not_found: "Hugging Face does not have this model, or it is not public.",
+    hf_gated: "Hugging Face only gives out this model with an account. LlmManager works without an account, so it cannot load it.",
+    hf_busy: |wait| {
+        let wait = wait.unwrap_or("a few minutes");
+        format!("Hugging Face takes no more requests right now. Try again in {wait}.")
+    },
+    hf_server: "Hugging Face has a problem of its own right now. Try again later.",
+    hf_other_format: "This model is there neither as GGUF nor as MLX, and only these formats run here. Search for its name: often somebody has converted it already.",
+    hf_unreadable: "The model file does not say enough about itself to be read.",
+    hf_unexpected: "Hugging Face did not answer as expected.",
+
+    view_on_hugging_face: "View on Hugging Face",
+    versions: "Versions",
+    versions_loading: "Loading the versions …",
+    no_versions: "There is no complete version as GGUF or MLX here.",
+    checking: "Checking the memory needed …",
+    checking_hint: "This usually takes 5 to 15 seconds, depending on the connection.",
+    recommended: "Recommended",
+    recommended_here: "Recommended for this Mac",
+    recommended_hint: "The largest version that fits and leaves some memory free. The larger, the more precise the answers of a model.",
+    larger_is_possible: |tight| {
+        format!("You can also take a larger one with “{tight}”. Close big apps first then.")
+    },
+    table_on_ssd: "This model has a lookup table that stays on the SSD. So it needs less memory than its size.",
+    barely_fits: "Just about fits",
+    barely_fits_hint: |version, need, limit| {
+        format!(
+            "{version} needs {need} of {limit}. Close big apps first, or search for a model with fewer parameters."
+        )
+    },
+    nothing_fits: "No version fits on this Mac",
+    nothing_checked_fits: "No version that was checked fits on this Mac",
+    nothing_fits_hint: |version, need, limit| {
+        format!(
+            "{version} needs the least: {need}. But the GPU may only use {limit}. Search for a model with fewer parameters."
+        )
+    },
+    no_recommendation: "No recommendation possible",
+    need_is: |need| format!("needs {need}"),
+    on_this_mac: "On this Mac",
+    other_edition: "You have an older or newer edition of this version.",
+    versions_too_big: |number| {
+        let versions = count(Language::English, number, "version is", "versions are");
+        format!("{versions} too big for this Mac")
+    },
+    type_unknown_here: |name| {
+        format!(
+            "Your llama.cpp probably does not know the model type {name} yet. Then the model only starts after you have updated llama.cpp."
+        )
+    },
+    not_checked: "Not checked",
+    why_not_checked: "This version has another name than the others and may be another model, so it was not checked with them.",
+    check: "Check",
+    check_version: |version| format!("Check {version}"),
+    from_other_version: "Estimated from another version of the same model, not measured.",
+    check_exactly: "Check more precisely",
+    check_exactly_version: |version| format!("Check {version} more precisely"),
+    checking_version: "Checking …",
+    in_parts: |number| format!("This version has {number} parts that belong together."),
+
     menu_about: "About LlmManager",
     menu_settings: "Settings…",
     menu_hide: "Hide LlmManager",
@@ -1845,6 +2129,51 @@ impl Language {
         )
     }
 
+    /// How many parameters a model has, the way people talk about it: `35 Mrd.`, `9,4 Mrd.` or `35B`.
+    pub fn parameters(self, number: u64) -> String {
+        const UNITS: [(u128, &str, &str); 3] = [
+            (1_000_000, "Mio.", "M"),
+            (1_000_000_000, "Mrd.", "B"),
+            (1_000_000_000_000, "Bio.", "T"),
+        ];
+        let tenths = |factor: u128| (u128::from(number) * 10 + factor / 2) / factor;
+        if tenths(UNITS[0].0) < 10 {
+            return self.number(number);
+        }
+        let (factor, german, english) = UNITS
+            .into_iter()
+            // 999.6 million are 1 billion, not 1000 million.
+            .find(|&(factor, ..)| tenths(factor) < 9995)
+            .unwrap_or(UNITS[UNITS.len() - 1]);
+        let tenths = tenths(factor);
+        // One decimal place only makes a difference for small numbers.
+        let digits = if tenths < 100 && !tenths.is_multiple_of(10) {
+            format!("{}{}{}", tenths / 10, self.decimal_separator(), tenths % 10)
+        } else {
+            let whole = (u128::from(number) + factor / 2) / factor;
+            self.number(u64::try_from(whole).unwrap_or(u64::MAX))
+        };
+        match self {
+            Self::German => format!("{digits} {german}"),
+            Self::English => format!("{digits}{english}"),
+        }
+    }
+
+    /// `20.04.2026` or `20 Apr 2026`, which nobody can take for another day.
+    pub fn date(self, date: Date) -> String {
+        const MONTHS: [&str; 12] = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ];
+        let Date { year, month, day } = date;
+        match self {
+            Self::German => format!("{day:02}.{month:02}.{year}"),
+            Self::English => {
+                let name = MONTHS.get(usize::from(month).wrapping_sub(1));
+                format!("{day} {} {year}", name.unwrap_or(&"?"))
+            }
+        }
+    }
+
     /// The size of a context the way models are described: `64K`, `1M`, and `40,000` if it is not
     /// a multiple of 1024.
     pub fn context(self, tokens: u64) -> String {
@@ -1966,6 +2295,36 @@ mod tests {
         assert_eq!(English.context(1_048_576), "1M");
         assert_eq!(German.context(40_000), "40.000");
         assert_eq!(German.context(0), "0");
+    }
+
+    #[test]
+    fn parameters_of_models() {
+        let both = |number| (German.parameters(number), English.parameters(number));
+        let is = |german: &str, english: &str| (german.to_owned(), english.to_owned());
+        assert_eq!(both(34_660_610_688), is("35 Mrd.", "35B"));
+        assert_eq!(both(9_409_813_744), is("9,4 Mrd.", "9.4B"));
+        assert_eq!(both(3_970_000_000), is("4 Mrd.", "4B"));
+        assert_eq!(both(9_960_000_000), is("10 Mrd.", "10B"));
+        assert_eq!(both(270_400_000), is("270 Mio.", "270M"));
+        assert_eq!(both(999_400_000), is("999 Mio.", "999M"));
+        assert_eq!(both(999_500_000), is("1 Mrd.", "1B"));
+        assert_eq!(both(1_040_000_000_000), is("1 Bio.", "1T"));
+        assert_eq!(both(12_345), is("12.345", "12,345"));
+        assert_eq!(both(950_000), is("1 Mio.", "1M"));
+        assert_eq!(both(u64::MAX), is("18.446.744 Bio.", "18,446,744T"));
+    }
+
+    #[test]
+    fn dates() {
+        let date = Date {
+            year: 2026,
+            month: 4,
+            day: 5,
+        };
+        assert_eq!(German.date(date), "05.04.2026");
+        assert_eq!(English.date(date), "5 Apr 2026");
+        let last = Date { month: 12, ..date };
+        assert_eq!(English.date(last), "5 Dec 2026");
     }
 
     #[test]

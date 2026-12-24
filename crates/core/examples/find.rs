@@ -1,4 +1,4 @@
-//! Asks Hugging Face like the Find screen will do it, without downloading a model:
+//! Asks Hugging Face like the Find screen does it, without downloading a model:
 //! `cargo run --release -p llm-core --example find -- [--mlx] [--newest] <words, owner/name or address>`
 //!
 //! Words list the models. A single model lists its versions, with what each one needs and whether it
@@ -10,12 +10,14 @@ use std::time::Instant;
 
 use llm_core::hugging_face::{
     ADDRESS, Basis, Checked, Hit, HuggingFace, Installed, Order, Query, Search, Timing, Version,
-    installed, recommended,
+    installed,
 };
 use llm_core::i18n::Language;
 use llm_core::llama_library::LlamaLibrary;
 use llm_core::memory::{Judgement, MemoryLimit, Setup, default_context};
 use llm_core::model::{Format, Model};
+use llm_core::offers::{Advice, Offers};
+use llm_core::overview::StartList;
 use llm_core::paths::Paths;
 use llm_core::scan;
 
@@ -103,7 +105,13 @@ fn print_versions(
     let paths = Paths::real()?;
     let models = scan::scan(&paths).models;
     let limit = MemoryLimit::read()?;
-    let best = recommended(&checked, Some(limit));
+    let list = StartList::default();
+    let known = versions.iter().zip(checked.iter().map(Option::as_ref));
+    let offers = Offers::new(&hit.repo, known, &models, &list, Some(limit));
+    let best = match offers.advice {
+        Some(Advice::Take(position)) => Some(offers.all[position].index),
+        _ => None,
+    };
     println!("\n   VERSION       SIZE      ON SSD    NEED              VERDICT  FROM    FILES");
     for (index, (version, checked)) in versions.iter().zip(&checked).enumerate() {
         let mark = if best == Some(index) { "->" } else { "  " };

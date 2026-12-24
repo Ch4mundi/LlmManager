@@ -3,6 +3,7 @@
 use dioxus::prelude::*;
 use llm_core::i18n::Language;
 
+use crate::find::FindScreen;
 use crate::models::ModelsScreen;
 use crate::server::ServerStatus;
 use crate::state::{AppState, Screen};
@@ -14,6 +15,8 @@ pub fn Shell() -> Element {
     let state = use_context::<AppState>();
     let texts = state.texts();
     let screen = (state.screen)();
+    // These two have their own header.
+    let is_fixed = matches!(screen, Screen::Models | Screen::Find);
 
     rsx! {
         div { class: "app", lang: state.language().code(),
@@ -26,16 +29,16 @@ pub fn Shell() -> Element {
             }
             main { class: "content",
                 // Scrolls in its own parts, so the filters stay visible.
-                class: if screen == Screen::Models { "fixed" },
+                class: if is_fixed { "fixed" },
                 WindowMessage {}
                 NoticeBar {}
                 MemoryNotice {}
-                if screen != Screen::Models {
+                if !is_fixed {
                     h1 { {screen.label(texts)} }
                 }
                 match screen {
                     Screen::Models => rsx! { ModelsScreen {} },
-                    Screen::Find => rsx! { Later { about: texts.find_about } },
+                    Screen::Find => rsx! { FindScreen {} },
                     Screen::Tests => rsx! { Later { about: texts.tests_about } },
                     Screen::Settings => rsx! { SettingsScreen {} },
                 }
@@ -183,7 +186,7 @@ mod tests {
             }
             let (own, other) = match screen {
                 Screen::Models => (EN.no_models, DE.no_models),
-                Screen::Find => (EN.find_about, DE.find_about),
+                Screen::Find => (EN.find_intro, DE.find_intro),
                 Screen::Tests => (EN.tests_about, DE.tests_about),
                 Screen::Settings => (EN.language_hint, DE.language_hint),
             };

@@ -67,7 +67,8 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Description:** In the log of the user's test, "menu: End" appears 46 s after the last model was unloaded in the window, with the window hidden for 42 s. The item should have been gray by then. Nothing happened, because the app looks again before it stops something. The same steps with simulated servers showed the right real menu every time, and a click on the gray item sent nothing. The cause is not known. Now the log says "nothing to stop", and "the menu of the icon was not up to date" if macOS still had an old menu
 - **Impact:** Low (the click does nothing), but the icon may have shown an old state
 - **Effort:** Unknown
-- **Suggested phase:** As soon as one of the two lines appears in the log
+- **Seen again:** Phase 3 Plan 2 Task 3 (2026-12-24). "The menu of the icon was not up to date" appeared with a click on "Open", 11 s after the window was hidden. Nothing was running, and no change of a server was logged in between. The click worked. So macOS can really have an older menu than the app. The log does not say which part was old: that is the next thing to add
+- **Suggested phase:** 3 (03-04, which changes the menu bar anyway)
 
 ### ISS-017: Critical memory is easy to miss with a hidden window
 - **Discovered:** Phase 2 Plan 5 Task 1 (2026-12-24)
@@ -101,14 +102,6 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Quick
 - **Suggested phase:** 4 (after the tests)
 
-### ISS-021: A check cannot be stopped
-- **Discovered:** Phase 3 Plan 1 Task 2 (2026-12-24)
-- **Type:** UX
-- **Description:** `check` and `check_version` load 11 to 16 MB. If the user has already clicked on another model, the old check goes on to its end and takes part of the slow connection. A flag that `Connection::next` looks at would be enough
-- **Impact:** Low (4 to 5 s)
-- **Effort:** Quick
-- **Suggested phase:** 3 (03-02, or 03-03, which needs a way to stop anyway)
-
 ### ISS-022: Some versions of unusual repositories are not offered
 - **Discovered:** Phase 3 Plan 1 Task 1 (2026-12-24)
 - **Type:** UX
@@ -124,6 +117,38 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Impact:** Low today
 - **Effort:** Quick
 - **Suggested phase:** 5 (05-02, look at it again)
+
+### ISS-024: Long warnings about signals in the log
+- **Discovered:** Phase 3 Plan 2 Task 2 (2026-12-24)
+- **Type:** Maintenance
+- **Description:** Dioxus writes a warning of 35 lines into the log, also in the finished app, each time a task from `spawn_forever` uses a signal that was created in `App`. Nothing is wrong, because `App` lives as long as its tasks, but real problems are hard to find in between. `FindState` creates its signals with `new_in_scope(_, ScopeId::ROOT)`, which avoids it. The same change is missing in `server.rs`, `models/state.rs` and `models/sync.rs`
+- **Impact:** Low (only the log)
+- **Effort:** Quick
+- **Suggested phase:** 3 (03-03, because downloads also run in such tasks) or 5
+
+### ISS-025: A finished check is forgotten
+- **Discovered:** Phase 3 Plan 2 Task 2 (2026-12-24)
+- **Type:** UX
+- **Description:** Whoever compares two models and goes back to the first one waits for its check again, and the same 11 to 16 MB are loaded once more. The results could be kept until the app ends, under the name and the fixed state (`sha`) of the model
+- **Impact:** Low (5 to 15 s each time)
+- **Effort:** Quick
+- **Suggested phase:** Future
+
+### ISS-026: Without any answer, a cancelled question ends late
+- **Discovered:** Phase 3 Plan 2 Task 2 (2026-12-24)
+- **Type:** Robustness
+- **Description:** `Cancel` is looked at between two pieces of an answer. If nothing arrives at all, for example without Wi-Fi, the question only ends after the time limit of 20 s. Nobody notices it in the Find screen, because late answers are ignored. A button that pauses a download has to react sooner
+- **Impact:** Low today
+- **Effort:** Quick
+- **Suggested phase:** 3 (03-03)
+
+### ISS-027: The recommendation does not lead to its version
+- **Discovered:** Phase 3 Plan 2 Task 2 (2026-12-24)
+- **Type:** UX
+- **Description:** The box at the top names the recommended version. Its details are in the list below, where it has a mark, but in a long list the user has to scroll. A click on the name could open it there
+- **Impact:** Low (works correctly, this would enhance)
+- **Effort:** Quick
+- **Suggested phase:** 3 (03-03, when the box gets a button)
 
 ## Closed Enhancements
 
@@ -198,3 +223,12 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Medium
 - **Suggested phase:** 2 (02-05, together with ISS-001)
 - **Closed:** 2026-12-24 in 02-05. Closing the window keeps the form, and Command-Q and the menus ask first. Quit from the Dock, logout and shutdown still end the app at once, which tao 0.34.8 does not let the app change
+
+### ISS-021: A check cannot be stopped
+- **Discovered:** Phase 3 Plan 1 Task 2 (2026-12-24)
+- **Type:** UX
+- **Description:** `check` and `check_version` load 11 to 16 MB. If the user has already clicked on another model, the old check goes on to its end and takes part of the slow connection. A flag that `Connection::next` looks at would be enough
+- **Impact:** Low (4 to 5 s)
+- **Effort:** Quick
+- **Suggested phase:** 3 (03-02, or 03-03, which needs a way to stop anyway)
+- **Closed:** 2026-12-24 in 03-02. `HuggingFace::until(&cancel)` ends a check with the next piece of an answer, also between two files. The Find screen does it for another model, a new search and closed details. Without any answer from the network, it still takes up to 20 s (ISS-026)

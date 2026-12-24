@@ -358,6 +358,7 @@ impl Both {
             lm_studio_port: studio.port,
             ollama_port: studio.ollama_port,
             memory,
+            ..Programs::default()
         };
         let interval = Duration::from_millis(20);
         let mut app = TestApp::with_programs(paths, language, programs, interval);

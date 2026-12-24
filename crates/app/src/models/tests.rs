@@ -534,5 +534,6 @@ fn preview() {
         write("11-no-models", &start(&TestHome::new(), language).html());
 
         crate::server::tests::preview(language, write);
+        crate::find::tests::preview(language, write);
     }
 }

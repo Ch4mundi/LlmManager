@@ -56,20 +56,22 @@ const RECOMMENDED_PERCENT: u64 = 95;
 
 /// The largest version that fits and leaves some room, because it is the one with the best quality.
 /// "Tight" is enough: the estimates are 6 to 10 % too high.
-pub fn recommended(checked: &[Option<Checked>], limit: Option<MemoryLimit>) -> Option<usize> {
-    let limit = limit.map(|limit| MemoryLimit {
-        bytes: limit.bytes / 100 * RECOMMENDED_PERCENT,
-        ..limit
-    });
-    let fits = |checked: &Checked| {
-        let verdict = checked.judge(limit).verdict;
-        matches!(verdict, Verdict::Fits | Verdict::Tight)
+///
+/// Takes the size of each version, and the judgement that the user sees. `None` if it was not checked.
+pub fn recommended<'a>(
+    versions: impl IntoIterator<Item = (u64, Option<&'a Judgement>)>,
+) -> Option<usize> {
+    let leaves_room = |judgement: &Judgement| {
+        let fits = matches!(judgement.verdict, Verdict::Fits | Verdict::Tight);
+        let limit = judgement.limit.map(|limit| limit.bytes);
+        let room = limit.map(|bytes| bytes / 100 * RECOMMENDED_PERCENT);
+        let need = judgement.need.high();
+        fits && need.zip(room).is_some_and(|(need, room)| need <= room)
     };
-    let checked = checked.iter().enumerate();
-    let checked = checked.filter_map(|(index, checked)| Some((index, checked.as_ref()?)));
-    checked
-        .filter(|(_, checked)| fits(checked))
-        .max_by_key(|(_, checked)| checked.model.size_bytes)
+    let versions = versions.into_iter().enumerate();
+    versions
+        .filter(|(_, (_, judgement))| judgement.is_some_and(leaves_room))
+        .max_by_key(|(_, (size_bytes, _))| *size_bytes)
         .map(|(index, _)| index)
 }
 
@@ -351,13 +353,14 @@ fn usable(entry: scan::Entry) -> Result<Model, HuggingFaceError> {
 mod tests {
     use std::fs;
     use std::sync::Arc;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use serde_json::{Value, json};
 
     use super::super::files::tests::{QWEN3_VL, QWEN4, QWEN36};
     use super::super::tests::{assert_says_nothing, client, hit};
     use super::*;
+    use crate::control::Cancel;
     use crate::fake_hugging_face::{FakeHuggingFace, Reply};
     use crate::gguf::testing::{GgufBuilder, text};
     use crate::memory::{Estimate, EstimateKind, WhyUnknown};
@@ -370,6 +373,18 @@ mod tests {
     /// The limit of the Mac that the numbers are known from
     fn limit() -> Option<MemoryLimit> {
         Some(MemoryLimit::new(20_480, 24 << 30))
+    }
+
+    fn best_for(checked: &[Option<Checked>], limit: Option<MemoryLimit>) -> Option<usize> {
+        let judge = |checked: &Option<Checked>| {
+            let checked = checked.as_ref()?;
+            Some((checked.model.size_bytes, checked.judge(limit)))
+        };
+        let judged: Vec<_> = checked.iter().map(judge).collect();
+        recommended(judged.iter().map(|judged| match judged {
+            Some((size_bytes, judgement)) => (*size_bytes, Some(judgement)),
+            None => (0, None),
+        }))
     }
 
     /// Answers the list of files, and each file with the start that `content` gives. After that
@@ -494,7 +509,7 @@ mod tests {
         assert_eq!(judged("BF16").verdict, Verdict::TooBig);
 
         let checked: Vec<Option<Checked>> = checked.into_iter().map(Some).collect();
-        let best = recommended(&checked, limit()).unwrap();
+        let best = best_for(&checked, limit()).unwrap();
         assert_eq!(best, find(&versions, "UD-IQ4_NL"));
     }
 
@@ -524,7 +539,7 @@ mod tests {
         assert_eq!(judged("UD-Q5_K_M").on_ssd_bytes, 15_360_344_064);
         assert_eq!(judged("Q8_0").on_ssd_bytes, 21_760_487_424);
         assert_eq!(judged("BF16").on_ssd_bytes, 40_960_917_504);
-        let best = recommended(&checked, limit()).unwrap();
+        let best = best_for(&checked, limit()).unwrap();
         // UD-IQ3_S fits too, but needs 96 % of the limit.
         assert_eq!(judged("UD-IQ3_S").verdict, Verdict::Tight);
         assert_eq!(best, find(&versions, "UD-IQ3_XXS"));
@@ -544,6 +559,29 @@ mod tests {
         // Lists, redirections and files
         assert_eq!(server.requests().len(), 1 + 2 * 7);
         assert_says_nothing(&server);
+    }
+
+    #[test]
+    fn a_check_ends_when_nobody_waits_for_it_any_more() {
+        let cancel = Cancel::default();
+        let cancels = cancel.clone();
+        // Somebody clicks on another model while the first of 1 GB arrive.
+        let list = json!([file("M-Q8_0.gguf", 2 << 30), file("M-Q4_0.gguf", 1 << 30)]);
+        let server = repository(&list.to_string(), move |_| {
+            cancels.cancel();
+            vec![b'G'; 1 << 20]
+        });
+        let hit = hit("a/b", Format::Gguf);
+        let versions = client(&server).versions(&hit).unwrap();
+        let client = client(&server).until(&cancel);
+        let start = Instant::now();
+        let cancelled = Err(HuggingFaceError::Cancelled);
+        assert_eq!(client.check(&hit, &versions), cancelled);
+        assert!(start.elapsed() < Duration::from_secs(5));
+        let before = server.requests().len();
+        // Nothing is asked for in its name after that.
+        assert_eq!(client.check(&hit, &versions), cancelled);
+        assert_eq!(server.requests().len(), before);
     }
 
     #[test]
@@ -567,7 +605,7 @@ mod tests {
         let need = versions[0].size_bytes() + 36 * 8 * 128 * 2 * 2 * 65_536 + 500_000_000;
         assert_eq!(judged.need.kind(), EstimateKind::AtMost(need));
         assert_eq!(judged.verdict, Verdict::Fits);
-        assert_eq!(recommended(&[Some(checked.clone())], limit()), Some(0));
+        assert_eq!(best_for(&[Some(checked.clone())], limit()), Some(0));
     }
 
     /// The promise of this module: the same models as the scanner finds in the loaded files.
@@ -774,7 +812,7 @@ mod tests {
         let judged = checked[0].as_ref().unwrap().judge(limit());
         assert_eq!(judged.verdict, Verdict::Unknown);
         assert_eq!(judged.why_unknown, Some(WhyUnknown::MissingValues));
-        assert_eq!(recommended(&checked, limit()), None);
+        assert_eq!(best_for(&checked, limit()), None);
     }
 
     #[test]
@@ -790,7 +828,7 @@ mod tests {
         };
         let best = |checked: &[Option<Checked>], bytes| {
             let macos_default = false;
-            recommended(
+            best_for(
                 checked,
                 Some(MemoryLimit {
                     bytes,
@@ -807,7 +845,7 @@ mod tests {
         assert_eq!(best(&checked, limit_for(last)), Some(last));
         assert_eq!(best(&checked, limit_for(last) - 1), None);
         assert_eq!(best(&checked, 0), None);
-        assert_eq!(recommended(&checked, None), None);
+        assert_eq!(best_for(&checked, None), None);
 
         // Never one that was not checked
         let enough = limit_for(5);

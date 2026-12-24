@@ -18,6 +18,7 @@ use dioxus::html::{
 };
 use dioxus::prelude::*;
 use llm_core::control::Control;
+use llm_core::hugging_face::{self, HuggingFace};
 use llm_core::i18n::Language;
 use llm_core::llama_server::{self, LlamaServer};
 use llm_core::lm_studio::{self, LmStudio};
@@ -28,6 +29,7 @@ use llm_core::system::{Memory, Pressure, Sample, Swap, Usage};
 use llm_core::zsh_sync;
 use tokio::runtime::Runtime;
 
+use crate::find::FindState;
 use crate::menu::Action;
 use crate::menu_bar::{self, Description};
 use crate::models::ModelsState;
@@ -44,6 +46,7 @@ pub struct Programs {
     pub lms: PathBuf,
     pub lm_studio_port: u16,
     pub ollama_port: u16,
+    pub hugging_face: String,
     /// Never the one of this Mac, which would depend on the apps that are open
     pub memory: Memory,
 }
@@ -74,6 +77,7 @@ impl Default for Programs {
             lms: "/nonexistent/lms".into(),
             lm_studio_port: 1,
             ollama_port: 1,
+            hugging_face: "http://127.0.0.1:1".to_owned(),
             memory: Memory::new(|| ROOMY),
         }
     }
@@ -106,8 +110,8 @@ impl TestApp {
         programs: Programs,
         interval: Duration,
     ) -> Self {
-        // Whatever a test does, it can neither reach the real programs nor change what the
-        // terminal commands start.
+        // Whatever a test does, it can neither reach the real programs and the internet nor change
+        // what the terminal commands start.
         let real = Paths::real().unwrap();
         let ports = [
             programs.llama_port,
@@ -115,6 +119,7 @@ impl TestApp {
             programs.ollama_port,
         ];
         assert!(!ports.iter().any(|port| [8080, 1234, 11434].contains(port)));
+        assert!(programs.hugging_face.starts_with("http://127.0.0.1:"));
         assert!(!programs.launchctl.starts_with("/bin"));
         assert!(!programs.lms.starts_with(&real.home));
         assert_ne!(paths.launch_agents, real.launch_agents);
@@ -160,6 +165,8 @@ impl TestApp {
                 hidden_others: interval,
             },
         };
+        let timing = hugging_face::Timing::default();
+        let hugging_face = HuggingFace::new(&programs.hugging_face, timing);
         let orders = Rc::new(RefCell::new(Vec::new()));
         let window = {
             let orders = Rc::clone(&orders);
@@ -174,6 +181,7 @@ impl TestApp {
         )
         .with_root_context(paths.clone())
         .with_root_context(access)
+        .with_root_context(hugging_face)
         .with_root_context(window);
         // The same as in the real window
         set_event_converter(Box::new(SerializedHtmlEventConverter));
@@ -252,13 +260,17 @@ impl TestApp {
                 return html;
             }
             assert!(std::time::Instant::now() < deadline, "{}", text_of(&html));
-            self.runtime.block_on(async {
-                let pause = Duration::from_millis(50);
-                // Without work, the next round looks at the time.
-                let _ = tokio::time::timeout(pause, self.dom.wait_for_work()).await;
-            });
-            self.draw();
+            // Without work, the next round looks at the time.
+            self.pause(Duration::from_millis(50));
         }
+    }
+
+    /// Waits for work of the app, but not longer than this.
+    pub fn pause(&mut self, time: Duration) -> String {
+        self.runtime.block_on(async {
+            let _ = tokio::time::timeout(time, self.dom.wait_for_work()).await;
+        });
+        self.draw()
     }
 
     pub fn in_server<T>(&self, action: impl FnOnce(ServerState) -> T) -> T {
@@ -299,6 +311,11 @@ impl TestApp {
 
     pub fn in_models<T>(&self, action: impl FnOnce(ModelsState) -> T) -> T {
         self.in_app(|_, models| action(models))
+    }
+
+    pub fn in_find<T>(&self, action: impl FnOnce(FindState) -> T) -> T {
+        self.dom
+            .in_scope(ScopeId::APP, || action(consume_context()))
     }
 
     pub fn change(&mut self, action: impl FnOnce(AppState)) -> String {
@@ -351,9 +368,7 @@ impl TestApp {
         assert_ne!(button.attribute("disabled"), Some("true"), "{label}");
         if button.attribute("type") == Some("submit") {
             // What the window does after a click on it
-            let form = self.element(|element| element.tag == "form");
-            let data = SerializedFormData::new(String::new(), Vec::new());
-            return self.send_to("submit", form, data);
+            return self.submit();
         }
         let id = button.id.expect("nobody listens");
         self.send_to("click", id, SerializedMouseData::default())
@@ -364,6 +379,26 @@ impl TestApp {
         let field = self.element(|element| element.attribute("id") == Some(id));
         let data = SerializedFormData::new(text.to_owned(), Vec::new());
         self.send_to("input", field, data)
+    }
+
+    /// Sends the only form, like the Return key in one of its fields.
+    pub fn submit(&mut self) -> String {
+        let form = self.element(|element| element.tag == "form");
+        let data = SerializedFormData::new(String::new(), Vec::new());
+        self.send_to("submit", form, data)
+    }
+
+    /// Clicks on the element with this id.
+    pub fn click_on(&mut self, id: &str) -> String {
+        let element = self.element(|element| element.attribute("id") == Some(id));
+        self.send_to("click", element, SerializedMouseData::default())
+    }
+
+    /// Chooses one of the options of a select.
+    pub fn pick(&mut self, id: &str, index: usize) -> String {
+        let element = self.element(|element| element.attribute("id") == Some(id));
+        let data = SerializedFormData::new(index.to_string(), Vec::new());
+        self.send_to("change", element, data)
     }
 
     /// Presses a key while the element with this id has the keyboard focus.
@@ -649,46 +684,60 @@ const CONFIG: &str = r#"{"model_type": "gemma4", "max_position_embeddings": 2621
     "quantization": {"bits": 4}, "num_hidden_layers": 10, "num_attention_heads": 4,
     "num_key_value_heads": 4, "head_dim": 256}"#;
 
-/// The first bytes of a GGUF file: 41 layers, of which every fourth has a cache.
+/// The start of a GGUF file
 fn header(numbers: &[(&str, u32)]) -> Vec<u8> {
+    let mut bytes = gguf_header("test", numbers, None);
+    // Room for the tensors, also in a file without a size.
+    bytes.resize(bytes.len() + 41 * 32 + 32, 0);
+    bytes
+}
+
+/// A model with 41 layers, of which every fourth has a cache. `numbers` replace the usual values. With
+/// `table`, the file only has a lookup table with this many bytes.
+pub fn gguf_header(architecture: &str, numbers: &[(&str, u32)], table: Option<u64>) -> Vec<u8> {
+    let layer = |index| (format!("blk.{index}.weight"), 8);
+    let tensors: Vec<(String, u64)> = match table {
+        Some(bytes) => vec![("per_layer_token_embd.weight".to_owned(), bytes / 4)],
+        None => (0..41).map(layer).collect(),
+    };
     let text = |text: &str| [&(text.len() as u64).to_le_bytes(), text.as_bytes()].concat();
-    let tensors = 41_u64;
     let defaults = [
-        ("test.block_count", 41),
-        ("test.context_length", 262_144),
-        ("test.attention.head_count_kv", 2),
-        ("test.attention.key_length", 256),
-        ("test.attention.value_length", 256),
-        ("test.full_attention_interval", 4),
+        ("block_count", 41),
+        ("context_length", 262_144),
+        ("attention.head_count_kv", 2),
+        ("attention.key_length", 256),
+        ("attention.value_length", 256),
+        ("full_attention_interval", 4),
     ];
+    let defaults = defaults.map(|(key, value)| (format!("{architecture}.{key}"), value));
     let own = |key: &str| numbers.iter().any(|(other, _)| *other == key);
-    let numbers: Vec<_> = defaults
+    let numbers: Vec<(String, u32)> = defaults
         .into_iter()
         .filter(|(key, _)| !own(key))
-        .chain(numbers.iter().copied())
+        .chain(numbers.iter().map(|&(key, value)| (key.to_owned(), value)))
         .collect();
 
     let mut bytes = b"GGUF".to_vec();
     bytes.extend(3_u32.to_le_bytes());
-    bytes.extend(tensors.to_le_bytes());
+    bytes.extend((tensors.len() as u64).to_le_bytes());
     bytes.extend((numbers.len() as u64 + 1).to_le_bytes());
     bytes.extend(text("general.architecture"));
     bytes.extend(8_u32.to_le_bytes());
-    bytes.extend(text("test"));
+    bytes.extend(text(architecture));
     for (key, value) in numbers {
-        bytes.extend(text(key));
+        bytes.extend(text(&key));
         bytes.extend(4_u32.to_le_bytes());
         bytes.extend(value.to_le_bytes());
     }
-    for index in 0..tensors {
-        bytes.extend(text(&format!("blk.{index}.weight")));
+    let mut offset = 0_u64;
+    for (name, count) in tensors {
+        bytes.extend(text(&name));
         bytes.extend(1_u32.to_le_bytes());
-        bytes.extend(8_u64.to_le_bytes());
+        bytes.extend(count.to_le_bytes());
         bytes.extend(0_u32.to_le_bytes());
-        bytes.extend((index * 32).to_le_bytes());
+        bytes.extend(offset.to_le_bytes());
+        offset += count * 4;
     }
-    // Room for the tensors, also in a file without a size.
-    bytes.resize(bytes.len() + 41 * 32 + 32, 0);
     bytes
 }
 

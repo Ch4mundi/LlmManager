@@ -15,7 +15,7 @@ mod tests;
 use dioxus::prelude::*;
 use llm_core::i18n::{Language, Texts};
 use llm_core::import_zsh::Notice;
-use llm_core::memory::{DEFAULT_CONTEXT, Verdict};
+use llm_core::memory::Verdict;
 use llm_core::model::{Missing, Model, Source, Status};
 use llm_core::overview::{Filter, Overview, Sort};
 use llm_core::paths::Paths;
@@ -28,6 +28,7 @@ pub use self::state::{ListState, ModelsState};
 use self::sync::SyncNotice;
 #[cfg(test)]
 pub use self::{edit::Step, sync::error_text};
+use crate::parts::{chosen, verdict_name};
 use crate::server::{ServerProblem, ServerQuestion};
 use crate::state::AppState;
 
@@ -238,41 +239,11 @@ fn Toolbar() -> Element {
     }
 }
 
-/// The options have their position as value. Anything else means "all".
-fn chosen<T: Copy>(options: &[T], event: &FormEvent) -> Option<T> {
-    let index: usize = event.value().parse().ok()?;
-    options.get(index).copied()
-}
-
 fn sort_name(sort: Sort, texts: &Texts) -> &'static str {
     match sort {
         Sort::Name => texts.by_name,
         Sort::Size => texts.by_size,
         Sort::Verdict => texts.by_verdict,
-    }
-}
-
-fn verdict_name(verdict: Verdict, texts: &Texts) -> &'static str {
-    match verdict {
-        Verdict::Fits => texts.fits,
-        Verdict::Tight => texts.tight,
-        Verdict::TooBig => texts.too_big,
-        Verdict::Unknown => texts.verdict_unknown,
-    }
-}
-
-/// The color only repeats what the word says.
-#[component]
-fn VerdictLabel(verdict: Verdict) -> Element {
-    let texts = use_context::<AppState>().texts();
-    let color = match verdict {
-        Verdict::Fits => "fits",
-        Verdict::Tight => "tight",
-        Verdict::TooBig => "too-big",
-        Verdict::Unknown => "unknown",
-    };
-    rsx! {
-        span { class: "verdict {color}", {verdict_name(verdict, texts)} }
     }
 }
 
@@ -408,18 +379,4 @@ fn reasons(model: &Model, texts: &Texts) -> Vec<String> {
             })
             .collect(),
     }
-}
-
-/// `Verdict for 64K context and 21.5 GB memory limit`
-fn verdict_basis(overview: &Overview, language: Language) -> String {
-    let texts = language.texts();
-    let limit = match overview.limit() {
-        // The default of macOS is only known roughly.
-        Some(limit) if limit.macos_default => {
-            format!("{} {}", texts.about, language.size(limit.bytes))
-        }
-        Some(limit) => language.size(limit.bytes),
-        None => texts.limit_unknown.to_owned(),
-    };
-    (texts.verdict_basis)(&language.context(DEFAULT_CONTEXT), &limit)
 }

@@ -21,6 +21,7 @@ pub mod measure;
 pub mod memory;
 pub mod mlx;
 pub mod model;
+pub mod offers;
 mod ollama;
 pub mod overview;
 pub mod paths;
