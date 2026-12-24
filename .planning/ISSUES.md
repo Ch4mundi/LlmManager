@@ -84,14 +84,6 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Medium
 - **Suggested phase:** 5 (05-02, or as soon as it happens again)
 
-### ISS-012: The wait between two starts could be shorter
-- **Discovered:** Phase 2 Plan 1 Task 3 (2026-12-23)
-- **Type:** UX
-- **Description:** The LaunchAgent of the user has `ThrottleInterval` 30, so launchd lets 30 s pass between two starts of the server. With 10 (the default of launchd), the wait is hardly noticeable, also for `llm-start`. A crashing model that was started in the terminal would then be tried again every 10 s instead of every 30 s. The change needs a backup of the plist and `bootout` plus `bootstrap`, which stops a running model. Do it only after the user agreed and while no model runs
-- **Impact:** Low (works correctly, this would enhance)
-- **Effort:** Quick
-- **Suggested phase:** 2 (as soon as no model runs)
-
 ## Closed Enhancements
 
 ### ISS-008: The close button of the details scrolls away
@@ -102,3 +94,12 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Quick
 - **Suggested phase:** 2 (02-01, when the start button is added to the details)
 - **Closed:** Phase 2 Plan 1 Task 2 (2026-12-23). The title, the close button and the buttons to start and stop stay at the top, only the part below scrolls
+
+### ISS-012: The wait between two starts could be shorter
+- **Discovered:** Phase 2 Plan 1 Task 3 (2026-12-23)
+- **Type:** UX
+- **Description:** The LaunchAgent of the user has `ThrottleInterval` 30, so launchd lets 30 s pass between two starts of the server. With 10 (the default of launchd), the wait is hardly noticeable, also for `llm-start`. A crashing model that was started in the terminal would then be tried again every 10 s instead of every 30 s. The change needs a backup of the plist and `bootout` plus `bootstrap`, which stops a running model. Do it only after the user agreed and while no model runs
+- **Impact:** Low (works correctly, this would enhance)
+- **Effort:** Quick
+- **Suggested phase:** 2 (as soon as no model runs)
+- **Closed:** 2026-12-24. The user agreed, `ThrottleInterval` is 10 now. Backup next to the plist: `.bak.20261224`
