@@ -4,14 +4,6 @@ Enhancements discovered during execution. Not critical - address in future phase
 
 ## Open Enhancements
 
-### ISS-001: Menu bar stays English
-- **Discovered:** Phase 1 Plan 1 Task 3 (2026-12-23)
-- **Type:** UX
-- **Description:** The default Dioxus menu ("Window", "Edit" and their entries) is English in both languages and does not follow the usual macOS order. A custom menu with the same `PredefinedMenuItem`s and texts from `Texts` would fix both; copy and paste must keep working
-- **Impact:** Low (works correctly, this would enhance)
-- **Effort:** Medium
-- **Suggested phase:** 2 (02-05, together with the menu bar icon)
-
 ### ISS-002: WebKit keeps its own folders outside the app support folder
 - **Discovered:** Phase 1 Plan 1 Task 3 (2026-12-23)
 - **Type:** Documentation
@@ -52,14 +44,6 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Medium
 - **Suggested phase:** 5 (05-02, or as soon as it happens again)
 
-### ISS-013: Quitting the app loses changes in an open form
-- **Discovered:** Phase 2 Plan 3 Task 2 (2026-12-24)
-- **Type:** UX
-- **Description:** Escape, the close button, Cancel and another model ask before changes in the form are lost. Closing the window or quitting with Command-Q does not. Quitting is a predefined entry of the default menu and ends the app without asking it. It needs the own menu of ISS-001
-- **Impact:** Low (works correctly, this would enhance)
-- **Effort:** Medium
-- **Suggested phase:** 2 (02-05, together with ISS-001)
-
 ### ISS-014: Entries without a model file cannot be edited or removed in the window
 - **Discovered:** Phase 2 Plan 3 Task 2 (2026-12-24)
 - **Type:** UX
@@ -76,6 +60,30 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Quick
 - **Measured in 02-04:** one prompt of 19,000 tokens changed the memory of the server by 0.2 GB only. Not measured: a long conversation with many turns, for example through opencode
 - **Suggested phase:** 4 (speed and tool test)
+
+### ISS-016: Once, a click on Stop arrived although nothing was running
+- **Discovered:** Phase 2 Plan 5 Task 3 (2026-12-24)
+- **Type:** Robustness
+- **Description:** In the log of the user's test, "menu: End" appears 46 s after the last model was unloaded in the window, with the window hidden for 42 s. The item should have been gray by then. Nothing happened, because the app looks again before it stops something. The same steps with simulated servers showed the right real menu every time, and a click on the gray item sent nothing. The cause is not known. Now the log says "nothing to stop", and "the menu of the icon was not up to date" if macOS still had an old menu
+- **Impact:** Low (the click does nothing), but the icon may have shown an old state
+- **Effort:** Unknown
+- **Suggested phase:** As soon as one of the two lines appears in the log
+
+### ISS-017: Critical memory is easy to miss with a hidden window
+- **Discovered:** Phase 2 Plan 5 Task 1 (2026-12-24)
+- **Type:** UX
+- **Description:** With a hidden window, only the "!" next to the icon and its menu say that the memory is almost full. A notification of macOS would be seen, but needs a signed bundle
+- **Impact:** Low (works correctly, this would enhance)
+- **Effort:** Medium
+- **Suggested phase:** 5 (after 05-01)
+
+### ISS-018: macOS adds English items to the Edit menu
+- **Discovered:** Phase 2 Plan 5 Task 2 (2026-12-24)
+- **Type:** UX
+- **Description:** Writing Tools, AutoFill, Dictation and Emoji come from macOS and are English in both languages. Probably solved when the bundle names its languages (`CFBundleLocalizations`)
+- **Impact:** Low (works correctly, this would enhance)
+- **Effort:** Quick
+- **Suggested phase:** 5 (05-01)
 
 ## Closed Enhancements
 
@@ -132,3 +140,21 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Quick
 - **Suggested phase:** 2 (02-04)
 - **Closed:** 2026-12-24 in 02-04. Measured with Qwen3.5-9B, Qwen3.6 and Qwen4: the estimates are 6 to 10 % too high, the formulas stay
+
+### ISS-001: Menu bar stays English
+- **Discovered:** Phase 1 Plan 1 Task 3 (2026-12-23)
+- **Type:** UX
+- **Description:** The default Dioxus menu ("Window", "Edit" and their entries) is English in both languages and does not follow the usual macOS order. A custom menu with the same `PredefinedMenuItem`s and texts from `Texts` would fix both; copy and paste must keep working
+- **Impact:** Low (works correctly, this would enhance)
+- **Effort:** Medium
+- **Suggested phase:** 2 (02-05, together with the menu bar icon)
+- **Closed:** 2026-12-24 in 02-05. The app has its own menu in both languages, in the order of macOS and with copy and paste. What macOS adds itself: ISS-018
+
+### ISS-013: Quitting the app loses changes in an open form
+- **Discovered:** Phase 2 Plan 3 Task 2 (2026-12-24)
+- **Type:** UX
+- **Description:** Escape, the close button, Cancel and another model ask before changes in the form are lost. Closing the window or quitting with Command-Q does not. Quitting is a predefined entry of the default menu and ends the app without asking it. It needs the own menu of ISS-001
+- **Impact:** Low (works correctly, this would enhance)
+- **Effort:** Medium
+- **Suggested phase:** 2 (02-05, together with ISS-001)
+- **Closed:** 2026-12-24 in 02-05. Closing the window keeps the form, and Command-Q and the menus ask first. Quit from the Dock, logout and shutdown still end the app at once, which tao 0.34.8 does not let the app change

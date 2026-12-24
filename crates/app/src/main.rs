@@ -1,5 +1,9 @@
 //! Window of LlmManager. All logic that does not need a window lives in `llm-core`.
 
+mod app_menu;
+mod desktop;
+mod menu;
+mod menu_bar;
 mod models;
 mod server;
 mod shell;
@@ -7,6 +11,7 @@ mod state;
 mod status;
 #[cfg(test)]
 mod testing;
+mod window;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -19,11 +24,13 @@ use llm_core::lm_studio::{self, LmStudio};
 use llm_core::paths::Paths;
 use llm_core::system::Memory;
 
+use crate::desktop::Desktop;
 use crate::models::ModelsState;
-use crate::server::{ServerAccess, ServerState};
+use crate::server::{Pace, ServerAccess, ServerState};
 use crate::shell::Shell;
 use crate::state::AppState;
 use crate::status::MemoryState;
+use crate::window::{Window, WindowState};
 
 const APP_NAME: &str = "LlmManager";
 /// Part of the program instead of an asset file, so `cargo run` and a bundled app look the same.
@@ -60,43 +67,52 @@ fn main() {
             OLLAMA_PORT,
             Memory::of_this_mac(),
         ),
-        interval: Duration::from_secs(2),
-        others_interval: Duration::from_secs(10),
-        hidden_interval: Duration::from_secs(10),
+        pace: Pace {
+            visible: Duration::from_secs(2),
+            others: Duration::from_secs(10),
+            hidden: Duration::from_secs(10),
+            hidden_others: Duration::from_secs(60),
+        },
     };
 
     let window = WindowBuilder::new()
         .with_title(APP_NAME)
         .with_inner_size(LogicalSize::new(1100.0, 720.0))
         .with_min_inner_size(LogicalSize::new(860.0, 560.0));
-    // No `with_menu`: the default menu provides the macOS shortcuts for copy, paste and quit.
+    // No `with_menu`: until the page is there, the default menu lets the user quit. After that,
+    // `Desktop` replaces it. For the same reason, closing the window quits until then.
     let config = Config::new()
         .with_window(window)
+        // The icon opens its menu.
+        .with_tray_icon_show_window_on_click(false)
         .with_custom_head(format!("<style>{CSS}</style>"));
 
     LaunchBuilder::desktop()
         .with_cfg(config)
         .with_context(paths)
         .with_context(access)
-        .launch(App);
+        .launch(Desktop);
 }
 
+/// The states and the window. `children` are only for the real app: the menus of macOS.
 #[component]
-fn App() -> Element {
+fn App(children: Element) -> Element {
     let paths = use_context::<Paths>();
-    use_context_provider(|| AppState::load(paths.clone()));
+    let app = use_context_provider(|| AppState::load(paths.clone()));
     let models = use_context_provider(ModelsState::new);
     models.use_scanner(paths);
-    let ServerAccess {
-        control,
-        interval,
-        others_interval,
-        hidden_interval,
-    } = use_context();
+    let ServerAccess { control, pace } = use_context();
     let source = control.memory().clone();
     let server = use_context_provider(|| ServerState::new(control, models));
     let memory = use_context_provider(|| MemoryState::new(source, server));
-    let visible = server.use_watcher(interval, others_interval);
-    memory.use_watcher(visible, interval, hidden_interval);
-    rsx! { Shell {} }
+    let window = use_context::<Window>();
+    let window = use_context_provider(|| WindowState::new(window, app, server, models));
+    window.use_followers();
+    let visible = window.use_visible();
+    server.use_watcher(visible, pace);
+    memory.use_watcher(visible, pace);
+    rsx! {
+        Shell {}
+        {children}
+    }
 }

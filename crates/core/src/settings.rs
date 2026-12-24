@@ -12,6 +12,10 @@ use crate::paths::Paths;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Settings {
     pub language: Language,
+    /// The user has read that closing the window leaves the app in the menu bar.
+    pub knows_menu_bar: bool,
+    /// The user has read that a model goes on running without the app.
+    pub knows_model_stays: bool,
 }
 
 /// What a file may contain. Every field is optional, so a file from an older version with fewer
@@ -19,6 +23,8 @@ pub struct Settings {
 #[derive(Deserialize)]
 struct SettingsFile {
     language: Option<Language>,
+    knows_menu_bar: Option<bool>,
+    knows_model_stays: Option<bool>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -44,6 +50,8 @@ impl Settings {
     pub fn defaults(system_language: Language) -> Self {
         Self {
             language: system_language,
+            knows_menu_bar: false,
+            knows_model_stays: false,
         }
     }
 
@@ -75,6 +83,8 @@ impl Settings {
             Some(file) => Ok(Loaded {
                 settings: Self {
                     language: file.language.unwrap_or_else(system_language),
+                    knows_menu_bar: file.knows_menu_bar.unwrap_or(false),
+                    knows_model_stays: file.knows_model_stays.unwrap_or(false),
                 },
                 damaged: None,
             }),
@@ -127,7 +137,11 @@ mod tests {
     fn round_trip() {
         let (_root, paths) = temp_paths();
         for language in Language::ALL {
-            let settings = Settings { language };
+            let settings = Settings {
+                knows_menu_bar: language == Language::German,
+                knows_model_stays: language == Language::English,
+                ..Settings::defaults(language)
+            };
             settings.save(&paths).unwrap();
             let loaded = Settings::load(&paths, not_needed).unwrap();
             assert_eq!(loaded.settings, settings);
@@ -178,6 +192,12 @@ mod tests {
         write_settings(&paths, b"");
         let loaded = Settings::load(&paths, || Language::German).unwrap();
         assert_eq!(loaded.settings.language, Language::German);
+        assert_eq!(loaded.damaged, None);
+
+        // What the first versions have written
+        write_settings(&paths, b"language = \"en\"\n");
+        let loaded = Settings::load(&paths, not_needed).unwrap();
+        assert_eq!(loaded.settings, Settings::defaults(Language::English));
         assert_eq!(loaded.damaged, None);
 
         write_settings(&paths, b"language = \"en\"\nfrom_a_newer_version = true\n");

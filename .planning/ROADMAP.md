@@ -8,7 +8,7 @@ finally ship a proper app. Every phase ends with something usable.
 ## Phases
 
 - [x] **Phase 1: Model overview** - Window listing all models with a 24 GB verdict; own model list imported
-- [ ] **Phase 2: Start and stop** - Control llama.cpp and LM Studio, live status, menu bar icon
+- [x] **Phase 2: Start and stop** - Control llama.cpp and LM Studio, live status, menu bar icon
 - [ ] **Phase 3: Find and download** - Hugging Face search, memory verdict before download, robust downloads
 - [ ] **Phase 4: Test and clean up** - Speed and tool-calling tests with history, safe deletion
 - [ ] **Phase 5: Finish** - Installed .app, docs, v1.0
@@ -37,7 +37,7 @@ Plans:
 - [x] 02-02: MLX control via LM Studio (explicit context length), only one large model at a time
 - [x] 02-03: Take over llm-models.zsh (backup, atomic write, detect outside edits) and edit model settings
 - [x] 02-04: Live status: running model, free memory, swap, warning before loading; estimates compared with measurements
-- [ ] 02-05: Menu bar icon with status, quick start/stop, window hides on close, app menu in both languages
+- [x] 02-05: Menu bar icon with status, quick start/stop, window hides on close, app menu in both languages
 
 ### Phase 3: Find and download
 **Goal**: From search to a startable model without the terminal.
@@ -73,7 +73,7 @@ Plans:
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Model overview | 4/4 | Complete | 2026-12-23 |
-| 2. Start and stop | 4/5 | In progress | - |
+| 2. Start and stop | 5/5 | Complete | 2026-12-24 |
 | 3. Find and download | 0/3 | Not started | - |
 | 4. Test and clean up | 0/3 | Not started | - |
 | 5. Finish | 0/2 | Not started | - |

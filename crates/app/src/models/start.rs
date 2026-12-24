@@ -1,9 +1,9 @@
 //! The buttons that start, switch and stop a model, at the top of its details.
 
 use dioxus::prelude::*;
-use llm_core::memory::{Verdict, default_context};
+use llm_core::memory::{Judgement, Verdict, default_context};
 use llm_core::model::{Format, Model, Source, Status};
-use llm_core::overview::{StartList, judge};
+use llm_core::overview::{Overview, StartList, judge};
 use llm_core::registry::{Entry, Runner};
 use llm_core::zsh_sync;
 
@@ -72,20 +72,8 @@ pub fn Controls(id: String) -> Element {
                 || can_restart && is_outdated(candidate)
         })
         .collect();
-    let can_start_now = |candidate: &Candidate| {
-        let knows = match (candidate.is_lm_studio(), views.llama) {
-            // Without the state, nobody knows what a start would replace.
-            (_, Activity::Checking) => false,
-            // LM Studio works without llama-server and its port.
-            (true, _) => true,
-            (false, activity) => !matches!(activity, Activity::Unknown | Activity::Other),
-        };
-        knows && !views.main.is_own
-    };
-    let judged = |entry: &Entry| {
-        let configured = start_list.entry_or_main(model, Some(&entry.key));
-        judge(model, configured, entry.context, overview.limit())
-    };
+    let can_start_now = |candidate: &Candidate| views.can_start(&candidate.entry);
+    let judged = |entry: &Entry| judged(entry, model, start_list, overview);
 
     // What the context above the calculation means: nothing for llama-server, whose entry decides.
     let context_hint = others.iter().filter(|c| can_start_now(c)).find_map(|c| {
@@ -165,13 +153,10 @@ pub fn Controls(id: String) -> Element {
                             tabindex: "0",
                             disabled: !can_start_now(candidate),
                             onclick: {
-                                let judgement = judged(&candidate.entry);
-                                let is_too_big = judgement.verdict == Verdict::TooBig;
-                                let wish = Wish {
-                                    entry: candidate.entry.clone(),
-                                    need: judgement.need,
-                                    too_big: judgement.limit.filter(|_| is_too_big),
-                                };
+                                let wish = Wish::new(
+                                    candidate.entry.clone(),
+                                    judged(&candidate.entry),
+                                );
                                 move |_| {
                                     focus(place);
                                     server.start(wish.clone());
@@ -204,6 +189,34 @@ pub fn Controls(id: String) -> Element {
                 }
             }
         }
+    }
+}
+
+fn judged(entry: &Entry, model: &Model, list: &StartList, overview: &Overview) -> Judgement {
+    let configured = list.entry_or_main(model, Some(&entry.key));
+    judge(model, configured, entry.context, overview.limit())
+}
+
+impl ModelsState {
+    /// The start of an entry as it is in the list, for a menu that has no details to choose
+    /// something. `None` as long as nobody knows whether it is too big.
+    pub fn wish(self, key: &str) -> Option<Wish> {
+        let overview = self.overview.peek();
+        let list = self.list.peek();
+        let (Some(overview), ListState::Open(start_list)) = (&*overview, &*list) else {
+            return None;
+        };
+        let mut entries = start_list.entries.iter();
+        let entry = &entries.find(|c| c.entry.key == key)?.entry;
+        let mut models = overview.scan.models.iter();
+        Some(match models.find(|model| entry.starts(model)) {
+            Some(model) => {
+                let judgement = judged(entry, model, start_list, overview);
+                Wish::new(entry.clone(), judgement)
+            }
+            // The file may be outside the known folders.
+            None => entry.clone().into(),
+        })
     }
 }
 

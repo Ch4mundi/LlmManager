@@ -26,7 +26,7 @@ const BUSY: Sample = Sample {
 };
 
 /// A large model runs, and somebody opens a browser.
-const CRITICAL: Sample = Sample {
+pub const CRITICAL: Sample = Sample {
     free_percent: Some(4),
     pressure: Some(Pressure::Critical),
     swap: Some(Swap {
@@ -36,7 +36,7 @@ const CRITICAL: Sample = Sample {
     ..BUSY
 };
 
-const HIGH: Sample = Sample {
+pub const HIGH: Sample = Sample {
     pressure: Some(Pressure::High),
     ..CRITICAL
 };

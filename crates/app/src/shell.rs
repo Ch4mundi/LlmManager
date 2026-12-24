@@ -7,6 +7,7 @@ use crate::models::ModelsScreen;
 use crate::server::ServerStatus;
 use crate::state::{AppState, Screen};
 use crate::status::{MemoryNotice, MemoryStatus};
+use crate::window::WindowMessage;
 
 #[component]
 pub fn Shell() -> Element {
@@ -26,6 +27,7 @@ pub fn Shell() -> Element {
             main { class: "content",
                 // Scrolls in its own parts, so the filters stay visible.
                 class: if screen == Screen::Models { "fixed" },
+                WindowMessage {}
                 NoticeBar {}
                 MemoryNotice {}
                 if screen != Screen::Models {

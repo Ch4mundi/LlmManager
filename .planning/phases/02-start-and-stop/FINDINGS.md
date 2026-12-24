@@ -73,3 +73,13 @@ Checked on 2026-12-23 by reading only; no model was loaded. Items marked **open*
 - With both large models the pressure is "high" the whole time, at full speed. So "high" alone is no reason for an alarm
 - After stopping, wired memory is back at 2.7 to 2.9 GB within 6 s; the swap stays for a while
 - CPU use of the app with the memory status: 0.24 s in 60 s after the start of the window
+
+## Menu bar and hidden window (02-05, 2026-12-24)
+
+- **The page of an invisible window falls asleep** (closed, minimized, covered, locked screen), after 15 seconds to 4 minutes. Dioxus sends each drawing to the page and runs no task of the app before the page has confirmed it. So everything stands still: icon, looks, starts from the menu. `evaluate_script_with_callback` wakes the page
+- All menu events arrive as `MudaMenuEvent`, so `use_tray_menu_event_handler` is never called
+- `TrayIcon::set_icon` forgets that the picture is a template, `set_icon_with_as_template` does not. `set_title(None)` changes nothing, an empty text does
+- Dioxus hides the window after `CloseRequested`, whatever a handler does. To keep it open, show it again at `MainEventsCleared`
+- Hiding a window in full screen leaves a black screen. Leave full screen first
+- Quit from the Dock, logout and shutdown only cause `LoopDestroyed` in tao 0.34.8. No question is possible there
+- `performActionForItemAtIndex` clicks an item of the real menu without a mouse; a gray item sends nothing

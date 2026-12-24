@@ -1,5 +1,6 @@
 //! The server in the window, without a window and without a real server.
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use dioxus::prelude::{ReadableExt, WritableExt};
@@ -15,8 +16,10 @@ use self::fake_launchd::{FakeLaunchd, Run, World};
 use self::lm_studio::question;
 use super::question::Consent;
 use super::{Action, Problem, Seen, ServerState, Task, Wish, clock};
+use crate::menu::Action as Click;
 use crate::state::Screen;
 use crate::testing::{GB, Programs, TestApp, TestHome, home_with_entries, shows, text_of};
+use crate::window::Order;
 
 // The tests of llm-core use all of it.
 mod edit;
@@ -28,6 +31,8 @@ mod fake_launchd;
 mod fake_lm_studio;
 mod lm_studio;
 mod memory;
+mod menu_bar;
+mod window;
 
 const SMALL: &str = "lmstudio:unsloth/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf";
 const TIGHT: &str = "lmstudio:unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-Q4_K_XL.gguf";
@@ -50,6 +55,9 @@ fn with_fixed_limit(app: &mut TestApp) {
 fn start(home: &TestHome, language: Language) -> TestApp {
     let mut app = TestApp::start(&home.paths, language);
     app.settle();
+    // From now on, only the test changes the state. A look on opening the window would find that
+    // no program is there.
+    app.change_server(|mut server| server.wake.set(Rc::default()));
     with_fixed_limit(&mut app);
     app
 }
@@ -711,6 +719,7 @@ pub fn preview(language: Language, write: impl Fn(&str, &str)) {
     lm_studio::preview(language, &write);
     edit::preview(language, &write);
     memory::preview(language, &write);
+    window::preview(language, &write);
 }
 
 #[test]

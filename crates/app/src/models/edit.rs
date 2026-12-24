@@ -127,6 +127,26 @@ impl Editing {
         self.form.read().is_some()
     }
 
+    /// Whether something would be lost without the form.
+    pub fn is_unsaved(self) -> bool {
+        self.form.read().as_ref().is_some_and(Form::is_changed)
+    }
+
+    /// Whether a change of the list is being written right now.
+    pub fn is_busy(self) -> bool {
+        let form = self.form.read();
+        let is_saving = form.as_ref().is_some_and(|form| form.step == Step::Saving);
+        is_saving || *self.is_changing.read()
+    }
+
+    /// Takes back the question of the form, because another one takes its place.
+    pub fn stop_asking(self) {
+        let is_asking = |form: &Form| matches!(form.step, Step::Asking(_));
+        if self.form.peek().as_ref().is_some_and(is_asking) {
+            self.update(|form| form.step = Step::Editing);
+        }
+    }
+
     /// Whether the form is out of the way. If something would be lost, it asks the user instead.
     pub(super) fn may_leave(mut self, leave: Leave) -> bool {
         self.report.set(None);

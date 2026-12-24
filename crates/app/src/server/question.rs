@@ -9,6 +9,7 @@ use llm_core::lm_studio::Instance;
 
 use super::{Place, ServerState, Wish, focus, focus_on};
 use crate::state::AppState;
+use crate::status::Front;
 
 /// What needs a yes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,8 +31,12 @@ pub fn ServerQuestion() -> Element {
     let mut place: Place = use_signal(|| None);
 
     let port = server.llama_port();
+    let is_first = Front::now() == Some(Front::Question);
     let asked = consent.read();
-    let asked = asked.as_ref().map(|asked| describe(asked, language, port));
+    let asked = asked
+        .as_ref()
+        .filter(|_| is_first)
+        .map(|asked| describe(asked, language, port));
 
     rsx! {
         // Gets the keyboard focus when the question disappears.

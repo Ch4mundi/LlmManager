@@ -20,13 +20,14 @@ use llm_core::i18n::{Language, Texts};
 use llm_core::launchd;
 use llm_core::llama_server::{State, Status};
 use llm_core::lm_studio;
-use llm_core::memory::{Estimate, MemoryLimit};
+use llm_core::memory::{Estimate, Judgement, MemoryLimit, Verdict};
 use llm_core::paths::Paths;
 use llm_core::registry::{Entry, Registry, RegistryError, Runner};
 use llm_core::system::Leaving;
+use tokio::sync::Notify;
 use tokio::sync::mpsc::unbounded_channel;
 use tokio::task::{JoinError, spawn_blocking};
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 
 use self::question::Consent;
 pub use self::question::ServerQuestion;
@@ -35,26 +36,24 @@ use crate::models::ModelsState;
 use crate::state::{AppState, Screen};
 use crate::status::Front;
 
-/// Tells whether anybody can see the window. WebKit also counts a window that is completely
-/// covered as hidden. The focus is a second way out, so the app never stays blind.
-const WATCH_WINDOW: &str = r#"
-    const tell = () => dioxus.send(document.visibilityState !== "hidden");
-    document.addEventListener("visibilitychange", tell);
-    window.addEventListener("focus", () => dioxus.send(true));
-    tell();
-    await new Promise(() => {});
-"#;
-
 /// Which programs to use and how often to ask for their state. Tests put their own ones here.
 #[derive(Clone)]
 pub struct ServerAccess {
     pub control: Control,
-    /// Between two looks at llama-server
-    pub interval: Duration,
-    /// The same for LM Studio and Ollama. Longer, because they write every question into a log.
-    pub others_interval: Duration,
-    /// Between two looks at the memory while nobody can see the window
-    pub hidden_interval: Duration,
+    pub pace: Pace,
+}
+
+/// The time between two looks. While nobody can see the window, only the icon in the menu bar needs
+/// the state.
+#[derive(Debug, Clone, Copy)]
+pub struct Pace {
+    /// At llama-server and the memory
+    pub visible: Duration,
+    /// At LM Studio and Ollama. Longer, because they write every question into a log.
+    pub others: Duration,
+    /// The same without anybody who can see the window
+    pub hidden: Duration,
+    pub hidden_others: Duration,
 }
 
 /// A model that the user wants to start, with what the window knows about it.
@@ -65,6 +64,17 @@ pub struct Wish {
     pub need: Estimate,
     /// The limit of the GPU, if the model needs more. Then nothing starts without a question.
     pub too_big: Option<MemoryLimit>,
+}
+
+impl Wish {
+    pub fn new(entry: Entry, judgement: Judgement) -> Self {
+        let is_too_big = judgement.verdict == Verdict::TooBig;
+        Self {
+            entry,
+            need: judgement.need,
+            too_big: judgement.limit.filter(|_| is_too_big),
+        }
+    }
 }
 
 impl From<Entry> for Wish {
@@ -171,6 +181,10 @@ pub struct ServerState {
     loaded: Signal<Option<(String, Instant)>>,
     /// Changes when an action begins or ends. A look that began before shows an old state.
     changes: Signal<u64>,
+    /// Ends the pause between two looks
+    wake: CopyValue<Rc<Notify>>,
+    /// Somebody wants to know it now, for example with the mouse on the icon in the menu bar.
+    is_wanted: CopyValue<bool>,
 }
 
 impl ServerState {
@@ -187,6 +201,8 @@ impl ServerState {
             outdated: Signal::new(None),
             loaded: Signal::new(None),
             changes: Signal::new(0),
+            wake: CopyValue::new(Rc::new(Notify::new())),
+            is_wanted: CopyValue::new(false),
         }
     }
 
@@ -271,39 +287,62 @@ impl ServerState {
         Some(status.leaving())
     }
 
-    /// Looks at the programs while the window is visible. Each look waits for the one before.
-    /// Returns whether it is.
-    pub fn use_watcher(self, interval: Duration, others_interval: Duration) -> Signal<bool> {
-        let mut visible = use_signal(|| true);
+    /// Looks again now instead of after the pause.
+    pub fn look_now(mut self) {
+        self.is_wanted.set(true);
+        self.wake.peek().notify_one();
+    }
+
+    /// Looks at the programs, but less often while nobody can see the window. Each look waits for
+    /// the one before.
+    pub fn use_watcher(self, visible: ReadSignal<bool>, pace: Pace) {
+        let mut is_wanted = self.is_wanted;
         // `None`: at the next look
         let mut others_seen = use_signal(|| None::<Instant>);
-        use_future(move || async move {
-            let mut window = document::eval(WATCH_WINDOW);
-            while let Ok(is_visible) = window.recv::<bool>().await {
-                debug!("window visible: {is_visible}");
-                if is_visible && !*visible.peek() {
-                    others_seen.set(None);
-                }
-                visible.set(is_visible);
+        let mut was_visible = use_hook(|| CopyValue::new(true));
+        use_effect(move || {
+            let is_visible = visible();
+            // Not at the start, when the first look is on its way anyway
+            if !was_visible.replace(is_visible) && is_visible {
+                self.look_now();
             }
         });
         use_future(move || async move {
+            let wake = Rc::clone(&self.wake.peek());
             loop {
-                if *visible.peek() && self.action.peek().is_none() {
-                    let is_due = |seen: Instant| seen.elapsed() >= others_interval;
+                let is_watched = is_wanted.replace(false) || *visible.peek();
+                // After an own action, everything has just been looked at.
+                if self.action.peek().is_none() {
+                    let age = if is_watched {
+                        pace.others
+                    } else {
+                        pace.hidden_others
+                    };
+                    let is_due = |seen: Instant| seen.elapsed() >= age;
                     let with_others = others_seen.peek().is_none_or(is_due);
                     if with_others {
                         others_seen.set(Some(Instant::now()));
                     }
                     self.look(with_others).await;
                 }
-                if *visible.peek() {
-                    self.models.notice_changes(self.paths()).await;
-                }
-                sleep(interval).await;
+                self.models.notice_changes(self.paths()).await;
+                // The end of loading is what somebody waits for, also without the window.
+                let pause = if *visible.peek() || self.is_loading() {
+                    pace.visible
+                } else {
+                    pace.hidden
+                };
+                // Woken up or not, it is time for the next look.
+                let _ = timeout(pause, wake.notified()).await;
             }
         });
-        visible
+    }
+
+    /// Whether llama-server loads a model that somebody else has started.
+    fn is_loading(self) -> bool {
+        let seen = self.seen.peek();
+        seen.as_ref()
+            .is_some_and(|seen| seen.loading_since.is_some())
     }
 
     async fn look(self, with_others: bool) {

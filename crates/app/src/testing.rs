@@ -1,6 +1,7 @@
 //! The app without a window, with a temporary folder in place of the home folder.
 
 use std::any::Any;
+use std::cell::RefCell;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -27,11 +28,14 @@ use llm_core::system::{Memory, Pressure, Sample, Swap, Usage};
 use llm_core::zsh_sync;
 use tokio::runtime::Runtime;
 
-use crate::App;
+use crate::menu::Action;
+use crate::menu_bar::{self, Description};
 use crate::models::ModelsState;
-use crate::server::{ServerAccess, ServerState};
+use crate::server::{Pace, ServerAccess, ServerState};
 use crate::state::AppState;
 use crate::status::MemoryState;
+use crate::window::{Order, Window, WindowState};
+use crate::{App, AppProps};
 
 /// The programs that stand in for the real ones
 pub struct Programs {
@@ -82,6 +86,8 @@ pub struct TestApp {
     pub paths: Paths,
     /// Elements that react to an event, in the order in which they appeared
     listeners: Vec<(String, ElementId)>,
+    /// What the app has asked the real window to do
+    orders: Rc<RefCell<Vec<Order>>>,
 }
 
 impl TestApp {
@@ -116,7 +122,7 @@ impl TestApp {
         assert_ne!(paths.app_support, real.app_support);
         assert_ne!(paths.scripts, real.scripts);
 
-        Settings { language }.save(paths).unwrap();
+        Settings::defaults(language).save(paths).unwrap();
         let poll = Duration::from_millis(5);
         let llama = LlamaServer::new(
             paths.clone(),
@@ -134,6 +140,7 @@ impl TestApp {
             programs.lm_studio_port,
             lm_studio::Timing {
                 poll,
+                appear: Duration::from_secs(2),
                 late: Duration::from_secs(1),
                 ..lm_studio::Timing::default()
             },
@@ -146,16 +153,35 @@ impl TestApp {
                 programs.ollama_port,
                 programs.memory,
             ),
-            interval,
-            others_interval: interval,
-            hidden_interval: interval,
+            pace: Pace {
+                visible: interval,
+                others: interval,
+                hidden: interval,
+                hidden_others: interval,
+            },
         };
-        let mut dom = VirtualDom::new(App)
-            .with_root_context(paths.clone())
-            .with_root_context(access);
+        let orders = Rc::new(RefCell::new(Vec::new()));
+        let window = {
+            let orders = Rc::clone(&orders);
+            Window::new(move |order| orders.borrow_mut().push(order))
+        };
+        // Without the menus, which only macOS itself can show
+        let mut dom = VirtualDom::new_with_props(
+            App,
+            AppProps {
+                children: VNode::empty(),
+            },
+        )
+        .with_root_context(paths.clone())
+        .with_root_context(access)
+        .with_root_context(window);
         // The same as in the real window
         set_event_converter(Box::new(SerializedHtmlEventConverter));
         let first = dom.rebuild_to_vec();
+        // As if the menus were there
+        dom.in_scope(ScopeId::APP, || {
+            consume_context::<WindowState>().has_icon.set(true);
+        });
         Self {
             listeners: listeners(first),
             dom,
@@ -164,7 +190,41 @@ impl TestApp {
                 .build()
                 .unwrap(),
             paths: paths.clone(),
+            orders,
         }
+    }
+
+    /// The orders since the last call
+    pub fn orders(&self) -> Vec<Order> {
+        self.orders.take()
+    }
+
+    pub fn in_window<T>(&self, action: impl FnOnce(WindowState) -> T) -> T {
+        let _tokio = self.runtime.enter();
+        self.dom
+            .in_scope(ScopeId::APP, || action(consume_context()))
+    }
+
+    /// The icon in the menu bar with its menu, as macOS would show it now
+    pub fn menu_bar(&self) -> Description {
+        self.dom.in_scope(ScopeId::APP, || {
+            menu_bar::describe(
+                consume_context(),
+                consume_context(),
+                consume_context(),
+                consume_context(),
+            )
+        })
+    }
+
+    /// A click in one of the menus
+    pub fn choose(&mut self, action: Action) -> String {
+        self.change_window(|window| window.carry_out(action))
+    }
+
+    pub fn change_window(&mut self, action: impl FnOnce(WindowState)) -> String {
+        self.in_window(action);
+        self.draw()
     }
 
     /// Waits for the running scan and the first look at the server.
@@ -180,10 +240,15 @@ impl TestApp {
 
     /// Lets the app run until the window shows what is expected.
     pub fn wait_for(&mut self, expected: impl Fn(&str) -> bool) -> String {
+        self.wait_until(|app| expected(&app.html()))
+    }
+
+    /// The same for everything outside the window
+    pub fn wait_until(&mut self, expected: impl Fn(&Self) -> bool) -> String {
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
         loop {
             let html = self.html();
-            if expected(&html) {
+            if expected(self) {
                 return html;
             }
             assert!(std::time::Instant::now() < deadline, "{}", text_of(&html));
@@ -230,6 +295,10 @@ impl TestApp {
         self.dom.in_scope(ScopeId::APP, || {
             action(consume_context(), consume_context())
         })
+    }
+
+    pub fn in_models<T>(&self, action: impl FnOnce(ModelsState) -> T) -> T {
+        self.in_app(|_, models| action(models))
     }
 
     pub fn change(&mut self, action: impl FnOnce(AppState)) -> String {

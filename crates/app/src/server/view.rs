@@ -193,6 +193,30 @@ impl Views {
     pub fn runs(&self) -> bool {
         self.main.is_own || self.main.runs()
     }
+
+    /// Whether the entry could be started at this moment.
+    pub fn can_start(&self, entry: &Entry) -> bool {
+        let knows = match (&entry.runner, self.llama) {
+            // Without the state, nobody knows what a start would replace.
+            (_, Activity::Checking) => false,
+            // LM Studio works without llama-server and its port.
+            (Runner::LmStudio { .. }, _) => true,
+            (Runner::LlamaCpp { .. }, activity) => {
+                !matches!(activity, Activity::Unknown | Activity::Other)
+            }
+        };
+        knows && !self.main.is_own
+    }
+
+    /// The model that goes on running without the app, and how to stop it. Only one that the app
+    /// may stop without a question.
+    pub fn stays(&self) -> Option<(Option<&str>, Target)> {
+        let Some(End::Stop(target)) = self.main.end() else {
+            return None;
+        };
+        let is_foreign = matches!(&target, Target::LmStudio { instance, .. } if !instance.is_own());
+        (!is_foreign).then_some((self.main.name.as_deref(), target))
+    }
 }
 
 impl ServerState {

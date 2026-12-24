@@ -23,8 +23,8 @@ use llm_core::scan::Problem;
 
 use self::details::Details;
 use self::list::ModelList;
-pub use self::state::ModelsState;
-use self::state::{ListProblem, ListState};
+use self::state::ListProblem;
+pub use self::state::{ListState, ModelsState};
 use self::sync::SyncNotice;
 #[cfg(test)]
 pub use self::{edit::Step, sync::error_text};

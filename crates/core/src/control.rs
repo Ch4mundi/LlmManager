@@ -715,6 +715,14 @@ impl Control {
         Ok(Outcome::Stopped)
     }
 
+    /// How long LM Studio may still finish a load that was cancelled. It is only unloaded then if
+    /// the app is still there.
+    pub fn late_load_left(&self) -> Option<Duration> {
+        let left = Late::read(&self.paths)?.time_left();
+        // Never longer than usual, also if somebody has changed the clock.
+        (!left.is_zero()).then(|| left.min(self.lm_studio.timing().late))
+    }
+
     /// Changes the model list. A model that runs cannot be removed from it, because then nobody
     /// could say what is running. Everything else changes nothing for a running model until its
     /// next start.
@@ -1712,8 +1720,11 @@ mod tests {
         let desk = Desk::new();
         desk.studio.world().load = Load::Never;
         desk.studio.world().cancelled = Cancelled::GoesOn(5);
+        assert_eq!(desk.control.late_load_left(), None);
         let outcome = cancel_while_loading(&desk, &mlx("gemma", 65_536));
         assert_eq!(outcome, Ok(Outcome::Cancelled));
+        // Whoever quits the app now has to wait.
+        assert!(desk.control.late_load_left().is_some());
         desk.wait_until(|world| world.journal.lock().unwrap().len() == 2);
         assert_eq!(
             desk.journal(),

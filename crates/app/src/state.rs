@@ -73,11 +73,35 @@ impl AppState {
     }
 
     /// Switches all texts at once and saves the choice.
-    pub fn set_language(mut self, language: Language) {
-        if self.settings.peek().language == language {
+    pub fn set_language(self, language: Language) {
+        self.change(|settings| settings.language = language);
+    }
+
+    pub fn knows_menu_bar(self) -> bool {
+        self.settings.peek().knows_menu_bar
+    }
+
+    /// The user has read what happens when the window is closed.
+    pub fn learn_menu_bar(self) {
+        self.change(|settings| settings.knows_menu_bar = true);
+    }
+
+    pub fn knows_model_stays(self) -> bool {
+        self.settings.peek().knows_model_stays
+    }
+
+    /// The user has read what happens to a model when the app is quit.
+    pub fn learn_model_stays(self) {
+        self.change(|settings| settings.knows_model_stays = true);
+    }
+
+    fn change(mut self, change: impl FnOnce(&mut Settings)) {
+        let mut settings = self.settings.peek().clone();
+        change(&mut settings);
+        if *self.settings.peek() == settings {
             return;
         }
-        self.settings.write().language = language;
+        self.settings.set(settings);
 
         let saved = self.settings.peek().save(&self.paths.peek());
         match saved {

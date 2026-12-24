@@ -1,8 +1,6 @@
 //! The memory of this Mac in the window: at the bottom of the sidebar, in the details of a model
 //! that could be started, and in a notice while a model runs and the memory is almost full.
 
-use std::time::Duration;
-
 use dioxus::prelude::*;
 use llm_core::i18n::Texts;
 use llm_core::memory::{Judgement, Verdict};
@@ -11,8 +9,9 @@ use llm_core::system::{Memory, Pressure, RAISE_LIMIT, Room, Sample, better_limit
 use tokio::time::sleep;
 
 use crate::models::ModelsState;
-use crate::server::{End, EndButton, Host, Place, ServerState, focus};
+use crate::server::{End, EndButton, Host, Pace, Place, ServerState, focus};
 use crate::state::{AppState, Screen};
+use crate::window::WindowState;
 
 /// Whether the notice about the full memory is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,10 +44,10 @@ impl MemoryState {
     }
 
     /// Looks at the memory again and again, but less often while nobody can see the window.
-    pub fn use_watcher(self, visible: Signal<bool>, interval: Duration, hidden: Duration) {
+    pub fn use_watcher(self, visible: ReadSignal<bool>, pace: Pace) {
         // Starts again when the window appears, so nobody sees old numbers.
         use_resource(move || async move {
-            let pause = if visible() { interval } else { hidden };
+            let pause = if visible() { pace.visible } else { pace.hidden };
             loop {
                 // Only some system calls, which take microseconds. Another thread would cost more.
                 self.look();
@@ -57,9 +56,14 @@ impl MemoryState {
         });
     }
 
-    fn look(self) {
+    pub fn look(self) {
         let sample = self.source.peek().sample();
         self.show(sample);
+    }
+
+    /// Whether the memory is almost full and the user has not closed the notice about it.
+    pub fn is_alarming(self) -> bool {
+        (self.alarm)() == Alarm::On
     }
 
     pub fn show(mut self, sample: Sample) {
@@ -90,13 +94,16 @@ impl MemoryState {
 /// What is most important right now. There is only room for one of these messages, and all others
 /// above the list of models wait until it is gone.
 ///
-/// 1. The question of a start or stop: the user is in the middle of it, and it already says how
+/// 1. What happens when the window is closed or the app is quit: the user has just asked for it, and
+///    an answer can end everything else. The only one that is shown on every screen.
+/// 2. The question of a start or stop: the user is in the middle of it, and it already says how
 ///    much memory is missing.
-/// 2. The memory is almost full: the only message that gets worse by waiting.
-/// 3. Why the last start failed, together with the notice about the two lists, because the first one
+/// 3. The memory is almost full: the only message that gets worse by waiting.
+/// 4. Why the last start failed, together with the notice about the two lists, because the first one
 ///    may refer to the second.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Front {
+    Window,
     Question,
     FullMemory,
 }
@@ -108,6 +115,9 @@ impl Front {
         let server = use_context::<ServerState>();
         let models = use_context::<ModelsState>();
         let memory = use_context::<MemoryState>();
+        if use_context::<WindowState>().has_message() {
+            return Some(Self::Window);
+        }
         if server.consent.read().is_some() && screen() == Screen::Models {
             return Some(Self::Question);
         }
@@ -115,7 +125,7 @@ impl Front {
             let list = models.list.read();
             matches!(server.views(&list.entries()).main.end(), Some(End::Stop(_)))
         };
-        ((memory.alarm)() == Alarm::On && runs()).then_some(Self::FullMemory)
+        (memory.is_alarming() && runs()).then_some(Self::FullMemory)
     }
 }
 

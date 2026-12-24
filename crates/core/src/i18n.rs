@@ -444,6 +444,52 @@ pub struct Texts {
     pub also_used_by: fn(&str) -> String,
     /// Number and size
     pub small_files: fn(usize, &str) -> String,
+
+    /// The menu of the app. It has the words of macOS.
+    pub menu_about: &'static str,
+    pub menu_settings: &'static str,
+    pub menu_hide: &'static str,
+    pub menu_hide_others: &'static str,
+    pub menu_show_all: &'static str,
+    pub menu_quit: &'static str,
+    pub menu_edit: &'static str,
+    pub undo: &'static str,
+    pub redo: &'static str,
+    pub cut: &'static str,
+    pub paste: &'static str,
+    pub select_all: &'static str,
+    pub menu_view: &'static str,
+    pub full_screen: &'static str,
+    pub menu_window: &'static str,
+    pub minimize: &'static str,
+    pub zoom: &'static str,
+    pub bring_all_to_front: &'static str,
+
+    /// The menu of the icon in the menu bar
+    pub open_app: &'static str,
+    pub stop_and_quit: &'static str,
+    pub cancel_start: &'static str,
+    /// The window opens with it.
+    pub show_question: &'static str,
+    pub show_message: &'static str,
+    pub show_full_memory: &'static str,
+    pub empty_list: &'static str,
+
+    pub stays_in_menu_bar: &'static str,
+    pub close_window: &'static str,
+    pub quit: &'static str,
+    pub lost_by_quitting: &'static str,
+    pub discard_and_quit: &'static str,
+    pub dont_quit: &'static str,
+    /// Key of the model that is loading
+    pub quit_while_loading: fn(&str) -> String,
+    pub cancel_and_quit: &'static str,
+    pub quit_when_ready: &'static str,
+    /// Key of the model that runs
+    pub quit_while_running: fn(&str) -> String,
+    pub quits_soon: &'static str,
+    /// Key of the model that is loading
+    pub quits_after_start: fn(&str) -> String,
 }
 
 /// `1 Datei`, `1.234 Dateien`
@@ -1025,6 +1071,52 @@ pub const DE: Texts = Texts {
         let files = count(Language::German, number, "kleine Datei", "kleine Dateien");
         format!("{files} ({size})")
     },
+
+    menu_about: "Über LlmManager",
+    menu_settings: "Einstellungen …",
+    menu_hide: "LlmManager ausblenden",
+    menu_hide_others: "Andere ausblenden",
+    menu_show_all: "Alle einblenden",
+    menu_quit: "LlmManager beenden",
+    menu_edit: "Bearbeiten",
+    undo: "Widerrufen",
+    redo: "Wiederholen",
+    cut: "Ausschneiden",
+    paste: "Einsetzen",
+    select_all: "Alles auswählen",
+    menu_view: "Darstellung",
+    full_screen: "Vollbildmodus ein/aus",
+    menu_window: "Fenster",
+    minimize: "Im Dock ablegen",
+    zoom: "Zoomen",
+    bring_all_to_front: "Alle nach vorne bringen",
+
+    open_app: "LlmManager öffnen",
+    stop_and_quit: "Modell stoppen und beenden",
+    cancel_start: "Start abbrechen",
+    show_question: "Frage beantworten …",
+    show_message: "Meldung anzeigen …",
+    show_full_memory: "Arbeitsspeicher fast voll …",
+    empty_list: "Keine Modelle in der Modellliste",
+
+    stays_in_menu_bar: "LlmManager bleibt in der Menüleiste, wenn du das Fenster schließt. Das Symbol dort zeigt, ob ein Modell läuft, und in seinem Menü kannst du Modelle starten und stoppen. Ein Klick auf das Symbol im Dock öffnet das Fenster wieder.",
+    close_window: "Fenster schließen",
+    quit: "Beenden",
+    lost_by_quitting: "Beim Beenden gehen sie verloren.",
+    discard_and_quit: "Verwerfen und beenden",
+    dont_quit: "Nicht beenden",
+    quit_while_loading: |key| {
+        format!("{key} wird gerade geladen. Was soll beim Beenden damit geschehen?")
+    },
+    cancel_and_quit: "Start abbrechen und beenden",
+    quit_when_ready: "Beenden, sobald es läuft",
+    quit_while_running: |key| {
+        format!(
+            "Wenn du LlmManager beendest, läuft {key} weiter und belegt Arbeitsspeicher. Das steht hier nur dieses eine Mal. Danach findest du „Modell stoppen und beenden“ im Menü des Symbols in der Menüleiste."
+        )
+    },
+    quits_soon: "LlmManager wird gleich beendet …",
+    quits_after_start: |key| format!("LlmManager wird beendet, sobald {key} läuft."),
 };
 
 pub const EN: Texts = Texts {
@@ -1579,6 +1671,52 @@ pub const EN: Texts = Texts {
         let files = count(Language::English, number, "small file", "small files");
         format!("{files} ({size})")
     },
+
+    menu_about: "About LlmManager",
+    menu_settings: "Settings…",
+    menu_hide: "Hide LlmManager",
+    menu_hide_others: "Hide Others",
+    menu_show_all: "Show All",
+    menu_quit: "Quit LlmManager",
+    menu_edit: "Edit",
+    undo: "Undo",
+    redo: "Redo",
+    cut: "Cut",
+    paste: "Paste",
+    select_all: "Select All",
+    menu_view: "View",
+    full_screen: "Toggle Full Screen",
+    menu_window: "Window",
+    minimize: "Minimize",
+    zoom: "Zoom",
+    bring_all_to_front: "Bring All to Front",
+
+    open_app: "Open LlmManager",
+    stop_and_quit: "Stop the model and quit",
+    cancel_start: "Cancel start",
+    show_question: "Answer the question…",
+    show_message: "Show message…",
+    show_full_memory: "Memory almost full…",
+    empty_list: "No models in the model list",
+
+    stays_in_menu_bar: "LlmManager stays in the menu bar when you close the window. The icon there shows whether a model is running, and its menu starts and stops models. A click on the icon in the Dock opens the window again.",
+    close_window: "Close window",
+    quit: "Quit",
+    lost_by_quitting: "They will be lost if you quit.",
+    discard_and_quit: "Discard and quit",
+    dont_quit: "Don’t quit",
+    quit_while_loading: |key| {
+        format!("{key} is loading right now. What should happen to it when you quit?")
+    },
+    cancel_and_quit: "Cancel the start and quit",
+    quit_when_ready: "Quit as soon as it is running",
+    quit_while_running: |key| {
+        format!(
+            "If you quit LlmManager, {key} keeps running and uses memory. This is only said once. After that, “Stop the model and quit” is in the menu of the icon in the menu bar."
+        )
+    },
+    quits_soon: "LlmManager is about to quit…",
+    quits_after_start: |key| format!("LlmManager will quit as soon as {key} is running."),
 };
 
 impl Language {
