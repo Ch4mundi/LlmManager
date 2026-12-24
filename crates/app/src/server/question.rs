@@ -1,19 +1,20 @@
-//! The question before something is unloaded that the app has not loaded itself.
+//! The one question before a start or stop: the model is too big, other apps use too much memory, or
+//! something is loaded that the app has not loaded itself. All of it in one box, so nobody has to
+//! answer twice.
 
 use dioxus::prelude::*;
 use llm_core::control::Occupant;
 use llm_core::i18n::Language;
 use llm_core::lm_studio::Instance;
-use llm_core::registry::Entry;
 
-use super::{Place, ServerState, focus, focus_on};
+use super::{Place, ServerState, Wish, focus, focus_on};
 use crate::state::AppState;
 
 /// What needs a yes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Consent {
-    /// All of this is in the way of the model.
-    Start(Entry, Vec<Occupant>),
+    /// All of this is in the way of the model. Nothing at all if it is only too big.
+    Start(Wish, Vec<Occupant>),
     /// The user has clicked "Stop" for a model that the app has not loaded.
     Unload(Instance),
 }
@@ -93,7 +94,7 @@ pub fn ServerQuestion() -> Element {
 
 /// The question in words
 struct Asked {
-    /// What is loaded, one sentence for each model
+    /// What is in the way, one sentence for each
     lines: Vec<String>,
     question: String,
     /// The button that agrees
@@ -108,19 +109,29 @@ fn describe(asked: &Consent, language: Language, port: u16) -> Asked {
             question: (texts.unload_foreign_question)(&with_size(instance, language)),
             yes: texts.unload,
         },
-        Consent::Start(entry, occupants) => {
+        Consent::Start(wish, occupants) => {
+            let key = &wish.entry.key;
             let unloads = |occupant: &&Occupant| matches!(occupant, Occupant::LmStudio(_));
             let count = occupants.iter().filter(unloads).count();
-            // Next to the question, which says "it"
             let mut lines: Vec<&Occupant> = occupants.iter().collect();
-            lines.sort_by_key(unloads);
+            lines.sort_by_key(|occupant| match occupant {
+                // The same subject as the model that is too big, which comes before all of them
+                Occupant::OtherApps(_) => 0,
+                Occupant::Ollama(_) | Occupant::OtherProgram | Occupant::Unclear(_) => 1,
+                // Next to the question, which says "it"
+                Occupant::LmStudio(_) => 2,
+            });
+            let too_big = wish.too_big.map(|limit| {
+                let need = language.estimate(wish.need);
+                (texts.too_big_question)(&need, &language.size(limit.bytes))
+            });
             let lines = lines.into_iter().map(|o| sentence(o, language, port));
             Asked {
-                lines: lines.collect(),
+                lines: too_big.into_iter().chain(lines).collect(),
                 question: if count > 0 {
-                    (texts.unload_question)(count, &entry.key)
+                    (texts.unload_question)(count, key)
                 } else {
-                    (texts.start_anyway_question)(&entry.key)
+                    (texts.start_anyway_question)(key)
                 },
                 yes: if count > 0 {
                     texts.unload_and_start
@@ -158,5 +169,8 @@ fn sentence(occupant: &Occupant, language: Language, port: u16) -> String {
         }
         Occupant::OtherProgram => (texts.port_is_taken)(port),
         Occupant::Unclear(program) => (texts.maybe_loaded)(program.name()),
+        Occupant::OtherApps(short) => {
+            (texts.short_of_memory)(&language.size(short.missing), &language.size(short.apps))
+        }
     }
 }

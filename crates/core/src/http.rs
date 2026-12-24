@@ -25,24 +25,38 @@ pub enum Answer {
 
 /// Asks `127.0.0.1:<port>`. Waits for the answer, so call it in `spawn_blocking`.
 pub fn get(port: u16, path: &str) -> io::Result<Answer> {
+    ask(port, path, None, TIMEOUT)
+}
+
+/// The same with something to work on, which may take as long as `timeout`.
+pub fn post(port: u16, path: &str, body: &Value, timeout: Duration) -> io::Result<Answer> {
+    ask(port, path, Some(body), timeout)
+}
+
+fn ask(port: u16, path: &str, body: Option<&Value>, timeout: Duration) -> io::Result<Answer> {
     // One short runtime for each question: a shared one could not be dropped safely inside of
     // the runtime of the app.
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(ask(format!("http://{}:{port}{path}", Ipv4Addr::LOCALHOST)))
+    let url = format!("http://{}:{port}{path}", Ipv4Addr::LOCALHOST);
+    runtime.block_on(send(url, body, timeout))
 }
 
-async fn ask(url: String) -> io::Result<Answer> {
+async fn send(url: String, body: Option<&Value>, timeout: Duration) -> io::Result<Answer> {
     let client = reqwest::Client::builder()
         // A proxy would send the question away from this Mac, and so would a redirection.
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(TIMEOUT)
+        .timeout(timeout)
         .build()
         .map_err(io::Error::other)?;
-    match client.get(url).send().await {
+    let request = match body {
+        Some(body) => client.post(url).json(body),
+        None => client.get(url),
+    };
+    match request.send().await {
         Ok(response) => Ok(Answer::Status {
             code: response.status().as_u16(),
             body: response.json().await.unwrap_or_default(),

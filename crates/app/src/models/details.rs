@@ -3,6 +3,8 @@
 use std::path::PathBuf;
 
 use dioxus::prelude::*;
+use llm_core::draft::Input;
+use llm_core::flags;
 use llm_core::i18n::Texts;
 use llm_core::memory::{
     DEFAULT_CONTEXT, EstimateKind, Judgement, Verdict, WhyUnknown, context_choices,
@@ -10,6 +12,7 @@ use llm_core::memory::{
 use llm_core::model::{Format, Model, Source, Status};
 use llm_core::overview::{Configured, judge};
 use llm_core::paths::Paths;
+use llm_core::registry;
 use tokio::task::spawn_blocking;
 
 use super::connection::Connection;
@@ -20,6 +23,7 @@ use super::state::{ListState, ModelsState};
 use super::{VerdictLabel, actions, reasons};
 use crate::server::Place;
 use crate::state::AppState;
+use crate::status::RoomNow;
 
 #[component]
 pub fn Details(id: String) -> Element {
@@ -236,6 +240,7 @@ fn Memory(id: String) -> Element {
         section { class: "part",
             h3 { {texts.memory} }
             Answer { judgement: judgement.clone() }
+            RoomNow { id: id.clone(), judgement: judgement.clone() }
 
             fieldset { class: "segments", aria_describedby: "hermes",
                 legend { {texts.context} }
@@ -459,6 +464,7 @@ fn Entries(id: String) -> Element {
                     // With one entry, it would only repeat what is written above.
                     judgement: (entries.len() > 1)
                         .then(|| judge(model, Some(configured), context, overview.limit())),
+                    OldPrompts { id: id.clone(), entry: configured.entry.clone() }
                     EntryActions {
                         id: id.clone(),
                         entry: configured.entry.clone(),
@@ -530,6 +536,32 @@ fn Entry(
                 }
             }
             {children}
+        }
+    }
+}
+
+/// Not part of the calculation, so whoever does not limit it would wonder where the memory goes.
+#[component]
+fn OldPrompts(id: String, entry: registry::Entry) -> Element {
+    let state = use_context::<AppState>();
+    let (language, texts) = (state.language(), state.texts());
+    let models = use_context::<ModelsState>();
+    let is_llama_cpp = matches!(entry.runner, registry::Runner::LlamaCpp { .. });
+    if !is_llama_cpp || flags::limit_old_prompts(&entry.extra_flags) {
+        return rsx! {};
+    }
+
+    rsx! {
+        div { class: "old-prompts",
+            p { class: "hint", {(texts.keeps_prompts)(&language.size(flags::OLD_PROMPTS))} }
+            button {
+                r#type: "button",
+                class: "button",
+                tabindex: "0",
+                aria_label: (texts.limit_prompts_of)(&entry.key),
+                onclick: move |_| models.edit(&id, Some(&entry.key), Input::Flags),
+                {texts.limit_prompts}
+            }
         }
     }
 }

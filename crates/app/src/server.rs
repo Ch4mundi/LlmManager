@@ -14,13 +14,16 @@ use std::time::{Duration, Instant};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use llm_core::control::{
-    Cancel, Control, Failure, Occupant, Others, Outcome, Phase, Reason, Target,
+    self, Cancel, Control, Failure, Occupant, Others, Outcome, Phase, Plan, Reason, Target,
 };
 use llm_core::i18n::{Language, Texts};
+use llm_core::launchd;
 use llm_core::llama_server::{State, Status};
 use llm_core::lm_studio;
+use llm_core::memory::{Estimate, MemoryLimit};
 use llm_core::paths::Paths;
 use llm_core::registry::{Entry, Registry, RegistryError, Runner};
+use llm_core::system::Leaving;
 use tokio::sync::mpsc::unbounded_channel;
 use tokio::task::{JoinError, spawn_blocking};
 use tokio::time::sleep;
@@ -30,6 +33,7 @@ pub use self::question::ServerQuestion;
 pub use self::view::{Activity, End, Host, View, Views};
 use crate::models::ModelsState;
 use crate::state::{AppState, Screen};
+use crate::status::Front;
 
 /// Tells whether anybody can see the window. WebKit also counts a window that is completely
 /// covered as hidden. The focus is a second way out, so the app never stays blind.
@@ -49,6 +53,28 @@ pub struct ServerAccess {
     pub interval: Duration,
     /// The same for LM Studio and Ollama. Longer, because they write every question into a log.
     pub others_interval: Duration,
+    /// Between two looks at the memory while nobody can see the window
+    pub hidden_interval: Duration,
+}
+
+/// A model that the user wants to start, with what the window knows about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wish {
+    pub entry: Entry,
+    /// With the context of the entry
+    pub need: Estimate,
+    /// The limit of the GPU, if the model needs more. Then nothing starts without a question.
+    pub too_big: Option<MemoryLimit>,
+}
+
+impl From<Entry> for Wish {
+    fn from(entry: Entry) -> Self {
+        Self {
+            entry,
+            need: Estimate::UNKNOWN,
+            too_big: None,
+        }
+    }
 }
 
 /// The state at the last look.
@@ -57,11 +83,20 @@ pub struct Seen {
     pub status: Result<Status, Failure>,
     /// Start of the process while a model is loading
     pub loading_since: Option<Instant>,
+    /// The same while a model is ready
+    pub running_since: Option<Instant>,
 }
 
 impl Seen {
     fn new(mut status: Result<Status, Failure>, previous: Option<&Self>) -> Self {
         let mut loading_since = None;
+        let mut running_since = None;
+        if let Ok(status) = &status
+            && matches!(status.state, State::Ready { .. })
+        {
+            let same_process = previous.filter(|seen| seen.pid() == status.pid);
+            running_since = same_process.and_then(Self::process_since);
+        }
         if let Ok(status) = &mut status
             && let State::Loading { running_for } = &mut status.state
         {
@@ -76,7 +111,12 @@ impl Seen {
         Self {
             status,
             loading_since,
+            running_since,
         }
+    }
+
+    fn process_since(&self) -> Option<Instant> {
+        self.running_since.or(self.loading_since)
     }
 
     fn pid(&self) -> Option<u32> {
@@ -123,12 +163,12 @@ pub struct ServerState {
     pub others: Signal<Option<Others>>,
     pub action: Signal<Option<Action>>,
     pub problem: Signal<Option<Problem>>,
-    /// Key of a model that is too big: starting it needs a second click.
-    pub question: Signal<Option<String>>,
-    /// Something is loaded that the app has not loaded itself.
+    /// A start or stop that needs a yes
     pub consent: Signal<Option<Consent>>,
     /// Process of llama-server that still has the former settings of the entry with this key
     outdated: Signal<Option<(u32, String)>>,
+    /// Name of the model that the app has loaded in LM Studio, and when. LM Studio does not say it.
+    loaded: Signal<Option<(String, Instant)>>,
     /// Changes when an action begins or ends. A look that began before shows an old state.
     changes: Signal<u64>,
 }
@@ -143,9 +183,9 @@ impl ServerState {
             others: Signal::new(None),
             action: Signal::new(None),
             problem: Signal::new(None),
-            question: Signal::new(None),
             consent: Signal::new(None),
             outdated: Signal::new(None),
+            loaded: Signal::new(None),
             changes: Signal::new(0),
         }
     }
@@ -199,8 +239,41 @@ impl ServerState {
         }
     }
 
+    /// Whether a model is loaded that the app could stop, and nothing is going on with it. Only for
+    /// this moment: nothing is drawn again when it changes.
+    pub fn is_model_ready(self) -> bool {
+        if self.action.peek().is_some() {
+            return false;
+        }
+        let in_llama_server = self.seen.peek().as_ref().is_some_and(|seen| {
+            let state = seen.status.as_ref().map(|status| &status.state);
+            matches!(
+                state,
+                Ok(State::Ready { .. } | State::Silent | State::Crashed)
+            )
+        });
+        let others = self.others.peek();
+        let in_lm_studio = match others.as_ref().map(|others| &others.lm_studio) {
+            Some(lm_studio::State::Running { loaded, .. }) => loaded
+                .iter()
+                .any(|instance| instance.identifier.is_some() && !instance.is_minor()),
+            _ => false,
+        };
+        in_llama_server || in_lm_studio
+    }
+
+    /// What a start would end now. `None` as long as nobody has looked.
+    pub fn leaving(self) -> Option<Leaving> {
+        let status = control::Status {
+            llama: self.seen.read().as_ref()?.status.clone(),
+            others: self.others.read().clone()?,
+        };
+        Some(status.leaving())
+    }
+
     /// Looks at the programs while the window is visible. Each look waits for the one before.
-    pub fn use_watcher(self, interval: Duration, others_interval: Duration) {
+    /// Returns whether it is.
+    pub fn use_watcher(self, interval: Duration, others_interval: Duration) -> Signal<bool> {
         let mut visible = use_signal(|| true);
         // `None`: at the next look
         let mut others_seen = use_signal(|| None::<Instant>);
@@ -230,35 +303,72 @@ impl ServerState {
                 sleep(interval).await;
             }
         });
+        visible
     }
 
     async fn look(self, with_others: bool) {
         let changes = *self.changes.peek();
         let control = self.control.peek().clone();
-        let looked = spawn_blocking(move || {
-            let others = with_others.then(|| control.others());
-            (control.llama_status(), others)
-        });
-        let looked = looked.await;
+        let known = self.known_process();
+        let looked = spawn_blocking(move || Look::at(&control, known, with_others)).await;
         if *self.changes.peek() == changes {
             self.show(looked);
         }
     }
 
     fn show(mut self, looked: Result<Look, JoinError>) {
-        let (status, others) = looked.unwrap_or_else(|error| (Err(crashed(&error)), None));
+        let Look {
+            status,
+            running_for,
+            others,
+        } = looked.unwrap_or_else(|error| Look {
+            status: Err(crashed(&error)),
+            running_for: None,
+            others: None,
+        });
         // Without a change, nothing has to be drawn again.
         if others.is_some() && *self.others.peek() != others {
             if let Some(others) = &others {
                 info!("{}", describe_others(others));
             }
             self.others.set(others);
+            self.forget_unloaded();
         }
-        self.show_llama_server(status);
+        self.show_llama_server(status, running_for);
     }
 
-    fn show_llama_server(mut self, status: Result<Status, Failure>) {
-        let seen = Seen::new(status, self.seen.peek().as_ref());
+    /// Somebody may load a model with the same name again later.
+    fn forget_unloaded(mut self) {
+        let is_gone = {
+            let loaded = self.loaded.peek();
+            let others = self.others.peek();
+            let instances = match others.as_ref().map(|others| &others.lm_studio) {
+                Some(lm_studio::State::Running { loaded, .. }) => &loaded[..],
+                _ => &[],
+            };
+            loaded.as_ref().is_some_and(|(name, _)| {
+                !instances
+                    .iter()
+                    .any(|i| i.identifier.as_ref() == Some(name))
+            })
+        };
+        if is_gone {
+            self.loaded.set(None);
+        }
+    }
+
+    /// The process of which the app already knows how long it runs
+    fn known_process(self) -> Option<u32> {
+        let seen = self.seen.peek();
+        let seen = seen.as_ref()?;
+        seen.process_since().and(seen.pid())
+    }
+
+    fn show_llama_server(mut self, status: Result<Status, Failure>, running_for: Option<Duration>) {
+        let mut seen = Seen::new(status, self.seen.peek().as_ref());
+        if let (None, Some(running_for)) = (seen.running_since, running_for) {
+            seen.running_since = Instant::now().checked_sub(running_for);
+        }
         if self.seen.peek().as_ref() == Some(&seen) {
             return;
         }
@@ -281,8 +391,8 @@ impl ServerState {
 
     /// Starts the model, whatever is running now. Does nothing while something else is going on,
     /// so a double click starts it only once.
-    pub fn start(self, entry: Entry) {
-        self.start_after(entry, Vec::new());
+    pub fn start(self, wish: impl Into<Wish>) {
+        self.start_after(wish.into(), Vec::new());
     }
 
     /// The user has said yes to the question.
@@ -292,7 +402,13 @@ impl ServerState {
         }
         let consent = self.consent.write().take();
         match consent {
-            Some(Consent::Start(entry, agreed)) => self.start_after(entry, agreed),
+            Some(Consent::Start(wish, agreed)) => {
+                let wish = Wish {
+                    too_big: None,
+                    ..wish
+                };
+                self.start_after(wish, agreed);
+            }
             Some(Consent::Unload(instance)) => self.stop_now(Target::LmStudio {
                 instance,
                 agreed: true,
@@ -301,10 +417,11 @@ impl ServerState {
         }
     }
 
-    fn start_after(mut self, entry: Entry, agreed: Vec<Occupant>) {
+    fn start_after(mut self, wish: Wish, agreed: Vec<Occupant>) {
         if self.action.peek().is_some() {
             return;
         }
+        let entry = wish.entry.clone();
         let pid = self.pid_of(&entry);
         let is_outdated =
             |(process, key): &(u32, String)| Some(*process) == pid && *key == entry.key;
@@ -324,16 +441,22 @@ impl ServerState {
             let (sender, mut phases) = unbounded_channel();
             let work = control.clone();
             let wanted = entry.clone();
+            let (need, asks_first) = (wish.need, wish.too_big.is_some());
             let start = spawn_blocking(move || {
+                let plan = Plan {
+                    entry: &wanted,
+                    need,
+                    asks_first,
+                };
                 let progress = |phase| {
                     // Fails only if the window is gone, and then nobody needs to know.
                     let _ = sender.send(phase);
                 };
                 let outcome = if again {
                     // Neither name nor alias would tell that something is new.
-                    work.restart(&wanted, &agreed, &cancel, &progress)
+                    work.restart(plan, &agreed, &cancel, &progress)
                 } else {
-                    work.start(&wanted, &agreed, &cancel, &progress)
+                    work.start(plan, &agreed, &cancel, &progress)
                 }?;
                 // The entries of llama-server are in the list already.
                 let is_new =
@@ -341,8 +464,10 @@ impl ServerState {
                 let remembered = is_new.then(|| Registry::remember(work.paths(), &wanted));
                 Ok((outcome, remembered))
             });
+            let mut has_loaded = false;
             // Ends together with the start, because the sender is gone then.
             while let Some(new) = phases.recv().await {
+                has_loaded |= new == Phase::Loading;
                 if let Some(Action::Start {
                     phase,
                     loading_since,
@@ -365,13 +490,18 @@ impl ServerState {
             let problem = match result {
                 Ok((outcome, remembered)) => {
                     match outcome {
-                        Outcome::Ready => info!("{key} is ready"),
+                        Outcome::Ready => {
+                            info!("{key} is ready");
+                            if has_loaded && matches!(entry.runner, Runner::LmStudio { .. }) {
+                                self.loaded.set(Some((entry.model_name(), Instant::now())));
+                            }
+                        }
                         Outcome::Cancelled => info!("start of {key} cancelled"),
                         Outcome::TakenOver => info!("start of {key} ended by someone else"),
                         Outcome::Stopped => {}
                         Outcome::Asks(occupants) => {
                             info!("start of {key} needs a yes for {occupants:?}");
-                            consent = Some(Consent::Start(entry.clone(), occupants));
+                            consent = Some(Consent::Start(wish, occupants));
                         }
                     }
                     self.remembered(&entry, remembered).await
@@ -422,7 +552,6 @@ impl ServerState {
         }
         match target {
             Target::LmStudio { instance, .. } if !instance.is_own() => {
-                self.question.set(None);
                 self.consent.set(Some(Consent::Unload(instance)));
             }
             target => self.stop_now(target),
@@ -465,7 +594,6 @@ impl ServerState {
 
     fn begin(&mut self, action: Action) {
         *self.changes.write() += 1;
-        self.question.set(None);
         self.consent.set(None);
         self.problem.set(None);
         self.action.set(Some(action));
@@ -474,8 +602,8 @@ impl ServerState {
     /// The new state is read before the action counts as finished, so the old one never appears
     /// in between.
     async fn finish(mut self, control: Control, problem: Option<Problem>) {
-        let looked = spawn_blocking(move || (control.llama_status(), Some(control.others())));
-        let looked = looked.await;
+        let known = self.known_process();
+        let looked = spawn_blocking(move || Look::at(&control, known, true)).await;
         *self.changes.write() += 1;
         self.show(looked);
         // The app knows better why its own start failed than a look at the log.
@@ -487,7 +615,28 @@ impl ServerState {
 }
 
 /// llama-server, and from time to time all others
-type Look = (Result<Status, Failure>, Option<Others>);
+struct Look {
+    status: Result<Status, Failure>,
+    /// Only for a process that is new
+    running_for: Option<Duration>,
+    others: Option<Others>,
+}
+
+impl Look {
+    fn at(control: &Control, known: Option<u32>, with_others: bool) -> Self {
+        let status = control.llama_status();
+        let is_ready = |status: &&Status| matches!(status.state, State::Ready { .. });
+        let ready = status.as_ref().ok().filter(is_ready);
+        let new = ready
+            .and_then(|status| status.pid)
+            .filter(|&pid| Some(pid) != known);
+        Self {
+            running_for: new.and_then(launchd::running_for),
+            others: with_others.then(|| control.others()),
+            status,
+        }
+    }
+}
 
 fn crashed(error: &JoinError) -> Failure {
     Reason::System(error.to_string()).into()
@@ -602,6 +751,27 @@ fn clock(seconds: u64) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
+/// How long a model has been running. In minutes, so it is quiet and costs nothing.
+#[component]
+fn RunsFor(since: Instant) -> Element {
+    let state = use_context::<AppState>();
+    let mut elapsed = use_signal(|| since.elapsed());
+    // The time can change to the one of another process.
+    let since = use_memo(use_reactive!(|since| since));
+    use_resource(move || async move {
+        let since = since();
+        loop {
+            elapsed.set(since.elapsed());
+            sleep(Duration::from_secs(60 - since.elapsed().as_secs() % 60)).await;
+        }
+    });
+
+    let duration = state.language().duration(elapsed());
+    rsx! {
+        p { class: "hint", {(state.texts().runs_for)(&duration)} }
+    }
+}
+
 /// An element that can get the keyboard focus
 pub type Place = Signal<Option<Rc<MountedData>>>;
 
@@ -676,6 +846,17 @@ pub fn ServerStatus() -> Element {
             if let Some(since) = view.since {
                 Elapsed { since }
             }
+            // Outside too: the time would be read out every minute.
+            if view.context.is_some() || view.runs_since.is_some() {
+                div { class: "runs",
+                    if let Some(context) = view.context {
+                        p { class: "hint", {(texts.with_context)(&state.language().context(context))} }
+                    }
+                    if let Some(since) = view.runs_since {
+                        RunsFor { since }
+                    }
+                }
+            }
             if let Some(end) = view.end() {
                 EndButton { end, name: view.name.clone(), near: place }
             }
@@ -712,11 +893,12 @@ pub fn ServerProblem() -> Element {
     let server = use_context::<ServerState>();
     let port = server.llama_port();
     let mut problem = server.problem;
+    let has_room = Front::now().is_none();
 
     rsx! {
         // Always present, so screen readers announce a message that appears later.
         div { role: "status",
-            if let Some(Problem { task, failure }) = problem.read().as_ref() {
+            if let Some(Problem { task, failure }) = problem.read().as_ref().filter(|_| has_room) {
                 div { class: "notice",
                     div { class: "problem",
                         p {

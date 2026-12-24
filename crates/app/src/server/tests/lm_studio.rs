@@ -5,12 +5,12 @@ use std::fs;
 use llm_core::control::{InOllama, Occupant, Others, Program};
 use llm_core::lm_studio::{self, Instance};
 use llm_core::model::Format;
+use llm_core::system::Memory;
 
 use super::fake_lm_studio::{FakeLmStudio, FakeModel, Load};
 use super::*;
-use crate::server::question::Consent;
 
-const KEY: &str = "google/gemma-4-26b";
+pub const KEY: &str = "google/gemma-4-26b";
 
 fn home() -> TestHome {
     let home = home_with_entries();
@@ -23,7 +23,7 @@ fn gemma(context: u64) -> Entry {
     Entry::for_lm_studio(KEY, context, &[])
 }
 
-fn instance(identifier: &str, context: Option<u64>) -> Instance {
+pub fn instance(identifier: &str, context: Option<u64>) -> Instance {
     Instance {
         identifier: Some(identifier.to_owned()),
         context,
@@ -40,7 +40,7 @@ fn own(context: u64) -> Instance {
     instance("llm-manager/gemma-4-26b", Some(context))
 }
 
-fn loaded(instances: Vec<Instance>) -> Option<Others> {
+pub fn loaded(instances: Vec<Instance>) -> Option<Others> {
     Some(Others {
         lm_studio: lm_studio::State::Running {
             loaded: instances,
@@ -50,7 +50,7 @@ fn loaded(instances: Vec<Instance>) -> Option<Others> {
     })
 }
 
-fn mistral() -> InOllama {
+pub fn mistral() -> InOllama {
     InOllama {
         name: "mistral:latest".to_owned(),
         size_bytes: Some(5_137_025_024),
@@ -82,7 +82,7 @@ fn connection(html: &str) -> String {
 }
 
 /// The question above the list
-fn question(html: &str) -> Option<String> {
+pub fn question(html: &str) -> Option<String> {
     let (_, rest) = html.split_once(r#"class="notice question""#)?;
     let (part, _) = rest.split_once(r#"class="toolbar""#)?;
     Some(text_of(part))
@@ -264,7 +264,7 @@ fn the_question_names_what_is_unloaded() {
         let mut app = start(&home, language);
         let mut ask = |occupants: Vec<Occupant>| {
             let html = app.change_server(|mut server| {
-                let consent = Consent::Start(gemma(65_536), occupants);
+                let consent = Consent::Start(gemma(65_536).into(), occupants);
                 server.consent.set(Some(consent));
             });
             question(&html).unwrap()
@@ -322,6 +322,10 @@ pub struct Both {
 
 impl Both {
     pub fn new(language: Language) -> Self {
+        Self::with_memory(language, Programs::default().memory)
+    }
+
+    pub fn with_memory(language: Language, memory: Memory) -> Self {
         let home = home();
         let paths = &home.paths;
         let mac = FakeLaunchd::install(
@@ -353,6 +357,7 @@ impl Both {
             lms: studio.lms.clone(),
             lm_studio_port: studio.port,
             ollama_port: studio.ollama_port,
+            memory,
         };
         let interval = Duration::from_millis(20);
         let mut app = TestApp::with_programs(paths, language, programs, interval);
@@ -579,7 +584,7 @@ pub fn preview(language: Language, write: impl Fn(&str, &str)) {
         size_bytes: Some(22_100_000_000),
         ..instance("qwen3.6-35b-a3b", Some(8192))
     };
-    let ask = |occupants| Some(Consent::Start(gemma(65_536), occupants));
+    let ask = |occupants| Some(Consent::Start(gemma(65_536).into(), occupants));
     let failed = |reason: Reason, log: &[&str]| {
         Some(Problem {
             task: Task::Start(Some("gemma-4-26b".to_owned())),

@@ -29,7 +29,7 @@ Checked on 2026-12-23 by reading only; no model was loaded. Items marked **open*
 ## Memory
 - `sysctl` prints numbers in the language of the user (`849,50M`). Set `LC_ALL=C`
 - Free memory in percent: `kern.memorystatus_level`. Pressure: `kern.memorystatus_vm_pressure_level` (1 normal, 2 warning, 4 critical). Swap: `vm.swapusage`
-- Memory of a process: `/usr/bin/footprint -p <pid>`. **Open:** whether it includes the GPU buffers of llama-server and needs no admin rights
+- Memory of a process (`footprint`, `proc_pid_rusage`): needs no admin rights, but does not include the mapped weights, so it is not what a model needs. The growth of wired memory is
 - Ollama: `GET 127.0.0.1:11434/api/ps` lists loaded models; the port is closed when Ollama is not running
 
 ## Dioxus 0.7.10
@@ -57,3 +57,19 @@ Checked on 2026-12-23 by reading only; no model was loaded. Items marked **open*
 - A request with the plain key (`qwen/qwen3-vl-8b`) is answered by the instance of the app, no second copy. If nothing is loaded, it loads the model with 8192 context for 60 minutes
 - A request with the name `llm-manager/...` after unloading: HTTP 400 "No models loaded", nothing is loaded
 - Not tested with the real program: a start while LM Studio is closed, a GGUF model loaded in LM Studio, real error texts for too little memory
+
+## Memory, measured with real models (02-04, 2026-12-24)
+
+64K context, big apps closed, on battery, one prompt of 19,000 tokens each. GB = 10^9 bytes.
+
+| Model | Estimate | Wired grew by | Estimate is higher by | Free while loaded | Swap before and after loading | Prompt / answer, tokens per second |
+|-------|---------:|--------------:|----------------------:|------------------:|------------------------------:|-----------------------------------:|
+| Qwen3.5-9B | 8.3 | 7.5 (8.0 resident) | 0.8 | 50 % | 1.1 / 1.1 | 492 / 20.0 |
+| Qwen3.6 | 20.0 | 18.8 | 1.2 | 5 % | 1.1 / 3.1 | 754 / 32.8 |
+| Qwen4 | 19.4 | 18.2 | 1.2 | 7 % | 3.4 / 3.4 | 471 / 33.1 |
+
+- The estimates are 6 to 10 % too high for all three, which is the safe side. The formulas stay
+- The long prompt changed the memory of the server by 0.2 GB at most. So one prompt does not show the context checkpoints of ISS-015; a long conversation with several turns was not measured
+- With both large models the pressure is "high" the whole time, at full speed. So "high" alone is no reason for an alarm
+- After stopping, wired memory is back at 2.7 to 2.9 GB within 6 s; the swap stays for a while
+- CPU use of the app with the memory status: 0.24 s in 60 s after the start of the window

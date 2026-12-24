@@ -6,13 +6,15 @@ use dioxus::prelude::{ReadableExt, WritableExt};
 use llm_core::control::{Cancel, Failure, Phase, Reason, Target};
 use llm_core::i18n::{DE, EN, Language, Texts};
 use llm_core::llama_server::{State, Status};
-use llm_core::memory::MemoryLimit;
+use llm_core::memory::{Estimate, MemoryLimit};
 use llm_core::overview::Overview;
 use llm_core::registry::{Entry, Registry, Runner};
 use llm_core::scan::scan;
 
 use self::fake_launchd::{FakeLaunchd, Run, World};
-use super::{Action, Problem, Seen, ServerState, Task, clock};
+use self::lm_studio::question;
+use super::question::Consent;
+use super::{Action, Problem, Seen, ServerState, Task, Wish, clock};
 use crate::state::Screen;
 use crate::testing::{GB, Programs, TestApp, TestHome, home_with_entries, shows, text_of};
 
@@ -25,6 +27,7 @@ mod fake_launchd;
 #[path = "../../../core/tests/support/fake_lm_studio.rs"]
 mod fake_lm_studio;
 mod lm_studio;
+mod memory;
 
 const SMALL: &str = "lmstudio:unsloth/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf";
 const TIGHT: &str = "lmstudio:unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-Q4_K_XL.gguf";
@@ -98,7 +101,11 @@ fn waiting(home: &TestHome, key: &str) -> Option<Action> {
 
 /// Visible text of the parts of the window
 struct Parts {
+    /// The words and buttons of the server
     sidebar: String,
+    /// Context and time of a running model
+    runs: String,
+    memory: String,
     /// What VoiceOver reads when the state changes
     announced: String,
     controls: String,
@@ -106,6 +113,13 @@ struct Parts {
 }
 
 fn parts(html: &str) -> Parts {
+    let (html, runs) = match html.split_once(r#"<div class="runs">"#) {
+        Some((before, rest)) => {
+            let (runs, after) = rest.split_once("</div>").unwrap();
+            (&format!("{before}{after}")[..], text_of(runs))
+        }
+        None => (html, String::new()),
+    };
     let between = |start: &str, end: &str| {
         let (_, rest) = html.split_once(start).unwrap_or_default();
         // The tag that contains `end` may be cut off, but not the one with `start`.
@@ -117,6 +131,8 @@ fn parts(html: &str) -> Parts {
     };
     Parts {
         sidebar: between(r#"<section class="server""#, "</section>"),
+        runs,
+        memory: between(r#"<section class="memory""#, "</section>"),
         announced: between(r#"<section class="server""#, "</div>"),
         controls: between(r#"<div class="control""#, r#"class="details-body""#),
         list: between(r#"class="rows""#, "<section"),
@@ -446,6 +462,20 @@ impl Mac {
         self.app
             .wait_for(|html| parts(html).sidebar.contains(expected))
     }
+
+    fn wait_for_question(&mut self) -> String {
+        let html = self.app.wait_for(|html| question(html).is_some());
+        question(&html).unwrap()
+    }
+}
+
+/// `qwen4` needs more than the GPU may use.
+fn too_big(home: &TestHome) -> Wish {
+    Wish {
+        entry: entry(home, "qwen4"),
+        need: Estimate::about(24_800_000_000),
+        too_big: Some(MemoryLimit::new(20_480, 24 << 30)),
+    }
 }
 
 #[test]
@@ -586,30 +616,22 @@ fn a_model_that_is_too_big_asks_first() {
     let mut mac = Mac::new(Language::English);
     mac.wait_for_sidebar("Stopped");
     mac.app.change_models(|models| models.select(HUGE));
-    let html = mac.app.click("Start");
-    let controls = parts(&html).controls;
-    assert!(
-        controls.starts_with("The model needs about 24."),
-        "{controls}"
-    );
-    assert!(controls.contains("but the GPU may only use 21.5 GB"));
-    assert!(controls.ends_with("Cancel Start anyway"));
+    mac.app.click("Start");
+    let asked = mac.wait_for_question();
+    assert!(asked.starts_with("The model needs about 24."), "{asked}");
+    assert!(asked.contains("but the GPU may only use 21.5 GB"));
+    assert!(asked.ends_with("Start qwen4 anyway? Cancel Start anyway"));
     assert!(mac.fake.world().calls.is_empty());
 
     // Cancel, and ask again
     let html = mac.app.click("Cancel");
     assert_eq!(parts(&html).controls, "Start");
-    let html = mac.app.click("Start");
-    assert!(parts(&html).controls.ends_with("Start anyway"));
+    assert_eq!(question(&html), None);
+    mac.app.click("Start");
+    mac.wait_for_question();
     mac.app.click("Start anyway");
-    mac.wait_for_sidebar("Running qwen4");
-
-    // The question is gone when other details are open.
-    mac.app
-        .change_server(|mut server| server.question.set(Some("qwen4".to_owned())));
-    mac.app.change_models(|models| models.select(SMALL));
-    let question = mac.app.in_server(|server| server.question.peek().clone());
-    assert_eq!(question, None);
+    let html = mac.wait_for_sidebar("Running qwen4");
+    assert_eq!(question(&html), None);
 }
 
 pub fn show_stopped(app: &mut TestApp) {
@@ -674,9 +696,10 @@ pub fn preview(language: Language, write: impl Fn(&str, &str)) {
     write("30-failed-with-log", &open);
     app.change_server(|mut server| server.problem.set(None));
     app.change_models(|models| models.select(HUGE));
-    let question = Some("qwen4".to_owned());
-    let html = app.change_server(|mut server| server.question.set(question));
+    let consent = Consent::Start(too_big(&home), Vec::new());
+    let html = app.change_server(|mut server| server.consent.set(Some(consent)));
     write("32-too-big-question", &html);
+    app.change_server(|mut server| server.consent.set(None));
 
     // The least space that can be left for the details
     let mut long = failure();
@@ -687,6 +710,7 @@ pub fn preview(language: Language, write: impl Fn(&str, &str)) {
 
     lm_studio::preview(language, &write);
     edit::preview(language, &write);
+    memory::preview(language, &write);
 }
 
 #[test]

@@ -10,12 +10,12 @@
 
 use std::ops::Add;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::{fs, io};
 
 use crate::gguf::{GgufInfo, PerLayer};
 use crate::mlx::{LayerType, MlxLayout};
 use crate::model::{Format, Model, Source, Status};
+use crate::system;
 
 /// hermes does not work with less.
 pub const DEFAULT_CONTEXT: u64 = 65_536;
@@ -69,7 +69,7 @@ pub enum EstimateKind {
 impl Estimate {
     pub const UNKNOWN: Self = Self { low: 0, high: None };
 
-    pub fn about(bytes: u64) -> Self {
+    pub const fn about(bytes: u64) -> Self {
         Self {
             low: bytes,
             high: Some(bytes),
@@ -102,6 +102,16 @@ impl Estimate {
                 high: Some(high), ..
             } => EstimateKind::AtMost(high),
         }
+    }
+
+    /// At least this much. 0 if nothing is known.
+    pub fn low(self) -> u64 {
+        self.low
+    }
+
+    /// At most this much, if that is known.
+    pub fn high(self) -> Option<u64> {
+        self.high
     }
 
     fn map(self, change: impl Fn(u64) -> u64) -> Self {
@@ -151,8 +161,8 @@ impl Verdict {
 
 #[derive(Debug, thiserror::Error)]
 pub enum LimitError {
-    #[error("cannot start sysctl: {0}")]
-    Start(#[from] io::Error),
+    #[error("cannot read the memory size: {0}")]
+    Read(#[from] io::Error),
     #[error("sysctl does not know the memory size of this Mac")]
     NoMemorySize,
 }
@@ -183,24 +193,11 @@ impl MemoryLimit {
 
     /// The limit of this Mac.
     pub fn read() -> Result<Self, LimitError> {
-        let ram_bytes = sysctl("hw.memsize")?.ok_or(LimitError::NoMemorySize)?;
+        let (ram_bytes, wired_limit_mb) = system::limits()?;
+        let ram_bytes = ram_bytes.ok_or(LimitError::NoMemorySize)?;
         // Older versions of macOS do not have this value. They use the default, like 0.
-        let wired_limit_mb = sysctl("iogpu.wired_limit_mb")?.unwrap_or(0);
-        Ok(Self::new(wired_limit_mb, ram_bytes))
+        Ok(Self::new(wired_limit_mb.unwrap_or(0), ram_bytes))
     }
-}
-
-/// How much of the memory is free, as macOS itself counts it. `None` if it does not say.
-pub(crate) fn free_percent() -> Option<u64> {
-    sysctl("kern.memorystatus_level").ok().flatten()
-}
-
-fn sysctl(name: &str) -> io::Result<Option<u64>> {
-    let output = Command::new("/usr/sbin/sysctl")
-        .args(["-n", name])
-        .output()?;
-    let text = String::from_utf8_lossy(&output.stdout);
-    Ok(text.trim().parse().ok())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

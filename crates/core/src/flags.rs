@@ -18,6 +18,8 @@ use std::time::{Duration, Instant};
 use crate::import_zsh::collect;
 
 const HELP_TIMEOUT: Duration = Duration::from_secs(10);
+/// Default of `--cache-ram` in llama-server 1.2.0: 8192 MiB
+pub const OLD_PROMPTS: u64 = 8192 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WhyRefused {
@@ -295,6 +297,15 @@ pub fn check(text: &str, known: Option<&KnownFlags>, home: &Path) -> Checked {
     checked
 }
 
+/// Whether the flags say how much memory llama-server may use for old prompts. Without them, it is up
+/// to [`OLD_PROMPTS`].
+pub fn limit_old_prompts(flags: &[String]) -> bool {
+    let names = ["--cache-ram", "-cram"];
+    flags
+        .iter()
+        .any(|flag| names.contains(&normal(flag).as_str()))
+}
+
 /// `--port=80` gives `--port`.
 fn name_of(flag: &str) -> &str {
     flag.split_once('=').map_or(flag, |(name, _)| name)
@@ -537,6 +548,17 @@ pub(crate) mod tests {
             [FlagError::Refused { why, .. }] => Some(*why),
             errors => panic!("{text}: {errors:?}"),
         }
+    }
+
+    #[test]
+    fn finds_the_limit_for_old_prompts() {
+        let limited = |flags: &str| {
+            let flags: Vec<String> = flags.split(' ').map(str::to_owned).collect();
+            limit_old_prompts(&flags)
+        };
+        assert!(limited("--temp 1.0 --cache-ram 1024") && limited("-cram 0"));
+        assert!(limited("--CACHE_RAM 1024"));
+        assert!(!limited("--cache-type-k q8_0 -fa on") && !limited(""));
     }
 
     #[test]

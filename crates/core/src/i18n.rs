@@ -2,6 +2,8 @@
 //!
 //! Every label is a field of [`Texts`], so a missing translation does not compile.
 
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 
 use crate::memory::{Estimate, EstimateKind};
@@ -319,6 +321,38 @@ pub struct Texts {
     /// Name and program
     pub also_loaded: fn(&str, &str) -> String,
     pub maybe_loaded: fn(&str) -> String,
+    pub with_context: fn(&str) -> String,
+    /// Takes the time since the start, see [`Language::duration`].
+    pub runs_for: fn(&str) -> String,
+
+    /// The memory of this Mac, not of a model
+    pub ram: &'static str,
+    pub ram_free: &'static str,
+    /// Why more is free than expected
+    pub ram_free_hint: &'static str,
+    pub pressure: &'static str,
+    pub pressure_normal: &'static str,
+    pub pressure_high: &'static str,
+    pub pressure_critical: &'static str,
+    /// For screen readers, which do not see the word before it. Takes the word for the pressure.
+    pub pressure_is: fn(&str) -> String,
+    pub swap: &'static str,
+    /// In place of the name of a model that has none
+    pub the_model: &'static str,
+    /// Key of the model that runs
+    pub ram_critical: fn(&str) -> String,
+    pub room_enough: &'static str,
+    pub room_short: fn(&str) -> String,
+    pub room_unknown: &'static str,
+    /// What is in use
+    pub much_swap: fn(&str) -> String,
+    /// The limit now, and the one that large models need
+    pub low_limit: fn(&str, &str) -> String,
+    /// How much it can be at most
+    pub keeps_prompts: fn(&str) -> String,
+    pub limit_prompts: &'static str,
+    /// The same with the key
+    pub limit_prompts_of: fn(&str) -> String,
 
     pub start: &'static str,
     /// For models with several entries. Takes the key.
@@ -332,6 +366,8 @@ pub struct Texts {
     pub show: &'static str,
     /// Need and limit
     pub too_big_question: fn(&str, &str) -> String,
+    /// What is missing, and what other apps use
+    pub short_of_memory: fn(&str, &str) -> String,
     pub starts_with_context: fn(&str) -> String,
     pub starts_with_chosen: fn(&str) -> String,
     pub restart_with_context: fn(&str) -> String,
@@ -805,6 +841,48 @@ pub const DE: Texts = Texts {
     in_program: |program| format!("in {program}"),
     also_loaded: |name, program| format!("In {program} geladen: {name}"),
     maybe_loaded: |program| format!("{program} sagt nicht, was geladen ist."),
+    with_context: |context| format!("{context} Kontext"),
+    runs_for: |time| format!("Seit {time}"),
+
+    ram: "Arbeitsspeicher",
+    ram_free: "Frei",
+    ram_free_hint: "So zählt macOS: Auch der Speicher offener Apps gilt als frei, weil er sich komprimieren lässt.",
+    pressure: "Druck",
+    pressure_normal: "normal",
+    pressure_high: "hoch",
+    pressure_critical: "kritisch",
+    pressure_is: |word| format!("Speicherdruck: {word}"),
+    swap: "Swap",
+    the_model: "das Modell",
+    ram_critical: |key| {
+        format!(
+            "Der Arbeitsspeicher ist fast voll. macOS könnte Apps beenden. Stoppe {key}, oder schließe große Apps."
+        )
+    },
+    room_enough: "Gerade ist genug Arbeitsspeicher frei.",
+    room_short: |missing| {
+        format!(
+            "Gerade fehlen etwa {missing} Arbeitsspeicher. Schließe große Apps, oder wähle ein kleineres Modell oder weniger Kontext."
+        )
+    },
+    room_unknown: "Ob der Arbeitsspeicher gerade reicht, ist nicht bekannt.",
+    much_swap: |used| {
+        format!(
+            "Schon {used} sind auf die SSD ausgelagert (Swap), das kann den Mac bremsen. Schließe Apps, die du nicht brauchst, oder starte den Mac neu."
+        )
+    },
+    low_limit: |limit, wanted| {
+        format!(
+            "Die GPU darf nur {limit} nutzen, große Modelle brauchen {wanted}. Nach jedem Neustart gilt wieder die Vorgabe von macOS, wenn kein LaunchDaemon den Wert setzt. Bis dahin hilft im Terminal:"
+        )
+    },
+    keeps_prompts: |size| {
+        format!(
+            "llama-server merkt sich alte Prompts im Arbeitsspeicher, damit sie beim nächsten Mal schneller sind: bis zu {size} zusätzlich zum Modell. Mit dem Extra-Flag --cache-ram 1024 ist es höchstens etwa 1 GB."
+        )
+    },
+    limit_prompts: "Begrenzen",
+    limit_prompts_of: |key| format!("Speicher für alte Prompts von {key} begrenzen"),
 
     start: "Starten",
     start_key: |key| format!("{key} starten"),
@@ -818,6 +896,11 @@ pub const DE: Texts = Texts {
     too_big_question: |need, limit| {
         format!(
             "Das Modell braucht {need}, die GPU darf aber nur {limit} nutzen. Der Start kann scheitern oder den Mac stark bremsen."
+        )
+    },
+    short_of_memory: |missing, apps| {
+        format!(
+            "Im Arbeitsspeicher fehlen gerade etwa {missing}, denn andere Apps belegen etwa {apps}. Damit der Mac nicht langsam wird, schließe große Apps, oder wähle ein kleineres Modell oder weniger Kontext."
         )
     },
     starts_with_context: |context| {
@@ -1317,6 +1400,46 @@ pub const EN: Texts = Texts {
     in_program: |program| format!("in {program}"),
     also_loaded: |name, program| format!("Loaded in {program}: {name}"),
     maybe_loaded: |program| format!("{program} does not say what is loaded."),
+    with_context: |context| format!("{context} context"),
+    runs_for: |time| format!("For {time}"),
+
+    ram: "Memory",
+    ram_free: "Free",
+    ram_free_hint: "As macOS counts it: the memory of open apps is free too, because it can be compressed.",
+    pressure: "Pressure",
+    pressure_normal: "normal",
+    pressure_high: "high",
+    pressure_critical: "critical",
+    pressure_is: |word| format!("Memory pressure: {word}"),
+    swap: "Swap",
+    the_model: "the model",
+    ram_critical: |key| {
+        format!("Memory is almost full. macOS may quit apps. Stop {key}, or close big apps.")
+    },
+    room_enough: "There is enough free memory right now.",
+    room_short: |missing| {
+        format!(
+            "About {missing} of memory are missing right now. Close big apps, or choose a smaller model or less context."
+        )
+    },
+    room_unknown: "It is not known whether there is enough memory right now.",
+    much_swap: |used| {
+        format!(
+            "Already {used} are swapped out to the SSD, which can slow this Mac down. Close apps you do not need, or restart the Mac."
+        )
+    },
+    low_limit: |limit, wanted| {
+        format!(
+            "The GPU may only use {limit}, large models need {wanted}. After every restart, the default of macOS is back, unless a LaunchDaemon sets the value. Until then, this helps in the terminal:"
+        )
+    },
+    keeps_prompts: |size| {
+        format!(
+            "llama-server keeps old prompts in memory, so they are faster the next time: up to {size} in addition to the model. With the extra flag --cache-ram 1024, it is about 1 GB at most."
+        )
+    },
+    limit_prompts: "Set a limit",
+    limit_prompts_of: |key| format!("Set a limit for the old prompts of {key}"),
 
     start: "Start",
     start_key: |key| format!("Start {key}"),
@@ -1330,6 +1453,11 @@ pub const EN: Texts = Texts {
     too_big_question: |need, limit| {
         format!(
             "The model needs {need}, but the GPU may only use {limit}. The start can fail or slow this Mac down a lot."
+        )
+    },
+    short_of_memory: |missing, apps| {
+        format!(
+            "About {missing} of memory are missing right now, because other apps use about {apps}. To keep this Mac fast, close big apps, or choose a smaller model or less context."
         )
     },
     starts_with_context: |context| format!("Starts with {context} context, as in the model list."),
@@ -1613,6 +1741,24 @@ impl Language {
         };
         format!("{word} {size}")
     }
+
+    /// How long something has been going on, without seconds: `12 Min.`, `3 Std. 5 Min.`
+    pub fn duration(self, duration: Duration) -> String {
+        let minutes = duration.as_secs() / 60;
+        let (days, hours) = (minutes / 1440, minutes / 60);
+        match (self, days, hours) {
+            (Self::German, 0, 0) if minutes == 0 => "weniger als 1 Min.".to_owned(),
+            (Self::English, 0, 0) if minutes == 0 => "less than 1 min".to_owned(),
+            (Self::German, 0, 0) => format!("{minutes} Min."),
+            (Self::English, 0, 0) => format!("{minutes} min"),
+            (Self::German, 0, _) => format!("{hours} Std. {} Min.", minutes % 60),
+            (Self::English, 0, _) => format!("{hours} h {} min", minutes % 60),
+            (Self::German, 1, _) => "1 Tag".to_owned(),
+            (Self::English, 1, _) => "1 day".to_owned(),
+            (Self::German, ..) => format!("{days} Tagen"),
+            (Self::English, ..) => format!("{days} days"),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1703,6 +1849,22 @@ mod tests {
             (EN.unassigned)(1, "2.0 GB"),
             "1 file belongs to no model (2.0 GB)"
         );
+    }
+
+    #[test]
+    fn durations_have_no_seconds() {
+        let both = |seconds| {
+            let duration = Duration::from_secs(seconds);
+            (German.duration(duration), English.duration(duration))
+        };
+        let is = |german: &str, english: &str| (german.to_owned(), english.to_owned());
+        assert_eq!(both(59), is("weniger als 1 Min.", "less than 1 min"));
+        assert_eq!(both(60), is("1 Min.", "1 min"));
+        assert_eq!(both(59 * 60 + 59), is("59 Min.", "59 min"));
+        assert_eq!(both(3 * 3600 + 300), is("3 Std. 5 Min.", "3 h 5 min"));
+        assert_eq!(both(86_399), is("23 Std. 59 Min.", "23 h 59 min"));
+        assert_eq!(both(86_400), is("1 Tag", "1 day"));
+        assert_eq!(both(3 * 86_400), is("3 Tagen", "3 days"));
     }
 
     #[test]

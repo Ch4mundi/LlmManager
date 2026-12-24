@@ -124,7 +124,70 @@ textarea {
   font-weight: 600;
 }
 
-/* The local server, always at the bottom of the sidebar */
+/* Always at the bottom of the sidebar. The part that changes its height is above the other one, so
+   the numbers of the memory never move. */
+.status {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+
+.memory {
+  display: grid;
+  gap: 4px;
+  padding: 10px 10px 0;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.memory h2,
+.memory p {
+  margin: 0;
+}
+
+.memory dl {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+}
+
+.memory dl div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.memory dt {
+  color: var(--text-soft);
+}
+
+/* Digits of the same width */
+.memory dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.memory .high {
+  color: var(--tight);
+  font-weight: 600;
+}
+
+.memory .critical {
+  color: var(--too-big);
+  font-weight: 600;
+}
+
+/* For screen readers. Something that is not drawn would not be read either. */
+.only-spoken {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The local server */
 .server {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -155,7 +218,8 @@ textarea {
   margin-top: -4px;
 }
 
-.server h2 {
+.server h2,
+.memory h2 {
   color: var(--text-soft);
   font-size: 11px;
   font-weight: 600;
@@ -203,8 +267,10 @@ textarea {
 }
 
 .server-name,
+.runs,
 .server .elapsed {
   padding-left: 13px;
+  font-variant-numeric: tabular-nums;
 }
 
 .elapsed {
@@ -956,6 +1022,22 @@ fieldset .hint {
 .answer .verdict {
   font-size: 13px;
   font-weight: 600;
+}
+
+/* Belongs to the answer, but changes with the apps that are open. */
+.room,
+.old-prompts {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+}
+
+.room:empty {
+  display: none;
+}
+
+.room code {
+  overflow-wrap: anywhere;
 }
 
 .meter {

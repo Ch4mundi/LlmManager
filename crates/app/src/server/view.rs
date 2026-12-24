@@ -54,6 +54,10 @@ pub struct View {
     pub model_name: Option<String>,
     /// Start of loading, or the end of the wait
     pub since: Option<Instant>,
+    /// Start of a model that is running, if somebody knows it
+    pub runs_since: Option<Instant>,
+    /// Of a model that is running
+    pub context: Option<u64>,
     /// The app itself is starting or stopping something. Until that ends, nothing else can start.
     pub is_own: bool,
     /// llama-server still has the settings from before a change of the entry.
@@ -75,6 +79,8 @@ impl View {
             entry: None,
             model_name: None,
             since: None,
+            runs_since: None,
+            context: None,
             is_own: false,
             is_outdated: false,
         }
@@ -208,8 +214,13 @@ impl ServerState {
         }
 
         let others = self.others.read();
+        let loaded = self.loaded.read();
         let mut rest = others.as_ref().map_or_else(Vec::new, |others| {
             let mut views = of_lm_studio(others, entries);
+            for view in &mut views {
+                let is_it = |(name, _): &&(String, Instant)| view.model_name.as_ref() == Some(name);
+                view.runs_since = loaded.as_ref().filter(is_it).map(|(_, since)| *since);
+            }
             views.extend(of_ollama(others));
             views
         });
@@ -229,6 +240,8 @@ impl ServerState {
                     activity: Activity::Stopping,
                     is_own: true,
                     since: None,
+                    runs_since: None,
+                    context: None,
                     ..view
                 };
                 match target {
@@ -295,7 +308,11 @@ fn of_llama_server(seen: &Seen, entries: &[&Entry], outdated: Option<&(u32, Stri
     let has_other_alias = |entry: &Entry| alias.as_ref().is_some_and(|alias| *alias != entry.alias);
     let is_outdated = marked.is_some() || entry.is_some_and(has_other_alias);
     let name = entry.map(|entry| entry.key.clone());
+    // Until the next start, the server still has the former one.
+    let context = entry.filter(|_| activity == Activity::Running && !is_outdated);
     View {
+        context: context.map(|entry| entry.context),
+        runs_since: seen.running_since,
         is_outdated: runs && is_outdated,
         name: name.or_else(|| alias.clone()).filter(|_| runs),
         entry: entry.filter(|_| runs).cloned(),
@@ -334,6 +351,7 @@ fn of_instance(instance: &Instance, entries: &[&Entry]) -> View {
         name: name.or_else(|| instance.name()).map(str::to_owned),
         entry: entry.cloned(),
         model_name: instance.identifier.clone(),
+        context: instance.context,
         ..View::new(Activity::Running)
     }
 }

@@ -18,9 +18,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::http::{self, Answer};
 use crate::llama_server::{self, LlamaServer, Stopped};
 use crate::lm_studio::{self, Instance, LmStudio, Wanted};
-use crate::memory;
+use crate::memory::Estimate;
 use crate::paths::Paths;
 use crate::registry::{Edit, Entry, Registry, Runner};
+use crate::system::{self, Leaving, Memory, Shortage};
 use crate::zsh_sync::{self, Saved, SyncError};
 
 /// Embedding models below this size fit next to a large model.
@@ -268,6 +269,9 @@ pub enum Occupant {
     OtherProgram,
     /// The program runs, but it does not say what is loaded.
     Unclear(Program),
+    /// All open apps together: they use so much that the model has no room right now. A yes means
+    /// to start in spite of it.
+    OtherApps(Shortage),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -294,6 +298,8 @@ impl Occupant {
                 one.identifier == other.identifier && one.key == other.key
             }
             (Self::Ollama(one), Self::Ollama(other)) => one.name == other.name,
+            // Is a little different at every look.
+            (Self::OtherApps(_), Self::OtherApps(_)) => true,
             _ => self == other,
         }
     }
@@ -372,6 +378,52 @@ impl Status {
         }
         occupants
     }
+
+    /// What a start ends before it loads the new model, after a yes to all [`Self::occupants`].
+    pub fn leaving(&self) -> Leaving {
+        let is_ended = |status: &llama_server::Status| {
+            status.pid.is_some() && status.state != llama_server::State::Other
+        };
+        let mut leaving = Leaving {
+            llama_server: self.llama.as_ref().is_ok_and(is_ended),
+            ..Leaving::default()
+        };
+        if let lm_studio::State::Running { loaded, .. } = &self.others.lm_studio {
+            for instance in loaded {
+                let bytes = instance.size_bytes.unwrap_or(0);
+                // The same choice as in `unload_all`
+                if instance.is_minor() || instance.identifier.is_none() {
+                    leaving.staying += bytes;
+                } else {
+                    leaving.lm_studio += bytes;
+                }
+            }
+        }
+        let in_ollama = self.others.ollama.iter().flatten();
+        leaving.staying += in_ollama.filter_map(|model| model.size_bytes).sum::<u64>();
+        leaving
+    }
+}
+
+/// What to start, and what the caller knows about it.
+#[derive(Debug, Clone, Copy)]
+pub struct Plan<'a> {
+    pub entry: &'a Entry,
+    /// With the context of the entry. If it is unknown, nobody asks because of the memory.
+    pub need: Estimate,
+    /// Something else speaks against the model, so the user has to say yes in any case. The result
+    /// names everything else that is in the way too, so one question is enough.
+    pub asks_first: bool,
+}
+
+impl<'a> From<&'a Entry> for Plan<'a> {
+    fn from(entry: &'a Entry) -> Self {
+        Self {
+            entry,
+            need: Estimate::UNKNOWN,
+            asks_first: false,
+        }
+    }
 }
 
 /// What to stop.
@@ -401,12 +453,19 @@ pub struct Control {
     llama: LlamaServer,
     lm_studio: LmStudio,
     ollama_port: u16,
+    memory: Memory,
 }
 
 impl Control {
     /// Like the programs and ports of the runners, the port of Ollama has no default, so a test
-    /// cannot reach the real one.
-    pub fn new(paths: Paths, llama: LlamaServer, lm_studio: LmStudio, ollama_port: u16) -> Self {
+    /// cannot reach the real one. The same with the memory: a test must not depend on open apps.
+    pub fn new(
+        paths: Paths,
+        llama: LlamaServer,
+        lm_studio: LmStudio,
+        ollama_port: u16,
+        memory: Memory,
+    ) -> Self {
         #[cfg(test)]
         assert_ne!(ollama_port, 11434, "tests need a port of their own");
         Self {
@@ -414,7 +473,12 @@ impl Control {
             llama,
             lm_studio,
             ollama_port,
+            memory,
         }
+    }
+
+    pub fn memory(&self) -> &Memory {
+        &self.memory
     }
 
     pub fn paths(&self) -> &Paths {
@@ -473,44 +537,45 @@ impl Control {
         }
     }
 
-    /// Starts the model of `entry` and waits until it is ready. Whatever the app or `llm-start`
+    /// Starts the model of the entry and waits until it is ready. Whatever the app or `llm-start`
     /// has loaded before is stopped first, in both runners.
     ///
     /// `agreed` is what the user has said yes to. If there is anything else, nothing happens and
     /// the result is [`Outcome::Asks`]. After an error or a cancellation nothing is left loaded.
-    pub fn start(
+    pub fn start<'a>(
         &self,
-        entry: &Entry,
+        plan: impl Into<Plan<'a>>,
         agreed: &[Occupant],
         cancel: &Cancel,
         progress: &dyn Fn(Phase),
     ) -> Result<Outcome, Failure> {
-        self.start_or_restart(entry, false, agreed, cancel, progress)
+        self.start_or_restart(plan.into(), false, agreed, cancel, progress)
     }
 
     /// The same, but also if the model already runs: after a change of its settings.
-    pub fn restart(
+    pub fn restart<'a>(
         &self,
-        entry: &Entry,
+        plan: impl Into<Plan<'a>>,
         agreed: &[Occupant],
         cancel: &Cancel,
         progress: &dyn Fn(Phase),
     ) -> Result<Outcome, Failure> {
-        self.start_or_restart(entry, true, agreed, cancel, progress)
+        self.start_or_restart(plan.into(), true, agreed, cancel, progress)
     }
 
     fn start_or_restart(
         &self,
-        entry: &Entry,
+        plan: Plan,
         again: bool,
         agreed: &[Occupant],
         cancel: &Cancel,
         progress: &dyn Fn(Phase),
     ) -> Result<Outcome, Failure> {
         let mut lock = self.lock()?;
+        let entry = plan.entry;
         match &entry.runner {
             Runner::LlamaCpp { .. } => {
-                self.start_llama(&mut lock, entry, again, agreed, cancel, progress)
+                self.start_llama(&mut lock, plan, again, agreed, cancel, progress)
             }
             // LM Studio says with which settings a model is loaded, so there is nothing to force.
             Runner::LmStudio { lms_key } => {
@@ -520,7 +585,7 @@ impl Control {
                     identifier: &identifier,
                     context: entry.context,
                 };
-                self.start_lm_studio(&mut lock, wanted, agreed, cancel, progress)
+                self.start_lm_studio(&mut lock, plan, wanted, agreed, cancel, progress)
             }
         }
     }
@@ -528,13 +593,14 @@ impl Control {
     fn start_llama(
         &self,
         lock: &mut Lock,
-        entry: &Entry,
+        plan: Plan,
         again: bool,
         agreed: &[Occupant],
         cancel: &Cancel,
         progress: &dyn Fn(Phase),
     ) -> Result<Outcome, Failure> {
         // Everything that can be checked comes first, while the old model is still running.
+        let entry = plan.entry;
         let Some(llama) = self.llama.check(entry, again)? else {
             return Ok(Outcome::Ready);
         };
@@ -542,7 +608,7 @@ impl Control {
             llama: Ok(llama),
             others: self.others(),
         };
-        if let Some(outcome) = not_agreed(&status, false, agreed) {
+        if let Some(outcome) = self.not_agreed(&status, plan, agreed) {
             return Ok(outcome);
         }
         if self.wait_for_late_load(lock, cancel, progress)? {
@@ -562,6 +628,7 @@ impl Control {
     fn start_lm_studio(
         &self,
         lock: &mut Lock,
+        plan: Plan,
         wanted: Wanted,
         agreed: &[Occupant],
         cancel: &Cancel,
@@ -576,7 +643,7 @@ impl Control {
         };
         // Asked before LM Studio opens, which takes a while, and again when it says what is loaded.
         let before = status()?;
-        if let Some(outcome) = not_agreed(&before, true, agreed) {
+        if let Some(outcome) = self.not_agreed(&before, plan, agreed) {
             return Ok(outcome);
         }
         let has_just_started = before.others.lm_studio == lm_studio::State::Closed;
@@ -585,7 +652,9 @@ impl Control {
             if !self.lm_studio.start_server(cancel)? {
                 return Ok(Outcome::Cancelled);
             }
-            if let Some(outcome) = not_agreed(&status()?, true, agreed) {
+            // Not the memory again: LM Studio itself needs some of it, and a question that only
+            // appears after LM Studio has opened would come too late.
+            if let Some(outcome) = self.not_agreed(&status()?, plan.entry.into(), agreed) {
                 return Ok(outcome);
             }
         }
@@ -723,15 +792,48 @@ impl Control {
         Ok(Room::Made)
     }
 
+    /// Everything in the way, if there is something that the user has not agreed to.
+    fn not_agreed(&self, status: &Status, plan: Plan, agreed: &[Occupant]) -> Option<Outcome> {
+        let (is_lm_studio, is_loaded) = match &plan.entry.runner {
+            Runner::LlamaCpp { .. } => (false, false),
+            Runner::LmStudio { lms_key } => {
+                let wanted = Wanted {
+                    key: lms_key,
+                    identifier: &plan.entry.model_name(),
+                    context: plan.entry.context,
+                };
+                let is_loaded = match &status.others.lm_studio {
+                    lm_studio::State::Running { loaded, .. } => {
+                        loaded.iter().any(|instance| wanted.is(instance))
+                    }
+                    _ => false,
+                };
+                (true, is_loaded)
+            }
+        };
+        let mut occupants = status.occupants(is_lm_studio);
+        // A model that is there already needs no room.
+        if !is_loaded {
+            let sample = self.memory.sample();
+            let room = sample.room_for(plan.need, status.leaving());
+            if let system::Room::Short(shortage) = room {
+                occupants.push(Occupant::OtherApps(shortage));
+            }
+        }
+        let is_agreed = |occupant: &Occupant| agreed.iter().any(|other| other.is_same(occupant));
+        let asks = plan.asks_first && !is_loaded || !occupants.iter().all(is_agreed);
+        asks.then_some(Outcome::Asks(occupants))
+    }
+
     /// A program that is gone gives its memory back at once, but LM Studio goes on running. So
     /// this waits as long as the free memory still grows.
     fn wait_for_memory(&self) {
         let timing = self.lm_studio.timing();
         let start = Instant::now();
-        let mut before = memory::free_percent();
+        let mut before = self.memory.sample().free_percent;
         while start.elapsed() < timing.memory {
             thread::sleep(timing.poll);
-            let now = memory::free_percent();
+            let now = self.memory.sample().free_percent;
             if now <= before {
                 return;
             }
@@ -838,16 +940,10 @@ fn system(error: io::Error) -> Reason {
     Reason::System(error.to_string())
 }
 
-/// Everything in the way, if there is something that the user has not agreed to.
-fn not_agreed(status: &Status, is_lm_studio: bool, agreed: &[Occupant]) -> Option<Outcome> {
-    let occupants = status.occupants(is_lm_studio);
-    let is_agreed = |occupant: &Occupant| agreed.iter().any(|other| other.is_same(occupant));
-    (!occupants.iter().all(is_agreed)).then_some(Outcome::Asks(occupants))
-}
-
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::sync::Mutex;
 
     use super::*;
     use crate::fake_launchd::{Journal, Run};
@@ -855,7 +951,9 @@ mod tests {
     use crate::llama_server::tests::Mac;
     use crate::llama_server::{State as Llama, Status as LlamaStatus};
     use crate::lm_studio::Timing;
+    use crate::system::{Sample, Usage};
 
+    const GB: u64 = 1_000_000_000;
     const FAST: Timing = Timing {
         poll: Duration::from_millis(5),
         appear: Duration::from_millis(300),
@@ -875,6 +973,8 @@ mod tests {
         control: Control,
         /// Of both programs together
         journal: Journal,
+        /// Says nothing unless a test wants it to.
+        memory: Arc<Mutex<Sample>>,
     }
 
     fn model(key: &str, format: &'static str, size_bytes: u64, is_embedding: bool) -> FakeModel {
@@ -907,12 +1007,19 @@ mod tests {
             mac.fake.world().journal = journal.clone();
             let lm_studio = LmStudio::new(studio.lms.clone(), studio.port, timing);
             let server = mac.server.clone();
-            let control = Control::new(mac.paths.clone(), server, lm_studio, studio.ollama_port);
+            let memory: Arc<Mutex<Sample>> = Arc::default();
+            let source = Memory::new({
+                let memory = memory.clone();
+                move || *memory.lock().unwrap()
+            });
+            let paths = mac.paths.clone();
+            let control = Control::new(paths, server, lm_studio, studio.ollama_port, source);
             Self {
                 mac,
                 studio,
                 control,
                 journal,
+                memory,
             }
         }
 
@@ -996,12 +1103,137 @@ mod tests {
             Occupant::Ollama(model) => &model.name,
             Occupant::OtherProgram => "other",
             Occupant::Unclear(program) => program.name(),
+            Occupant::OtherApps(_) => "apps",
         });
         names.collect()
     }
 
     fn ready() -> Result<Outcome, Failure> {
         Ok(Outcome::Ready)
+    }
+
+    /// Needs 9 GB
+    fn planned(entry: &Entry) -> Plan<'_> {
+        Plan {
+            need: Estimate::about(9 * GB),
+            ..entry.into()
+        }
+    }
+
+    fn start_planned(desk: &Desk, plan: Plan, agreed: &[Occupant]) -> Result<Outcome, Failure> {
+        desk.control
+            .start(plan, agreed, &Cancel::default(), &|_| {})
+    }
+
+    /// 24 GB, of which apps use `apps` and everything that is wired `wired`
+    fn in_use(desk: &Desk, apps: u64, wired: u64) {
+        *desk.memory.lock().unwrap() = Sample {
+            usage: Some(Usage {
+                free: 24 * GB - apps - wired,
+                cached: 0,
+                apps,
+                wired,
+                compressed: 0,
+            }),
+            ..Sample::default()
+        };
+    }
+
+    fn apps(missing: u64, apps: u64) -> Occupant {
+        Occupant::OtherApps(Shortage { missing, apps })
+    }
+
+    #[test]
+    fn short_memory_needs_a_yes_before_anything_is_stopped() {
+        let desk = Desk::new();
+        let (small, big) = (desk.gguf("small"), desk.gguf("big"));
+        assert_eq!(desk.start(&small), ready());
+        // 2 GB free, 5 GB in apps, and the 5 GB of `small`, which the start gives back: 12 GB
+        in_use(&desk, 10 * GB, 8 * GB + GB / 2);
+        let need = |need| Plan {
+            need: Estimate::about(need * GB),
+            ..planned(&big)
+        };
+        let short = Ok(Outcome::Asks(vec![apps(4 * GB + GB / 2, 10 * GB)]));
+        assert_eq!(start_planned(&desk, need(20), &[]), short);
+        assert_eq!(desk.journal(), ["+ small"]);
+        assert_eq!(desk.mac.running().as_deref(), Some("small"));
+
+        // The amount is another one at every look, but the question is the same.
+        let agreed = [apps(GB, GB)];
+        assert_eq!(start_planned(&desk, need(20), &agreed), ready());
+        assert_eq!(desk.journal(), ["+ small", "- small", "+ big"]);
+        // Enough, with some swapping
+        assert_eq!(desk.start(&small), ready());
+        assert_eq!(start_planned(&desk, need(17), &[]), ready());
+    }
+
+    #[test]
+    fn one_question_names_everything_in_the_way() {
+        let desk = Desk::new();
+        desk.by_user("maker/gpt", "mine");
+        in_use(&desk, 20 * GB, 3 * GB);
+        let gemma = mlx("gemma", 65_536);
+        // 1 GB is free, 10 GB can be had from apps, and 6 GB more when the other model is gone.
+        let plan = Plan {
+            need: Estimate::about(21 * GB),
+            asks_first: true,
+            ..planned(&gemma)
+        };
+        let Ok(Outcome::Asks(occupants)) = start_planned(&desk, plan, &[]) else {
+            panic!();
+        };
+        assert_eq!(names(&occupants), ["mine", "apps"]);
+        assert_eq!(occupants[1], apps(4 * GB, 20 * GB));
+        // A yes to only one of both is not enough.
+        let asked = Ok(Outcome::Asks(occupants.clone()));
+        let plan = Plan {
+            asks_first: false,
+            ..plan
+        };
+        assert_eq!(start_planned(&desk, plan, &occupants[..1]), asked);
+        assert_eq!(start_planned(&desk, plan, &occupants[1..]), asked);
+        assert_eq!(desk.loaded(), ["mine"]);
+        assert_eq!(start_planned(&desk, plan, &occupants), ready());
+        assert_eq!(desk.loaded(), ["llm-manager/gemma"]);
+
+        // It is there already, so it needs no room.
+        in_use(&desk, 20 * GB, 4 * GB);
+        assert_eq!(start_planned(&desk, planned(&gemma), &[]), ready());
+        let plan = Plan {
+            asks_first: true,
+            ..planned(&gemma)
+        };
+        assert_eq!(start_planned(&desk, plan, &[]), ready());
+    }
+
+    #[test]
+    fn asks_first_although_nothing_is_in_the_way() {
+        let desk = Desk::new();
+        let big = desk.gguf("big");
+        let plan = Plan {
+            asks_first: true,
+            ..planned(&big)
+        };
+        let nothing = Ok(Outcome::Asks(Vec::new()));
+        assert_eq!(start_planned(&desk, plan, &[]), nothing);
+        assert_eq!(desk.journal(), [""; 0]);
+        assert_eq!(start_planned(&desk, planned(&big), &[]), ready());
+    }
+
+    #[test]
+    fn only_what_a_start_really_ends_gives_memory_back() {
+        let desk = Desk::new();
+        assert_eq!(desk.control.status().leaving(), Leaving::default());
+        assert_eq!(desk.start(&desk.gguf("small")), ready());
+        desk.by_user("maker/gpt", "mine");
+        desk.by_user("nomic", "nomic");
+        let expected = Leaving {
+            llama_server: true,
+            lm_studio: 12 * GB,
+            staying: 84_000_000,
+        };
+        assert_eq!(desk.control.status().leaving(), expected);
     }
 
     #[test]

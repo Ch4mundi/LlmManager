@@ -8,9 +8,7 @@ use llm_core::registry::{Entry, Runner};
 use llm_core::zsh_sync;
 
 use super::state::{ListState, ModelsState};
-use crate::server::{
-    Activity, Elapsed, EndButton, Host, Place, ServerState, View, focus, focus_on,
-};
+use crate::server::{Activity, Elapsed, EndButton, Host, Place, ServerState, View, Wish, focus};
 use crate::state::AppState;
 
 #[component]
@@ -19,14 +17,7 @@ pub fn Controls(id: String) -> Element {
     let (language, texts) = (state.language(), state.texts());
     let server = use_context::<ServerState>();
     let models = use_context::<ModelsState>();
-    let mut question = server.question;
     let mut place: Place = use_signal(|| None);
-    // The question belongs to the details that are open now.
-    use_drop(move || {
-        if question.peek().is_some() {
-            question.set(None);
-        }
-    });
 
     let overview = models.overview.read();
     let list = models.list.read();
@@ -96,10 +87,6 @@ pub fn Controls(id: String) -> Element {
         judge(model, configured, entry.context, overview.limit())
     };
 
-    let asked = question.read().clone();
-    let asked = others
-        .iter()
-        .find(|c| can_start_now(c) && Some(&c.entry.key) == asked.as_ref());
     // What the context above the calculation means: nothing for llama-server, whose entry decides.
     let context_hint = others.iter().filter(|c| can_start_now(c)).find_map(|c| {
         let context = language.context(c.entry.context);
@@ -167,57 +154,7 @@ pub fn Controls(id: String) -> Element {
             if let Some(why) = cannot_start {
                 p { class: "hint", {why} }
             }
-            if let Some(asked) = asked {
-                div {
-                    class: "question",
-                    role: "group",
-                    aria_labelledby: "too-big",
-                    tabindex: "-1",
-                    onkeydown: move |event| {
-                        if event.key() == Key::Escape {
-                            // Would also close the details.
-                            event.stop_propagation();
-                            focus(place);
-                            question.set(None);
-                        }
-                    },
-                    // VoiceOver reads the question when it gets the focus.
-                    onmounted: move |event| focus_on(event.data()),
-                    p { id: "too-big",
-                        {
-                            let judgement = judged(&asked.entry);
-                            let limit = judgement.limit.map(|limit| language.size(limit.bytes));
-                            let need = language.estimate(judgement.need);
-                            (texts.too_big_question)(&need, &limit.unwrap_or_default())
-                        }
-                    }
-                    div { class: "buttons",
-                        button {
-                            r#type: "button",
-                            class: "button",
-                            tabindex: "0",
-                            onclick: move |_| {
-                                focus(place);
-                                question.set(None);
-                            },
-                            {texts.cancel}
-                        }
-                        button {
-                            r#type: "button",
-                            class: "button",
-                            tabindex: "0",
-                            onclick: {
-                                let entry = asked.entry.clone();
-                                move |_| {
-                                    focus(place);
-                                    server.start(entry.clone());
-                                }
-                            },
-                            {texts.start_anyway}
-                        }
-                    }
-                }
-            } else if !others.is_empty() {
+            if !others.is_empty() {
                 div { class: "buttons",
                     for candidate in &others {
                         button {
@@ -228,15 +165,16 @@ pub fn Controls(id: String) -> Element {
                             tabindex: "0",
                             disabled: !can_start_now(candidate),
                             onclick: {
-                                let entry = candidate.entry.clone();
-                                let judgement = judged(&entry);
+                                let judgement = judged(&candidate.entry);
+                                let is_too_big = judgement.verdict == Verdict::TooBig;
+                                let wish = Wish {
+                                    entry: candidate.entry.clone(),
+                                    need: judgement.need,
+                                    too_big: judgement.limit.filter(|_| is_too_big),
+                                };
                                 move |_| {
-                                    if judgement.verdict == Verdict::TooBig {
-                                        question.set(Some(entry.key.clone()));
-                                    } else {
-                                        focus(place);
-                                        server.start(entry.clone());
-                                    }
+                                    focus(place);
+                                    server.start(wish.clone());
                                 }
                             },
                             match (views.runs(), entries > 1) {

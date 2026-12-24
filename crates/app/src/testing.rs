@@ -23,6 +23,7 @@ use llm_core::lm_studio::{self, LmStudio};
 use llm_core::paths::Paths;
 use llm_core::registry::{Entry, Registry, Runner};
 use llm_core::settings::Settings;
+use llm_core::system::{Memory, Pressure, Sample, Swap, Usage};
 use llm_core::zsh_sync;
 use tokio::runtime::Runtime;
 
@@ -30,6 +31,7 @@ use crate::App;
 use crate::models::ModelsState;
 use crate::server::{ServerAccess, ServerState};
 use crate::state::AppState;
+use crate::status::MemoryState;
 
 /// The programs that stand in for the real ones
 pub struct Programs {
@@ -38,7 +40,27 @@ pub struct Programs {
     pub lms: PathBuf,
     pub lm_studio_port: u16,
     pub ollama_port: u16,
+    /// Never the one of this Mac, which would depend on the apps that are open
+    pub memory: Memory,
 }
+
+/// Enough for every model that is not too big
+pub const ROOMY: Sample = Sample {
+    ram: Some(24 << 30),
+    free_percent: Some(82),
+    pressure: Some(Pressure::Normal),
+    swap: Some(Swap {
+        used: 8 * GB / 10,
+        total: 2 * GB,
+    }),
+    usage: Some(Usage {
+        free: 10 * GB,
+        cached: 8 * GB,
+        apps: 3 * GB,
+        wired: 3 * GB,
+        compressed: GB / 2,
+    }),
+};
 
 impl Default for Programs {
     fn default() -> Self {
@@ -48,6 +70,7 @@ impl Default for Programs {
             lms: "/nonexistent/lms".into(),
             lm_studio_port: 1,
             ollama_port: 1,
+            memory: Memory::new(|| ROOMY),
         }
     }
 }
@@ -116,9 +139,16 @@ impl TestApp {
             },
         );
         let access = ServerAccess {
-            control: Control::new(paths.clone(), llama, lm_studio, programs.ollama_port),
+            control: Control::new(
+                paths.clone(),
+                llama,
+                lm_studio,
+                programs.ollama_port,
+                programs.memory,
+            ),
             interval,
             others_interval: interval,
+            hidden_interval: interval,
         };
         let mut dom = VirtualDom::new(App)
             .with_root_context(paths.clone())
@@ -184,6 +214,14 @@ impl TestApp {
 
     pub fn change_server(&mut self, action: impl FnOnce(ServerState)) -> String {
         self.in_server(action);
+        self.draw()
+    }
+
+    pub fn change_memory(&mut self, sample: Sample) -> String {
+        let _tokio = self.runtime.enter();
+        self.dom.in_scope(ScopeId::APP, || {
+            consume_context::<MemoryState>().show(sample);
+        });
         self.draw()
     }
 

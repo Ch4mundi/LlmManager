@@ -19,6 +19,7 @@ use llm_core::lm_studio::{self, Instance, LmStudio};
 use llm_core::overview::StartList;
 use llm_core::paths::Paths;
 use llm_core::registry::Entry;
+use llm_core::system::Memory;
 
 const LAUNCHCTL: &str = "/bin/launchctl";
 const LLAMA_PORT: u16 = 8080;
@@ -36,7 +37,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let timing = llama_server::Timing::default();
     let llama = LlamaServer::new(paths.clone(), launchctl, LLAMA_PORT, timing);
     let lm_studio = LmStudio::new(paths.lms(), LM_STUDIO_PORT, lm_studio::Timing::default());
-    let control = Control::new(paths, llama, lm_studio, OLLAMA_PORT);
+    let control = Control::new(paths, llama, lm_studio, OLLAMA_PORT, Memory::of_this_mac());
 
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();

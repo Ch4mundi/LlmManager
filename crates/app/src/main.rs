@@ -4,6 +4,7 @@ mod models;
 mod server;
 mod shell;
 mod state;
+mod status;
 #[cfg(test)]
 mod testing;
 
@@ -16,11 +17,13 @@ use llm_core::control::Control;
 use llm_core::llama_server::{self, LlamaServer};
 use llm_core::lm_studio::{self, LmStudio};
 use llm_core::paths::Paths;
+use llm_core::system::Memory;
 
 use crate::models::ModelsState;
 use crate::server::{ServerAccess, ServerState};
 use crate::shell::Shell;
 use crate::state::AppState;
+use crate::status::MemoryState;
 
 const APP_NAME: &str = "LlmManager";
 /// Part of the program instead of an asset file, so `cargo run` and a bundled app look the same.
@@ -50,9 +53,16 @@ fn main() {
     );
     let lm_studio = LmStudio::new(paths.lms(), LM_STUDIO_PORT, lm_studio::Timing::default());
     let access = ServerAccess {
-        control: Control::new(paths.clone(), llama, lm_studio, OLLAMA_PORT),
+        control: Control::new(
+            paths.clone(),
+            llama,
+            lm_studio,
+            OLLAMA_PORT,
+            Memory::of_this_mac(),
+        ),
         interval: Duration::from_secs(2),
         others_interval: Duration::from_secs(10),
+        hidden_interval: Duration::from_secs(10),
     };
 
     let window = WindowBuilder::new()
@@ -81,8 +91,12 @@ fn App() -> Element {
         control,
         interval,
         others_interval,
+        hidden_interval,
     } = use_context();
+    let source = control.memory().clone();
     let server = use_context_provider(|| ServerState::new(control, models));
-    server.use_watcher(interval, others_interval);
+    let memory = use_context_provider(|| MemoryState::new(source, server));
+    let visible = server.use_watcher(interval, others_interval);
+    memory.use_watcher(visible, interval, hidden_interval);
     rsx! { Shell {} }
 }

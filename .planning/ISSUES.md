@@ -36,22 +36,6 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Quick
 - **Suggested phase:** Future
 
-### ISS-006: Memory for old prompts is not shown
-- **Discovered:** Phase 1 Plan 3 Task 1 (2026-12-23)
-- **Type:** UX
-- **Description:** llama-server keeps old prompts in normal memory, by default up to 8 GB (`--cache-ram`). This is not part of the GPU limit and therefore not of the verdict, but it can cause swapping on a 24 GB Mac. Only the entry `qwen4` limits it (1024 MB). The live status could show it, and new entries could get a limit
-- **Impact:** Low (works correctly, this would enhance)
-- **Effort:** Quick
-- **Suggested phase:** 2 (02-04)
-
-### ISS-007: Estimates were never compared with measured values
-- **Discovered:** Phase 1 Plan 3 Task 1 (2026-12-23)
-- **Type:** Testing
-- **Description:** The estimates agree with the user's notes (about 19 GB for Qwen3.6 and Qwen4), but not with a measurement of each part. llama-server only logs the buffer sizes with more verbosity. Qwen4 is the least certain: its header has more attention values (`indexer`, `compress_ratios`) than the formula uses. Compare them when the app starts models itself
-- **Impact:** Low (works correctly, this would enhance)
-- **Effort:** Quick
-- **Suggested phase:** 2 (02-04)
-
 ### ISS-009: VoiceOver was never tested
 - **Discovered:** Phase 1 Plan 4 Task 3 (2026-12-23)
 - **Type:** Testing
@@ -84,6 +68,15 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Quick
 - **Suggested phase:** 3 (together with deleting models)
 
+### ISS-015: Context checkpoints may be missing in the estimate
+- **Discovered:** Phase 2 Plan 4 Task 1 (2026-12-24)
+- **Type:** Accuracy
+- **Description:** The only sizes in the log of llama-server are two saved prompts of Qwen4: 681.9 MiB at 12,400 tokens and 1071.4 MiB at 18,007 tokens. The formula for the cache explains 242.2 and 351.7 MiB of them. The rest fits 11 and 18 blocks of about 40 MiB, which could be context checkpoints (`--ctx-checkpoints`, by default up to 32). This is a guess from two lines, not a measurement. If it is right, up to about 1.3 GB can be missing in the estimate for Qwen4 after long prompts. Compare with a long prompt (`measure prompt`)
+- **Impact:** Unknown until it is measured
+- **Effort:** Quick
+- **Measured in 02-04:** one prompt of 19,000 tokens changed the memory of the server by 0.2 GB only. Not measured: a long conversation with many turns, for example through opencode
+- **Suggested phase:** 4 (speed and tool test)
+
 ## Closed Enhancements
 
 ### ISS-005: Extra flags can override fixed settings
@@ -94,6 +87,15 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Quick
 - **Suggested phase:** 2 (02-03)
 - **Closed:** Phase 2 Plan 3 Task 2 (2026-12-24). The form refuses these flags in every spelling, also with `=`, `_`, capital letters or as an environment variable, together with flags that load other models, run tools, serve folders or only print a text. The list is in `crates/core/src/flags.rs`. An entry that somebody writes by hand into `models.toml` or `llm-models.zsh` is not checked until it is opened in the form
+
+### ISS-006: Memory for old prompts is not shown
+- **Discovered:** Phase 1 Plan 3 Task 1 (2026-12-23)
+- **Type:** UX
+- **Description:** llama-server keeps old prompts in normal memory, by default up to 8 GB (`--cache-ram`). This is not part of the GPU limit and therefore not of the verdict, but it can cause swapping on a 24 GB Mac. Only the entry `qwen4` limits it (1024 MB). The live status could show it, and new entries could get a limit
+- **Impact:** Low (works correctly, this would enhance)
+- **Effort:** Quick
+- **Suggested phase:** 2 (02-04)
+- **Closed:** Phase 2 Plan 4 Task 2 (2026-12-24). The details of a llama.cpp entry without `--cache-ram` say that the server keeps up to 8.6 GB of old prompts, and a button opens the form at the flags. New entries get a limit of 1024 MB since 02-03. The app does not change existing entries on its own, and the verdict does not count this memory
 
 ### ISS-008: The close button of the details scrolls away
 - **Discovered:** Phase 1 Plan 4 Task 2 (2026-12-23)
@@ -121,3 +123,12 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Quick
 - **Suggested phase:** 2 (02-03, ask the user)
 - **Closed:** 2026-12-24 in 02-03. The user agreed, the step is removed from the script. Backup next to it: `llm-start.bak.20261224`
+
+### ISS-007: Estimates were never compared with measured values
+- **Discovered:** Phase 1 Plan 3 Task 1 (2026-12-23)
+- **Type:** Testing
+- **Description:** The estimates agree with the user's notes (about 19 GB for Qwen3.6 and Qwen4), but not with a measurement of each part. llama-server only logs the buffer sizes with more verbosity. Qwen4 is the least certain: its header has more attention values (`indexer`, `compress_ratios`) than the formula uses. Compare them when the app starts models itself
+- **Impact:** Low (works correctly, this would enhance)
+- **Effort:** Quick
+- **Suggested phase:** 2 (02-04)
+- **Closed:** 2026-12-24 in 02-04. Measured with Qwen3.5-9B, Qwen3.6 and Qwen4: the estimates are 6 to 10 % too high, the formulas stay

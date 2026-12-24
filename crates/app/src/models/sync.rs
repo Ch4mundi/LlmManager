@@ -15,6 +15,7 @@ use tokio::task::spawn_blocking;
 use super::state::ModelsState;
 use crate::server::{Place, focus, focus_on};
 use crate::state::AppState;
+use crate::status::Front;
 
 /// Which of the two lists wins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,19 +123,21 @@ pub fn SyncNotice() -> Element {
     let mut outcome = sync.outcome;
     let mut place: Place = use_signal(|| None);
 
-    let is_editing = models.editing.is_open();
+    let asked = question();
+    // One message at a time, but never in the middle of the own question.
+    let has_to_wait = asked.is_none() && Front::now().is_some();
+    let is_away = models.editing.is_open() || has_to_wait;
     let look = sync.look.read();
     let is_later = later.read().as_ref() == look.as_ref();
     let look = look
         .as_ref()
-        .filter(|look| look.state != State::Same && !is_later && !is_editing);
-    let asked = question();
+        .filter(|look| look.state != State::Same && !is_later && !is_away);
 
     rsx! {
         // Gets the keyboard focus when a button disappears.
         div { tabindex: "-1", onmounted: move |event| place.set(Some(event.data())),
             div { role: "status",
-                match outcome.read().as_ref().filter(|_| !is_editing) {
+                match outcome.read().as_ref().filter(|_| !is_away) {
                     Some(Ok(backup)) => rsx! {
                         div { class: "notice info",
                             div {

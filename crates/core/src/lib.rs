@@ -14,6 +14,8 @@ pub mod launchd;
 mod llama_log;
 pub mod llama_server;
 pub mod lm_studio;
+mod mac;
+pub mod measure;
 pub mod memory;
 pub mod mlx;
 pub mod model;
@@ -23,6 +25,7 @@ pub mod paths;
 pub mod registry;
 pub mod scan;
 pub mod settings;
+pub mod system;
 pub mod zsh_sync;
 
 #[cfg(test)]
