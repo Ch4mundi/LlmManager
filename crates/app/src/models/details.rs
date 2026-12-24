@@ -13,6 +13,7 @@ use llm_core::paths::Paths;
 use tokio::task::spawn_blocking;
 
 use super::files::Files;
+use super::start::Controls;
 use super::state::{ListState, ModelsState};
 use super::{VerdictLabel, actions, reasons};
 use crate::state::AppState;
@@ -32,8 +33,6 @@ pub fn Details(id: String) -> Element {
         section {
             class: "details",
             aria_labelledby: "details-title",
-            // Scrolls, so the keyboard must be able to reach it.
-            tabindex: "0",
             onkeydown: move |event| {
                 if event.key() == Key::Escape {
                     models.close_details();
@@ -54,17 +53,25 @@ pub fn Details(id: String) -> Element {
                     span { aria_hidden: "true", "×" }
                 }
             }
-            if let Some(path) = model.location() {
-                Actions { path: path.to_owned() }
+            Controls { id: id.clone() }
+            // The part above stays. This one scrolls, so the keyboard must be able to reach it.
+            div {
+                class: "details-body",
+                role: "group",
+                aria_labelledby: "details-title",
+                tabindex: "0",
+                if let Some(path) = model.location() {
+                    Actions { path: path.to_owned() }
+                }
+                if model.status == Status::Ready {
+                    Memory { id: id.clone() }
+                    Entries { id: id.clone() }
+                } else {
+                    NotReady { id: id.clone() }
+                }
+                Facts { id: id.clone() }
+                Files { id: id.clone() }
             }
-            if model.status == Status::Ready {
-                Memory { id: id.clone() }
-                Entries { id: id.clone() }
-            } else {
-                NotReady { id: id.clone() }
-            }
-            Facts { id: id.clone() }
-            Files { id: id.clone() }
         }
     }
 }

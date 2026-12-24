@@ -18,6 +18,9 @@
   --fits: #14682f;
   --tight: #855000;
   --too-big: #b02318;
+  --accent: #0a66d6;
+  --accent-hover: #0855b3;
+  --accent-text: #ffffff;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -39,6 +42,9 @@
     --fits: #6fd68a;
     --tight: #f0b44c;
     --too-big: #ff9a8f;
+    --accent: #6cadff;
+    --accent-hover: #8dc0ff;
+    --accent-text: #0b1a2e;
   }
 }
 
@@ -77,9 +83,15 @@ input {
 }
 
 .sidebar {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 0;
+  overflow-y: auto;
   background: var(--sidebar);
   border-right: 1px solid var(--border);
-  padding: 16px 10px;
+  padding: 16px 10px 12px;
   user-select: none;
   -webkit-user-select: none;
 }
@@ -92,7 +104,7 @@ input {
   padding: 0;
 }
 
-.sidebar button {
+.sidebar nav button {
   width: 100%;
   padding: 6px 10px;
   border: 0;
@@ -101,14 +113,88 @@ input {
   text-align: left;
 }
 
-.sidebar button:hover {
+.sidebar nav button:hover {
   background: var(--hover);
 }
 
-.sidebar button[aria-current="page"] {
+.sidebar nav button[aria-current="page"] {
   background: var(--selected);
   color: var(--selected-text);
   font-weight: 600;
+}
+
+/* The local server, always at the bottom of the sidebar */
+.server {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: 4px;
+  padding: 10px 10px 0;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.server h2,
+.server p {
+  margin: 0;
+}
+
+.server h2 {
+  color: var(--text-soft);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.server .button {
+  margin-top: 4px;
+}
+
+.server-state {
+  position: relative;
+  padding-left: 13px;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+/* Only repeats what the word says. */
+.server-state::before {
+  position: absolute;
+  top: 6px;
+  left: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  content: "";
+}
+
+.server-state.on::before {
+  background: var(--fits);
+}
+
+.server-state.working::before {
+  background: var(--tight);
+}
+
+.server-state.bad::before {
+  background: var(--too-big);
+}
+
+/* Not filled, because nothing runs. */
+.server-state.off::before {
+  background: none;
+  box-shadow: inset 0 0 0 1.5px var(--text-soft);
+}
+
+.server-name,
+.server .elapsed {
+  padding-left: 13px;
+  overflow-wrap: anywhere;
+}
+
+.elapsed {
+  color: var(--text-soft);
+  font-variant-numeric: tabular-nums;
 }
 
 .content {
@@ -176,12 +262,51 @@ h1 {
   background: var(--hover);
 }
 
+.button.primary {
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-weight: 500;
+}
+
+.button.primary:hover {
+  background: var(--accent-hover);
+}
+
+/* Gray instead of transparent, so the text stays readable. */
+.button:disabled {
+  border-color: var(--border);
+  background: none;
+  color: var(--text-soft);
+}
+
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+
 /* Messages of programs and of the system */
 .technical {
   color: var(--text-soft);
   font: 12px/1.45 ui-monospace, monospace;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
+}
+
+.log {
+  max-height: 150px;
+  margin: 6px 0 0;
+  overflow-y: auto;
+}
+
+.problem {
+  min-width: 0;
+}
+
+.problem summary {
+  margin-top: 4px;
+  font-size: 12px;
 }
 
 fieldset {
@@ -236,7 +361,7 @@ fieldset .hint {
 }
 
 .fixed .notice {
-  margin: 12px 20px 0;
+  margin: 12px 20px;
 }
 
 .fixed code {
@@ -531,22 +656,74 @@ fieldset .hint {
 
 /* Details */
 
+/* The title and the buttons stay, only the part below scrolls. All of it scrolls only if a long
+   message above leaves too little space. */
 .details {
+  display: flex;
   flex: 0 0 clamp(330px, 44%, 460px);
+  flex-direction: column;
+  min-height: 0;
   overflow-y: auto;
-  padding: 14px 18px 24px;
   border-left: 1px solid var(--border);
 }
 
-.details:focus-visible {
+.details-body {
+  flex: 1 0 80px;
+  height: 0;
+  overflow-y: auto;
+  padding: 2px 18px 24px;
+}
+
+.details-body:focus-visible {
   outline-offset: -2px;
 }
 
 .details header {
   display: flex;
+  flex: none;
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
+  padding: 14px 18px 10px;
+}
+
+.control {
+  display: grid;
+  flex: none;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 0 18px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.running {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.running-word {
+  font-weight: 600;
+}
+
+.running code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Stop and Cancel are on the right, away from Start. */
+.running .button {
+  flex: none;
+  margin-left: auto;
+}
+
+.question {
+  display: grid;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--notice-border);
+  border-radius: 8px;
+  background: var(--notice);
 }
 
 .details h2 {

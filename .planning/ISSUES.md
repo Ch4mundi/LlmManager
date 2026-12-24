@@ -60,14 +60,6 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Quick
 - **Suggested phase:** 2 (02-04)
 
-### ISS-008: The close button of the details scrolls away
-- **Discovered:** Phase 1 Plan 4 Task 2 (2026-12-23)
-- **Type:** UX
-- **Description:** The details are longer than a small window, and their title with the close button scrolls with them. Escape also closes them. A title that stays at the top would fix it
-- **Impact:** Low (works correctly, this would enhance)
-- **Effort:** Quick
-- **Suggested phase:** 2 (02-01, when the start button is added to the details)
-
 ### ISS-009: VoiceOver was never tested
 - **Discovered:** Phase 1 Plan 4 Task 3 (2026-12-23)
 - **Type:** Testing
@@ -84,6 +76,29 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Quick
 - **Suggested phase:** 2 (02-03, ask the user)
 
+### ISS-011: Once, the window did not appear after the start
+- **Discovered:** Phase 2 Plan 1 Task 2 (2026-12-23)
+- **Type:** Robustness
+- **Description:** In 1 of 9 starts from the terminal, the app ran without a window and without a log line until it was ended after 14 seconds. According to the system log, WebKit had received the page but did not run the script of Dioxus, and Dioxus shows the window only after that. No code of the app itself runs before this point. Five more starts in the same way were fine. The cause is not known, and nobody has checked whether earlier versions had it too. Watch for it; if it comes back, the app could load the page again if nothing is drawn after a few seconds
+- **Impact:** Unknown, probably rare. Quitting and starting again helps
+- **Effort:** Medium
+- **Suggested phase:** 5 (05-02, or as soon as it happens again)
+
+### ISS-012: The wait between two starts could be shorter
+- **Discovered:** Phase 2 Plan 1 Task 3 (2026-12-23)
+- **Type:** UX
+- **Description:** The LaunchAgent of the user has `ThrottleInterval` 30, so launchd lets 30 s pass between two starts of the server. With 10 (the default of launchd), the wait is hardly noticeable, also for `llm-start`. A crashing model that was started in the terminal would then be tried again every 10 s instead of every 30 s. The change needs a backup of the plist and `bootout` plus `bootstrap`, which stops a running model. Do it only after the user agreed and while no model runs
+- **Impact:** Low (works correctly, this would enhance)
+- **Effort:** Quick
+- **Suggested phase:** 2 (as soon as no model runs)
+
 ## Closed Enhancements
 
-None yet.
+### ISS-008: The close button of the details scrolls away
+- **Discovered:** Phase 1 Plan 4 Task 2 (2026-12-23)
+- **Type:** UX
+- **Description:** The details are longer than a small window, and their title with the close button scrolls with them. Escape also closes them. A title that stays at the top would fix it
+- **Impact:** Low (works correctly, this would enhance)
+- **Effort:** Quick
+- **Suggested phase:** 2 (02-01, when the start button is added to the details)
+- **Closed:** Phase 2 Plan 1 Task 2 (2026-12-23). The title, the close button and the buttons to start and stop stay at the top, only the part below scrolls

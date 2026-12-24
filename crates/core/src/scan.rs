@@ -17,7 +17,7 @@
 //! - Known texts and settings (README.md, config.json) follow the same rule, or belong to the
 //!   MLX model whose folder they are in.
 //! - Everything else, for example `pytorch_model.bin`, stays unassigned. So do helpers without
-//!   any model.
+//!   any model. Only the `.DS_Store` files of Finder are left out if they belong to no model.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -67,6 +67,18 @@ pub enum Problem {
     Ignored {
         path: PathBuf,
     },
+}
+
+impl Scan {
+    /// Lists a file that belongs to no model.
+    pub(crate) fn leave_over(&mut self, path: PathBuf, size_bytes: u64) {
+        // Finder leaves one in every folder somebody has looked at. Nobody can do anything with it.
+        if path.file_name().is_some_and(|name| name == ".DS_Store") {
+            self.total_bytes -= size_bytes;
+        } else {
+            self.unassigned.push(UnassignedFile { path, size_bytes });
+        }
+    }
 }
 
 pub fn scan(paths: &Paths) -> Scan {
@@ -280,7 +292,7 @@ fn scan_repo(root: &Path, repo: &Path, files: Vec<Found>, scan: &mut Scan) -> Ve
             Some(files) if known => files.push(file),
             // Goes to the unassigned files below if there is no model.
             None if known => helpers.push((HelperKind::Companion, file)),
-            _ => scan.unassigned.push(unassigned(root, file)),
+            _ => leave_over(scan, root, file),
         }
     }
     entries.extend(
@@ -292,7 +304,7 @@ fn scan_repo(root: &Path, repo: &Path, files: Vec<Found>, scan: &mut Scan) -> Ve
     entries.sort_by(|a, b| a.model.id.cmp(&b.model.id));
     for (kind, file) in helpers {
         if let Err(file) = attach(root, &mut entries, kind, file) {
-            scan.unassigned.push(unassigned(root, file));
+            leave_over(scan, root, file);
         }
     }
     for Entry { model, .. } in &mut entries {
@@ -301,11 +313,8 @@ fn scan_repo(root: &Path, repo: &Path, files: Vec<Found>, scan: &mut Scan) -> Ve
     entries
 }
 
-fn unassigned(root: &Path, file: Found) -> UnassignedFile {
-    UnassignedFile {
-        path: root.join(file.path),
-        size_bytes: file.size_bytes,
-    }
+fn leave_over(scan: &mut Scan, root: &Path, file: Found) {
+    scan.leave_over(root.join(file.path), file.size_bytes);
 }
 
 /// Gives a helper file to a model, following the rule at the top of this file.
@@ -855,6 +864,8 @@ pub(crate) mod tests {
         let unassigned = scan.unassigned.iter();
         listed.extend(unassigned.map(|file| (file.path.clone(), file.size_bytes)));
         listed.sort();
+        // The only files that may be missing, and only if they belong to no model
+        on_disk.retain(|file| !file.0.ends_with(".DS_Store") || listed.contains(file));
         assert_eq!(listed, on_disk);
 
         let of_models: u64 = scan.models.iter().map(|model| model.size_bytes).sum();
@@ -1136,7 +1147,6 @@ pub(crate) mod tests {
         assert_eq!(
             disk.unassigned(&scan),
             [
-                ".DS_Store",
                 "a/M/pytorch_model.bin",
                 "a/Mlx/mmproj-F16.gguf",
                 "a/Mlx/onnx/model.onnx",

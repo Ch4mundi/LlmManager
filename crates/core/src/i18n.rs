@@ -116,6 +116,7 @@ pub struct Texts {
     pub need_of_limit: fn(&str, &str) -> String,
     pub fits_hint: &'static str,
     pub tight_hint: &'static str,
+    pub waiting_hint: &'static str,
     pub too_big_hint: &'static str,
     pub why_not_ready: &'static str,
     pub why_missing_files: fn(&str) -> String,
@@ -147,6 +148,66 @@ pub struct Texts {
     pub extra_flags: &'static str,
     pub none: &'static str,
     pub notes: &'static str,
+
+    pub server: &'static str,
+    pub server_checking: &'static str,
+    pub server_unknown: &'static str,
+    pub server_stopped: &'static str,
+    pub server_failed: &'static str,
+    pub server_loading: &'static str,
+    pub server_switching: &'static str,
+    pub server_stopping: &'static str,
+    pub server_cancelling: &'static str,
+    pub server_running: &'static str,
+    pub server_silent: &'static str,
+    pub server_crashed: &'static str,
+    /// Takes the port.
+    pub server_other: fn(u16) -> String,
+
+    pub start: &'static str,
+    /// For models with several entries. Takes the key.
+    pub start_key: fn(&str) -> String,
+    pub switch: &'static str,
+    pub switch_key: fn(&str) -> String,
+    pub stop: &'static str,
+    pub stop_key: fn(&str) -> String,
+    pub cancel: &'static str,
+    pub start_anyway: &'static str,
+    pub show: &'static str,
+    /// Need and limit
+    pub too_big_question: fn(&str, &str) -> String,
+    pub starts_with_context: fn(&str) -> String,
+    pub other_is_busy: fn(&str) -> String,
+    pub gguf_soon: &'static str,
+    pub mlx_soon: &'static str,
+
+    /// Takes the key.
+    pub start_failed: fn(&str) -> String,
+    pub stop_failed: &'static str,
+    pub last_log_lines: &'static str,
+    pub why_no_agent: &'static str,
+    pub why_agent_not_loaded: &'static str,
+    pub why_system: &'static str,
+    pub why_busy: &'static str,
+    pub why_file_missing: fn(&str) -> String,
+    pub why_file_damaged: &'static str,
+    pub why_list_unreadable: &'static str,
+    pub why_not_in_zsh_list: &'static str,
+    /// Takes the names of the variables.
+    pub why_list_differs: fn(&str) -> String,
+    pub why_other_state_file: fn(&str) -> String,
+    pub why_not_selected: &'static str,
+    pub why_port_in_use: fn(u16) -> String,
+    pub why_out_of_memory: &'static str,
+    pub why_unknown_flag: fn(&str) -> String,
+    pub why_bad_flag: fn(&str) -> String,
+    pub why_unknown_architecture: fn(&str) -> String,
+    pub why_not_loaded: &'static str,
+    pub why_crashed: &'static str,
+    pub why_ended: &'static str,
+    pub why_timed_out: &'static str,
+    pub why_wrong_model: fn(&str) -> String,
+    pub why_not_stopped: &'static str,
 
     pub about_model: &'static str,
     pub architecture: &'static str,
@@ -304,6 +365,7 @@ pub const DE: Texts = Texts {
     need_of_limit: |need, limit| format!("{need} von {limit}"),
     fits_hint: "Passt mit Reserve: Der Bedarf liegt bei höchstens 80 % des Limits.",
     tight_hint: "Passt nur mit wenig Reserve. Schließe vorher große Apps.",
+    waiting_hint: "macOS lässt zwischen zwei Starts des Servers etwas Zeit vergehen.",
     too_big_hint: "Das Modell braucht mehr Speicher, als die GPU nutzen darf.",
     why_not_ready: "Ohne vollständige und lesbare Dateien ist keine Einschätzung möglich.",
     why_missing_files: |files| {
@@ -337,6 +399,93 @@ pub const DE: Texts = Texts {
     extra_flags: "Extra-Flags",
     none: "keine",
     notes: "Notizen",
+
+    server: "Lokaler Server",
+    server_checking: "Status wird gelesen",
+    server_unknown: "Status unbekannt",
+    server_stopped: "Gestoppt",
+    server_failed: "Start fehlgeschlagen",
+    server_loading: "Wird geladen",
+    server_switching: "Startet gleich",
+    server_stopping: "Wird gestoppt",
+    server_cancelling: "Wird abgebrochen",
+    server_running: "Läuft",
+    server_silent: "Antwortet nicht",
+    server_crashed: "Abgestürzt, startet neu",
+    server_other: |port| format!("Port {port} ist belegt"),
+
+    start: "Starten",
+    start_key: |key| format!("{key} starten"),
+    switch: "Zu diesem Modell wechseln",
+    switch_key: |key| format!("Zu {key} wechseln"),
+    stop: "Stoppen",
+    stop_key: |key| format!("{key} stoppen"),
+    cancel: "Abbrechen",
+    start_anyway: "Trotzdem starten",
+    show: "Anzeigen",
+    too_big_question: |need, limit| {
+        format!(
+            "Das Modell braucht {need}, die GPU darf aber nur {limit} nutzen. Der Start kann scheitern oder den Mac stark bremsen."
+        )
+    },
+    starts_with_context: |context| {
+        format!("Startet mit {context} Kontext, wie in der Modellliste.")
+    },
+    other_is_busy: |key| format!("Zuerst muss {key} fertig sein oder abgebrochen werden."),
+    gguf_soon: "Zum Starten fehlt ein Eintrag in der Modellliste. Bald kannst du ihn hier anlegen.",
+    mlx_soon: "MLX-Modelle lassen sich bald hier starten.",
+
+    start_failed: |key| format!("{key} wurde nicht gestartet."),
+    stop_failed: "Der Server wurde nicht gestoppt.",
+    last_log_lines: "Letzte Zeilen des Protokolls",
+    why_no_agent: "Der Dienst für llama-serve fehlt in ~/Library/LaunchAgents. Ohne ihn kann LlmManager keine GGUF-Modelle starten.",
+    why_agent_not_loaded: "macOS hat den Dienst für llama-serve nicht geladen. Melde dich einmal ab und wieder an.",
+    why_system: "macOS hat nicht wie erwartet geantwortet. Versuche es noch einmal.",
+    why_busy: "Ein anderer Start oder Stopp ist noch nicht fertig. Versuche es gleich noch einmal.",
+    why_file_missing: |file| {
+        format!(
+            "Die Datei {file} fehlt. Lade sie noch einmal herunter oder korrigiere den Eintrag."
+        )
+    },
+    why_file_damaged: "Die Modelldatei ist beschädigt. Lade sie noch einmal herunter.",
+    why_list_unreadable: "Die Liste der Terminal-Befehle (llm-models.zsh) ist nicht lesbar. Prüfe die letzten Änderungen darin.",
+    why_not_in_zsh_list: "Das Modell fehlt in llm-models.zsh, und nur diese Liste liest der Server. Trage es dort ein.",
+    why_list_differs: |names| {
+        format!(
+            "In llm-models.zsh stehen andere Werte als in der App ({names}), und nur diese Liste liest der Server. Gleiche beide an."
+        )
+    },
+    why_other_state_file: |path| {
+        format!(
+            "LLM_STATE_FILE in llm-models.zsh zeigt auf {path}. Trage dort wieder den üblichen Ort ein."
+        )
+    },
+    why_not_selected: "Die Auswahl des Modells konnte nicht gespeichert werden. Prüfe, ob du in ~/.config/llm-serve schreiben darfst.",
+    why_port_in_use: |port| {
+        format!(
+            "Ein anderes Programm benutzt Port {port}. Beende es zuerst. Im Terminal zeigt „lsof -i :{port}“, welches es ist."
+        )
+    },
+    why_out_of_memory: "Der Speicher reicht nicht. Schließe große Apps oder nimm ein kleineres Modell.",
+    why_unknown_flag: |flag| {
+        format!("llama-server kennt das Extra-Flag {flag} nicht. Entferne es aus dem Eintrag.")
+    },
+    why_bad_flag: |flag| {
+        format!("llama-server lehnt den Wert des Extra-Flags {flag} ab. Korrigiere ihn im Eintrag.")
+    },
+    why_unknown_architecture: |name| {
+        format!(
+            "Diese Version von llama.cpp kennt die Architektur {name} nicht. Aktualisiere llama.cpp."
+        )
+    },
+    why_not_loaded: "llama-server konnte das Modell nicht laden. Die letzten Zeilen des Protokolls nennen den Grund.",
+    why_crashed: "llama-server ist abgestürzt. Vielleicht reicht der Speicher nicht: Schließe große Apps oder nimm ein kleineres Modell.",
+    why_ended: "llama-server hat sich ohne bekannten Grund beendet. Vielleicht helfen die letzten Zeilen des Protokolls weiter.",
+    why_timed_out: "Das Modell war nach 5 Minuten noch nicht bereit. Schließe große Apps und versuche es noch einmal.",
+    why_wrong_model: |alias| {
+        format!("Der Server hat stattdessen {alias} geladen. Prüfe die Einträge in llm-models.zsh.")
+    },
+    why_not_stopped: "Der Server lässt sich auch nicht zwingen. Starte den Mac neu, wenn er weiter Speicher belegt.",
 
     about_model: "Modell",
     architecture: "Architektur",
@@ -481,6 +630,7 @@ pub const EN: Texts = Texts {
     need_of_limit: |need, limit| format!("{need} of {limit}"),
     fits_hint: "Fits with room to spare: the need is at most 80% of the limit.",
     tight_hint: "Fits with little room to spare. Close big apps first.",
+    waiting_hint: "macOS leaves some time between two starts of the server.",
     too_big_hint: "The model needs more memory than the GPU may use.",
     why_not_ready: "No verdict is possible without complete and readable files.",
     why_missing_files: |files| format!("The extra flags name a file that does not exist: {files}"),
@@ -512,6 +662,91 @@ pub const EN: Texts = Texts {
     extra_flags: "Extra flags",
     none: "none",
     notes: "Notes",
+
+    server: "Local server",
+    server_checking: "Reading the status",
+    server_unknown: "Status unknown",
+    server_stopped: "Stopped",
+    server_failed: "Start failed",
+    server_loading: "Loading",
+    server_switching: "Starting next",
+    server_stopping: "Stopping",
+    server_cancelling: "Cancelling",
+    server_running: "Running",
+    server_silent: "Not responding",
+    server_crashed: "Crashed, restarting",
+    server_other: |port| format!("Port {port} is in use"),
+
+    start: "Start",
+    start_key: |key| format!("Start {key}"),
+    switch: "Switch to this model",
+    switch_key: |key| format!("Switch to {key}"),
+    stop: "Stop",
+    stop_key: |key| format!("Stop {key}"),
+    cancel: "Cancel",
+    start_anyway: "Start anyway",
+    show: "Show",
+    too_big_question: |need, limit| {
+        format!(
+            "The model needs {need}, but the GPU may only use {limit}. The start can fail or slow this Mac down a lot."
+        )
+    },
+    starts_with_context: |context| format!("Starts with {context} context, as in the model list."),
+    other_is_busy: |key| format!("First, {key} has to finish or be cancelled."),
+    gguf_soon: "To start it, the model needs an entry in the model list. You can soon add it here.",
+    mlx_soon: "You can soon start MLX models here.",
+
+    start_failed: |key| format!("{key} was not started."),
+    stop_failed: "The server was not stopped.",
+    last_log_lines: "Last lines of the log",
+    why_no_agent: "The service for llama-serve is missing in ~/Library/LaunchAgents. Without it, LlmManager cannot start GGUF models.",
+    why_agent_not_loaded: "macOS has not loaded the service for llama-serve. Log out and in again.",
+    why_system: "macOS did not answer as expected. Try again.",
+    why_busy: "Another start or stop is not finished yet. Try again in a moment.",
+    why_file_missing: |file| {
+        format!("The file {file} is missing. Download it again or correct the entry.")
+    },
+    why_file_damaged: "The model file is damaged. Download it again.",
+    why_list_unreadable: "The list of the terminal commands (llm-models.zsh) cannot be read. Check the latest changes in it.",
+    why_not_in_zsh_list: "The model is missing in llm-models.zsh, the only list the server reads. Add it there.",
+    why_list_differs: |names| {
+        format!(
+            "llm-models.zsh has other values than the app ({names}), and it is the only list the server reads. Make both the same."
+        )
+    },
+    why_other_state_file: |path| {
+        format!(
+            "LLM_STATE_FILE in llm-models.zsh points to {path}. Set it to the usual place again."
+        )
+    },
+    why_not_selected: "The selected model could not be saved. Check whether you may write to ~/.config/llm-serve.",
+    why_port_in_use: |port| {
+        format!(
+            "Another program uses port {port}. Quit it first. In the terminal, “lsof -i :{port}” shows which one it is."
+        )
+    },
+    why_out_of_memory: "There is not enough memory. Close big apps or use a smaller model.",
+    why_unknown_flag: |flag| {
+        format!("llama-server does not know the extra flag {flag}. Remove it from the entry.")
+    },
+    why_bad_flag: |flag| {
+        format!(
+            "llama-server does not accept the value of the extra flag {flag}. Correct it in the entry."
+        )
+    },
+    why_unknown_architecture: |name| {
+        format!(
+            "This version of llama.cpp does not know the architecture {name}. Update llama.cpp."
+        )
+    },
+    why_not_loaded: "llama-server could not load the model. The last lines of the log say why.",
+    why_crashed: "llama-server crashed. There may not be enough memory: close big apps or use a smaller model.",
+    why_ended: "llama-server ended without a known reason. The last lines of the log may help.",
+    why_timed_out: "The model was not ready after 5 minutes. Close big apps and try again.",
+    why_wrong_model: |alias| {
+        format!("The server has loaded {alias} instead. Check the entries in llm-models.zsh.")
+    },
+    why_not_stopped: "The server cannot be forced to stop either. Restart the Mac if it keeps using memory.",
 
     about_model: "Model",
     architecture: "Architecture",

@@ -33,7 +33,7 @@ Plans:
 **Plans**: 5 plans
 
 Plans:
-- [ ] 02-01: llama.cpp control via the existing LaunchAgent (start, switch, stop, readable errors), buttons in the window
+- [x] 02-01: llama.cpp control via the existing LaunchAgent (start, switch, stop, readable errors), buttons in the window
 - [ ] 02-02: MLX control via LM Studio (explicit context length), only one large model at a time
 - [ ] 02-03: Take over llm-models.zsh (backup, atomic write, detect outside edits) and edit model settings
 - [ ] 02-04: Live status: running model, free memory, swap, warning before loading; estimates compared with measurements
@@ -73,7 +73,7 @@ Plans:
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Model overview | 4/4 | Complete | 2026-12-23 |
-| 2. Start and stop | 0/5 | Planned | - |
+| 2. Start and stop | 1/5 | In progress | - |
 | 3. Find and download | 0/3 | Not started | - |
 | 4. Test and clean up | 0/3 | Not started | - |
 | 5. Finish | 0/2 | Not started | - |

@@ -453,7 +453,7 @@ fn menus_and_the_search_field_change_the_list() {
 /// Writes the screen as HTML files to look at in a browser, with the real models of this Mac:
 /// `LLM_MANAGER_PREVIEW=<folder> cargo test -p llm-manager preview -- --ignored`
 ///
-/// Only reads the model folders. The app's own files go to a temporary folder.
+/// Only reads the model folders and the zsh list. Everything else goes to a temporary folder.
 #[test]
 #[ignore = "writes files for people to look at"]
 fn preview() {
@@ -461,7 +461,9 @@ fn preview() {
     fs::create_dir_all(&folder).unwrap();
     let own_files = tempfile::tempdir().unwrap();
     let real = Paths {
-        app_support: own_files.path().to_owned(),
+        app_support: own_files.path().join("app"),
+        llm_serve: own_files.path().join("llm-serve"),
+        launch_agents: own_files.path().join("LaunchAgents"),
         ..Paths::real().unwrap()
     };
 
@@ -483,6 +485,7 @@ fn preview() {
         let mut app = TestApp::start(&real, language);
         write("01-searching", &app.html());
         app.settle();
+        crate::server::tests::show_stopped(&mut app);
         let html = app.change_models(|mut models| models.import_report.set(None));
         write("02-list", &html);
         let ids: Vec<(String, String)> = scan(&real)
@@ -514,6 +517,7 @@ fn preview() {
                 &[],
             );
         let mut app = start(&home, language);
+        crate::server::tests::show_stopped(&mut app);
         write("08-incomplete", &app.html());
         let html = app.change_models(|models| models.select("lmstudio:a/Qwen-27B-MLX-4bit"));
         write("09-incomplete-details", &html);
@@ -521,5 +525,7 @@ fn preview() {
         home.model_list("version = 1\nmodels = 5\n");
         write("10-damaged-model-list", &start(&home, language).html());
         write("11-no-models", &start(&TestHome::new(), language).html());
+
+        crate::server::tests::preview(language, write);
     }
 }

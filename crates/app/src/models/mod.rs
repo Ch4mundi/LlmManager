@@ -4,6 +4,7 @@ mod actions;
 mod details;
 mod files;
 mod list;
+mod start;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -21,6 +22,7 @@ use self::details::Details;
 use self::list::ModelList;
 pub use self::state::ModelsState;
 use self::state::{ListProblem, ListState};
+use crate::server::ServerProblem;
 use crate::state::AppState;
 
 #[component]
@@ -33,6 +35,7 @@ pub fn ModelsScreen() -> Element {
     rsx! {
         Header {}
         ListNotices {}
+        ServerProblem {}
         match overview.as_ref() {
             None if (models.scan_failed)() => rsx! { ScanFailed {} },
             None => rsx! {

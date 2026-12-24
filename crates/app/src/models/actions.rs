@@ -5,8 +5,17 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+/// Tests click buttons too, but the Finder and the clipboard belong to the person at this Mac.
+fn not_in_tests() -> io::Result<()> {
+    if cfg!(test) {
+        return Err(io::Error::other("not in tests"));
+    }
+    Ok(())
+}
+
 /// Opens a Finder window with the file or folder selected.
 pub fn show_in_finder(path: &Path) -> io::Result<()> {
+    not_in_tests()?;
     let output = finder_command(path).output()?;
     if output.status.success() {
         return Ok(());
@@ -24,6 +33,7 @@ fn finder_command(path: &Path) -> Command {
 
 /// Copies the path and reads it back, so "copied" is only said if it is true.
 pub fn copy_path(path: &Path) -> io::Result<()> {
+    not_in_tests()?;
     let text = path
         .to_str()
         .ok_or_else(|| io::Error::other("the path is not valid text"))?;
@@ -94,5 +104,16 @@ mod tests {
     #[test]
     fn copied_text_arrives_unchanged() {
         copy_to("/Modelle/Größe „x“/a b.gguf", Pasteboard::Ruler).unwrap();
+    }
+
+    #[test]
+    fn tests_reach_neither_the_finder_nor_the_clipboard() {
+        assert!(
+            show_in_finder(Path::new("/nonexistent"))
+                .is_err_and(|e| e.to_string() == "not in tests")
+        );
+        assert!(
+            copy_path(Path::new("/nonexistent")).is_err_and(|e| e.to_string() == "not in tests")
+        );
     }
 }

@@ -4,6 +4,7 @@ use dioxus::prelude::*;
 use llm_core::i18n::Language;
 
 use crate::models::ModelsScreen;
+use crate::server::ServerStatus;
 use crate::state::{AppState, Screen};
 
 #[component]
@@ -14,7 +15,10 @@ pub fn Shell() -> Element {
 
     rsx! {
         div { class: "app", lang: state.language().code(),
-            Sidebar {}
+            div { class: "sidebar",
+                Navigation {}
+                ServerStatus {}
+            }
             main { class: "content",
                 // Scrolls in its own parts, so the filters stay visible.
                 class: if screen == Screen::Models { "fixed" },
@@ -34,13 +38,13 @@ pub fn Shell() -> Element {
 }
 
 #[component]
-fn Sidebar() -> Element {
+fn Navigation() -> Element {
     let state = use_context::<AppState>();
     let texts = state.texts();
     let mut current = state.screen;
 
     rsx! {
-        nav { class: "sidebar", aria_label: texts.navigation,
+        nav { aria_label: texts.navigation,
             ul {
                 for screen in Screen::ALL {
                     li { key: "{screen:?}",

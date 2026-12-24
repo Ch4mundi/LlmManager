@@ -112,7 +112,11 @@ pub fn open(paths: &Paths) -> Result<Opened, ImportError> {
     })
 }
 
-/// Reads the zsh list without writing anything.
+/// The list as `llama-serve` sees it right now. Writes nothing.
+pub(crate) fn read(paths: &Paths) -> Result<(Registry, Vec<Notice>), ImportError> {
+    import(paths, TIMEOUT)
+}
+
 fn import(paths: &Paths, timeout: Duration) -> Result<(Registry, Vec<Notice>), ImportError> {
     let path = paths.zsh_list();
     let bytes = fs::read(&path).map_err(|source| ImportError::Read {

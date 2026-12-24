@@ -10,7 +10,7 @@ use llm_core::import_zsh::{ImportError, Notice};
 use llm_core::memory::{context_choices, default_context};
 use llm_core::overview::{Filter, Overview, Sort, StartList};
 use llm_core::paths::Paths;
-use llm_core::registry::RegistryError;
+use llm_core::registry::{Entry, RegistryError};
 use tokio::task::{JoinError, spawn_blocking};
 
 /// Why the app's own list cannot be used, as far as it matters to the user.
@@ -48,6 +48,16 @@ pub enum ListState {
         problem: ListProblem,
         detail: String,
     },
+}
+
+impl ListState {
+    /// All entries of the model list. Empty as long as it is not open.
+    pub fn entries(&self) -> Vec<&Entry> {
+        match self {
+            Self::Open(list) => list.entries.iter().map(|c| &c.entry).collect(),
+            Self::Reading | Self::Failed { .. } => Vec::new(),
+        }
+    }
 }
 
 type OpenedList = Result<StartList, (ListProblem, String)>;

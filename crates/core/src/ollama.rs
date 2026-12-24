@@ -12,7 +12,7 @@ use serde::Deserialize;
 use crate::gguf::GgufInfo;
 use crate::mlx::read_json;
 use crate::model::{Format, Missing, Model, ModelFile, SharedFile, Source, Status};
-use crate::scan::{Scan, UnassignedFile, walk};
+use crate::scan::{Scan, walk};
 
 #[derive(Deserialize)]
 struct Manifest {
@@ -111,11 +111,9 @@ pub(crate) fn scan(root: &Path, scan: &mut Scan) {
     }
 
     files.retain(|path, _| !assigned.contains(path));
-    scan.unassigned
-        .extend(files.into_iter().map(|(path, size_bytes)| UnassignedFile {
-            path: root.join(path),
-            size_bytes,
-        }));
+    for (path, size_bytes) in files {
+        scan.leave_over(root.join(path), size_bytes);
+    }
 }
 
 /// `manifests/registry.ollama.ai/library/gemma4/12b` is `gemma4:12b`. Other publishers and
@@ -450,6 +448,6 @@ mod tests {
         disk.write("manifests/.DS_Store", "x");
         let scan = disk.scan();
         assert!(scan.models.is_empty());
-        assert_eq!(scan.unassigned.len(), 2);
+        assert_eq!(scan.unassigned.len(), 1);
     }
 }

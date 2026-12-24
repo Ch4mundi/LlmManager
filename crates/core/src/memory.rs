@@ -366,6 +366,11 @@ impl Setup {
         }
     }
 
+    /// Files that the flags name but that are not there. llama-server would not start.
+    pub fn missing_files(&self) -> &[PathBuf] {
+        &self.missing_files
+    }
+
     pub fn estimate(&self, model: &Model, context: u64, limit: MemoryLimit) -> MemoryEstimate {
         let on_ssd_bytes = self.lookup_table_on_ssd(model);
         let mut weights = weights(model, on_ssd_bytes);

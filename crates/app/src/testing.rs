@@ -5,17 +5,24 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 use dioxus::core::{ElementId, Mutation, Mutations, ScopeId};
-use dioxus::html::{PlatformEventData, SerializedHtmlEventConverter, set_event_converter};
+use dioxus::html::{
+    PlatformEventData, SerializedHtmlEventConverter, SerializedMouseData, set_event_converter,
+};
 use dioxus::prelude::*;
+use llm_core::export_zsh;
 use llm_core::i18n::Language;
+use llm_core::llama_server::{LlamaServer, Timing};
 use llm_core::paths::Paths;
+use llm_core::registry::{Entry, Registry, Runner};
 use llm_core::settings::Settings;
 use tokio::runtime::Runtime;
 
 use crate::App;
 use crate::models::ModelsState;
+use crate::server::{ServerAccess, ServerState};
 use crate::state::AppState;
 
 pub struct TestApp {
@@ -29,9 +36,44 @@ pub struct TestApp {
 
 impl TestApp {
     /// Draws the first picture. The scan has not started yet.
+    ///
+    /// There is no server: the program does not exist, nothing listens on port 1, and the state
+    /// is only asked for once.
     pub fn start(paths: &Paths, language: Language) -> Self {
+        let nothing = Path::new("/nonexistent/launchctl");
+        let hour = Duration::from_secs(3600);
+        Self::with_server(paths, language, nothing, 1, hour)
+    }
+
+    pub fn with_server(
+        paths: &Paths,
+        language: Language,
+        launchctl: &Path,
+        port: u16,
+        interval: Duration,
+    ) -> Self {
+        // Whatever a test does, it can neither reach the real server nor change what the
+        // terminal commands start.
+        let real = Paths::real().unwrap();
+        assert!(!launchctl.starts_with("/bin") && ![8080, 1234].contains(&port));
+        assert_ne!(paths.launch_agents, real.launch_agents);
+        assert_ne!(paths.llm_serve, real.llm_serve);
+        assert_ne!(paths.app_support, real.app_support);
+
         Settings { language }.save(paths).unwrap();
-        let mut dom = VirtualDom::new(App).with_root_context(paths.clone());
+        let timing = Timing {
+            poll: Duration::from_millis(5),
+            stop_poll: Duration::from_millis(5),
+            restart_margin: Duration::from_millis(300),
+            ..Timing::default()
+        };
+        let access = ServerAccess {
+            server: LlamaServer::new(paths.clone(), launchctl.to_owned(), port, timing),
+            interval,
+        };
+        let mut dom = VirtualDom::new(App)
+            .with_root_context(paths.clone())
+            .with_root_context(access);
         // The same as in the real window
         set_event_converter(Box::new(SerializedHtmlEventConverter));
         let first = dom.rebuild_to_vec();
@@ -39,22 +81,65 @@ impl TestApp {
             listeners: listeners(first),
             dom,
             runtime: tokio::runtime::Builder::new_current_thread()
+                .enable_all()
                 .build()
                 .unwrap(),
             paths: paths.clone(),
         }
     }
 
-    /// Waits for the running scan.
+    /// Waits for the running scan and the first look at the server.
     pub fn settle(&mut self) -> String {
-        while self.in_app(|_, models| *models.refreshing.peek()) {
+        while self.in_app(|_, models| *models.refreshing.peek())
+            || self.in_server(|server| server.seen.peek().is_none())
+        {
             self.runtime.block_on(self.dom.wait_for_work());
             self.draw();
         }
         self.html()
     }
 
+    /// Lets the app run until the window shows what is expected.
+    pub fn wait_for(&mut self, expected: impl Fn(&str) -> bool) -> String {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let html = self.html();
+            if expected(&html) {
+                return html;
+            }
+            assert!(std::time::Instant::now() < deadline, "{}", text_of(&html));
+            self.runtime.block_on(async {
+                let pause = Duration::from_millis(50);
+                // Without work, the next round looks at the time.
+                let _ = tokio::time::timeout(pause, self.dom.wait_for_work()).await;
+            });
+            self.draw();
+        }
+    }
+
+    pub fn in_server<T>(&self, action: impl FnOnce(ServerState) -> T) -> T {
+        let _tokio = self.runtime.enter();
+        self.dom
+            .in_scope(ScopeId::APP, || action(consume_context()))
+    }
+
+    /// An entry of the model list
+    pub fn entry(&self, key: &str) -> Entry {
+        self.in_app(|_, models| {
+            let list = models.list.peek();
+            let entries = list.entries();
+            let entry = entries.into_iter().find(|entry| entry.key == key);
+            entry.unwrap().clone()
+        })
+    }
+
+    pub fn change_server(&mut self, action: impl FnOnce(ServerState)) -> String {
+        self.in_server(action);
+        self.draw()
+    }
+
     fn in_app<T>(&self, action: impl FnOnce(AppState, ModelsState) -> T) -> T {
+        let _tokio = self.runtime.enter();
         self.dom.in_scope(ScopeId::APP, || {
             action(consume_context(), consume_context())
         })
@@ -71,6 +156,8 @@ impl TestApp {
     }
 
     fn draw(&mut self) -> String {
+        // Tasks of the app run in here, and they need timers and threads like in the real window.
+        let _tokio = self.runtime.enter();
         let changes = self.dom.render_immediate_to_vec();
         self.listeners.extend(listeners(changes));
         self.html()
@@ -80,10 +167,30 @@ impl TestApp {
     pub fn send(&mut self, name: &str, index: usize, data: impl Any) -> String {
         let mut elements = self.listeners.iter().filter(|(other, _)| other == name);
         let (_, element) = elements.nth(index).expect("nobody listens");
+        self.send_to(name, *element, data)
+    }
+
+    fn send_to(&mut self, name: &str, element: ElementId, data: impl Any) -> String {
         let data: Rc<dyn Any> = Rc::new(PlatformEventData::new(Box::new(data)));
         let runtime = self.dom.runtime();
-        runtime.handle_event(name, Event::new(data, true), *element);
+        {
+            let _tokio = self.runtime.enter();
+            runtime.handle_event(name, Event::new(data, true), element);
+        }
         self.draw()
+    }
+
+    /// Clicks one of the elements that appeared last, 0 is the newest. The buttons that start a
+    /// model are the newest ones after its details have been opened, because Dioxus creates the
+    /// parts of a component from the end to the start.
+    pub fn click_newest(&mut self, index: usize) -> String {
+        let mut clicks = self
+            .listeners
+            .iter()
+            .rev()
+            .filter(|(name, _)| name == "click");
+        let (_, element) = clicks.nth(index).expect("nothing to click");
+        self.send_to("click", *element, SerializedMouseData::default())
     }
 
     pub fn html(&self) -> String {
@@ -167,6 +274,46 @@ impl TestHome {
         fs::write(self.paths.models_file(), content).unwrap();
         self
     }
+}
+
+pub const GB: u64 = 1_000_000_000;
+
+/// Models for the server: `qwen3.5` fits, `qwen3.8` and `qwen3.8-mtp` are two tight entries of one
+/// model with the same alias, `qwen4` is too big, and two models have no entry.
+pub fn home_with_entries() -> TestHome {
+    let home = TestHome::new();
+    let small = "unsloth/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf";
+    let tight = "unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-Q4_K_XL.gguf";
+    let huge = "unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-Q4_K_M.gguf";
+    home.gguf(small, 6 * GB, &[])
+        .gguf(tight, 17 * GB, &[])
+        .gguf(huge, 22 * GB, &[])
+        .gguf("a/Mistral-7B-GGUF/Mistral-7B-Q8_0.gguf", 7 * GB, &[])
+        .mlx("community/gemma-4-26B-A4B-it-QAT-MLX-4bit", 6 * GB);
+    let entry = |key: &str, file: &str, alias: &str, flags: &[&str]| Entry {
+        key: key.to_owned(),
+        runner: Runner::LlamaCpp {
+            file: home.paths.lmstudio_models.join(file),
+        },
+        alias: alias.to_owned(),
+        context: 65_536,
+        extra_flags: flags.iter().map(|&flag| flag.to_owned()).collect(),
+        description: String::new(),
+        notes: String::new(),
+    };
+    let registry = Registry {
+        default_key: Some("qwen3.5".to_owned()),
+        entries: vec![
+            entry("qwen3.5", small, "qwen3.5-9b", &[]),
+            entry("qwen3.8", tight, "qwen3.8-27b", &["--temp", "1.0"]),
+            entry("qwen3.8-mtp", tight, "qwen3.8-27b", &["--top-k", "20"]),
+            entry("qwen4", huge, "qwen4-35b-a3b", &[]),
+        ],
+    };
+    registry.save(&home.paths).unwrap();
+    let selected = home.paths.selected_file();
+    export_zsh::write(&registry, &selected, &home.paths.zsh_list()).unwrap();
+    home
 }
 
 const CONFIG: &str = r#"{"model_type": "gemma4", "max_position_embeddings": 262144,

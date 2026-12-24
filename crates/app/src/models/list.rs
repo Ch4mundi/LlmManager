@@ -6,11 +6,12 @@ use std::rc::Rc;
 use dioxus::html::{ScrollBehavior, ScrollLogicalPosition, ScrollToOptions};
 use dioxus::prelude::*;
 use llm_core::i18n::{Language, Texts};
-use llm_core::model::Status;
+use llm_core::model::{Model, Status};
 use llm_core::overview::{Row, StartList, rows};
 
 use super::state::{ListState, ModelsState};
 use super::{Leftovers, VerdictLabel, reasons, verdict_basis, verdict_name};
+use crate::server::ServerState;
 use crate::state::AppState;
 
 #[component]
@@ -33,6 +34,14 @@ pub fn ModelList() -> Element {
         ListState::Open(list) => list,
         ListState::Reading | ListState::Failed { .. } => &no_list,
     };
+    let view = use_context::<ServerState>().view(&models.list.read().entries());
+    // Only models of llama-server. The word is the same as in the sidebar.
+    let running = |model: &Model| {
+        let key = view.key.as_ref()?;
+        list.entries_for(model)
+            .any(|configured| configured.entry.key == *key)
+            .then(|| view.word(texts, 0))
+    };
     let rows = rows(overview, list, &filter.read(), (models.sort)());
 
     let order: Vec<String> = rows
@@ -51,6 +60,7 @@ pub fn ModelList() -> Element {
         let mounted_id = id.clone();
         let model = row.model;
         let reasons = reasons(model, texts);
+        let running = running(model);
         let quantization = model.quantization.clone();
         let size = language.size(model.size_bytes);
         rsx! {
@@ -60,12 +70,18 @@ pub fn ModelList() -> Element {
                 class: "row",
                 role: "option",
                 aria_selected: if active == Some(index) { "true" } else { "false" },
-                aria_label: spoken(row, language, texts),
+                aria_label: spoken(row, running.as_deref(), language, texts),
                 onmounted: move |event| {
                     elements.write().insert(mounted_id.clone(), event.data());
                 },
                 onclick: move |_| models.select(&id),
-                span { class: "name", title: "{model.name}", "{model.name}" }
+                span { class: "name", title: "{model.name}",
+                    span { "{model.name}" }
+                    if let Some(running) = &running {
+                        " "
+                        span { class: "tag", "{running}" }
+                    }
+                }
                 span { class: "meta",
                     span { {model.source.name()} " · " {model.format.name()} }
                     if let Some(quantization) = quantization {
@@ -156,13 +172,12 @@ pub fn ModelList() -> Element {
 }
 
 /// The columns have no words between them, so VoiceOver gets its own text.
-fn spoken(row: &Row, language: Language, texts: &Texts) -> String {
+fn spoken(row: &Row, running: Option<&str>, language: Language, texts: &Texts) -> String {
     let model = row.model;
-    let mut parts = vec![
-        model.name.clone(),
-        model.source.name().to_owned(),
-        model.format.name().to_owned(),
-    ];
+    let mut parts = vec![model.name.clone()];
+    parts.extend(running.map(str::to_owned));
+    parts.push(model.source.name().to_owned());
+    parts.push(model.format.name().to_owned());
     parts.extend(model.quantization.clone());
     if model.status == Status::Ready {
         parts.push(verdict_name(row.judgement.verdict, texts).to_owned());

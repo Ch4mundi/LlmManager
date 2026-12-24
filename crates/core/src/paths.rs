@@ -18,8 +18,12 @@ pub struct Paths {
     pub lmstudio_hub: PathBuf,
     /// Ollama's `manifests` and `blobs`
     pub ollama_models: PathBuf,
-    /// Folder with `llm-start`, `llm-stop`, `llm-status` and `llm-models.zsh`
+    /// Folder with `llm-start`, `llm-stop`, `llm-status`, `llama-serve` and `llm-models.zsh`
     pub scripts: PathBuf,
+    /// Where the terminal commands remember which model was selected
+    pub llm_serve: PathBuf,
+    /// Services of the current user that launchd starts, among them the one for llama-server
+    pub launch_agents: PathBuf,
     /// The app's own files, the only folder here that belongs to LlmManager
     pub app_support: PathBuf,
 }
@@ -41,6 +45,8 @@ impl Paths {
             lmstudio_hub: root.join(".lmstudio/hub"),
             ollama_models: root.join(".ollama/models"),
             scripts: root.join(".local/bin"),
+            llm_serve: root.join(".config/llm-serve"),
+            launch_agents: root.join("Library/LaunchAgents"),
             app_support: root.join("Library/Application Support/LlmManager"),
         }
     }
@@ -67,9 +73,19 @@ impl Paths {
         self.scripts.join("llm-models.zsh")
     }
 
-    /// Where the terminal commands store the key of the selected model
+    /// The script with which launchd starts llama-server
+    pub fn llama_serve(&self) -> PathBuf {
+        self.scripts.join("llama-serve")
+    }
+
+    /// The key of the model that `llama-serve` starts
     pub fn selected_file(&self) -> PathBuf {
-        self.home.join(".config/llm-serve/selected")
+        self.llm_serve.join("selected")
+    }
+
+    /// Held while a model is started or stopped, also by a second copy of the app
+    pub fn control_lock(&self) -> PathBuf {
+        self.app_support.join("control.lock")
     }
 }
 
@@ -86,11 +102,15 @@ mod tests {
             &paths.lmstudio_hub,
             &paths.ollama_models,
             &paths.scripts,
+            &paths.llm_serve,
+            &paths.launch_agents,
             &paths.app_support,
             &paths.settings_file(),
             &paths.models_file(),
             &paths.zsh_list(),
+            &paths.llama_serve(),
             &paths.selected_file(),
+            &paths.control_lock(),
         ] {
             assert!(path.starts_with(root), "{} is outside", path.display());
         }
