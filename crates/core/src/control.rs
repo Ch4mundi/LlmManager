@@ -18,7 +18,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::http::{self, Answer};
 use crate::llama_server::{self, LlamaServer, Stopped};
 use crate::lm_studio::{self, Instance, LmStudio, Wanted};
+use crate::lm_studio_names;
 use crate::memory::Estimate;
+use crate::model::Model;
 use crate::paths::Paths;
 use crate::registry::{Edit, Entry, Registry, Runner};
 use crate::system::{self, Leaving, Memory, Shortage};
@@ -500,6 +502,12 @@ impl Control {
 
     pub fn lm_studio_port(&self) -> u16 {
         self.lm_studio.port()
+    }
+
+    /// Fills in the names of MLX models that only LM Studio knows. Asks LM Studio if it runs, and
+    /// never opens it. Without it, the names from the last time count.
+    pub fn name_models(&self, models: &mut [Model]) {
+        lm_studio_names::give(&self.paths, &self.lm_studio, models);
     }
 
     /// Changes nothing.
@@ -1002,6 +1010,7 @@ mod tests {
             format,
             size_bytes,
             is_embedding,
+            path: String::new(),
             instances: Vec::new(),
         }
     }

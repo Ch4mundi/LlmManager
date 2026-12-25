@@ -5,7 +5,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use super::fake_hugging_face::{FakeHuggingFace, Reply};
 use crate::testing::gguf_header;
 
-const SHA: &str = "a483e9e6cbd595906af30beda3187c2663a1118c";
+pub const SHA: &str = "a483e9e6cbd595906af30beda3187c2663a1118c";
 /// The recorded lists of files, with the real sizes
 pub const QWEN36: &str =
     include_str!("../../../../core/tests/fixtures/hugging_face/qwen3.6-files.json");

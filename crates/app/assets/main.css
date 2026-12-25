@@ -266,6 +266,12 @@ textarea {
   box-shadow: inset 0 0 0 1.5px var(--text-soft);
 }
 
+.download .meter {
+  margin-left: 13px;
+  width: calc(100% - 13px);
+  background: var(--border);
+}
+
 .server-name,
 .runs,
 .server .elapsed {
@@ -758,6 +764,10 @@ fieldset .hint {
   font-size: 12px;
 }
 
+.row .reason.own {
+  color: var(--text-soft);
+}
+
 .row[aria-selected="true"] .meta {
   color: var(--text);
 }
@@ -878,6 +888,85 @@ fieldset .hint {
 .folders {
   margin: 0;
   padding-left: 18px;
+}
+
+/* The list of downloads. It leaves most of the screen to what the search has found. */
+.download-list {
+  flex: none;
+  max-height: 62vh;
+  overflow-y: auto;
+  padding: 10px 20px 12px;
+  border-top: 1px solid var(--border);
+}
+
+.fixed:has(.panes) .download-list {
+  max-height: 38vh;
+}
+
+.download-list h2 {
+  font-size: 13px;
+}
+
+.download-list ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.download-list li + li {
+  border-top: 1px solid var(--line);
+}
+
+.card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 20px;
+  padding: 8px 0;
+}
+
+.card > .about {
+  display: grid;
+  gap: 4px;
+}
+
+.card > .card-more,
+.card > .question {
+  grid-column: 1 / -1;
+}
+
+.fixed .card > .question {
+  margin: 4px 0;
+}
+
+.card-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 14px;
+}
+
+.fixed .card-title,
+.fixed .card-more p {
+  max-width: none;
+}
+
+.card-title strong {
+  overflow-wrap: anywhere;
+}
+
+.card-title .server-state {
+  font-size: 12px;
+}
+
+.card .numbers {
+  color: var(--text-soft);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.card-more .hint {
+  font-size: 12px;
 }
 
 /* Details */
@@ -1072,6 +1161,15 @@ fieldset .hint {
 }
 
 .meter .unknown {
+  background: var(--text-soft);
+}
+
+/* A download. The words next to it say how far it is and whether it goes on. */
+.meter .moving {
+  background: var(--accent);
+}
+
+.meter .still {
   background: var(--text-soft);
 }
 
@@ -1418,9 +1516,27 @@ details .files {
   gap: 2px 10px;
 }
 
-.advice .best strong {
+.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
   overflow-wrap: anywhere;
+  text-align: left;
+}
+
+.download .whole {
+  white-space: nowrap;
+}
+
+.link:hover {
+  color: var(--accent-hover);
+  text-decoration: underline;
+}
+
+.advice .best .link {
   font-size: 15px;
+  font-weight: 600;
 }
 
 .found .notice {
@@ -1435,6 +1551,41 @@ details .files {
 
 .versions li + li {
   border-top: 1px solid var(--line);
+}
+
+/* The row itself, and next to it the button for the download. Everything else is below both. */
+.version {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+
+.version > * {
+  grid-column: 1 / -1;
+}
+
+.version > .fold {
+  grid-column: 1;
+}
+
+.version > .get {
+  grid-column: 2;
+  max-width: 130px;
+  margin: 0 8px;
+}
+
+.version > .question {
+  margin: 4px 8px 12px 22px;
+}
+
+.refused {
+  display: grid;
+  gap: 6px;
+  padding: 0 8px 10px 22px;
+}
+
+.refused:empty {
+  display: none;
 }
 
 /* A row that unfolds. The triangle is the one of WebKit for `summary`. */

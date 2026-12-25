@@ -513,6 +513,10 @@ pub struct Texts {
     pub need_is: fn(&str) -> String,
     pub on_this_mac: &'static str,
     pub other_edition: &'static str,
+    /// After it: why there is no download
+    pub why_no_replacement: &'static str,
+    /// Leads to the row of the version.
+    pub show_version: fn(&str) -> String,
     /// Number of versions
     pub versions_too_big: fn(usize) -> String,
     /// Takes the type.
@@ -528,6 +532,90 @@ pub struct Texts {
     pub checking_version: &'static str,
     /// Number of files that belong together
     pub in_parts: fn(usize) -> String,
+
+    pub downloads_title: &'static str,
+    /// The button next to a version
+    pub download: &'static str,
+    /// The same for screen readers: name of the version and size
+    pub download_version: fn(&str, &str) -> String,
+    /// What a download is doing. In the menu bar, `: name` follows.
+    pub download_waiting: &'static str,
+    pub download_loading: &'static str,
+    pub download_offline: &'static str,
+    pub download_checking: &'static str,
+    pub download_paused: &'static str,
+    pub download_failed: &'static str,
+    pub download_done: &'static str,
+    /// Loaded and whole size
+    pub size_of: fn(&str, &str) -> String,
+    /// Takes the time, see [`Language::duration`].
+    pub time_left: fn(&str) -> String,
+    pub more_than_a_day: &'static str,
+    /// Number of other downloads that are not finished
+    pub more_downloads: fn(usize) -> String,
+    pub waits_for_turn: &'static str,
+    /// Why there is no connection. [`Self::goes_on_itself`] follows.
+    pub waits_offline: &'static str,
+    pub waits_busy: &'static str,
+    pub waits_server: &'static str,
+    pub goes_on_itself: &'static str,
+    pub paused_hint: &'static str,
+    pub pause: &'static str,
+    pub pause_download: fn(&str) -> String,
+    pub go_on: &'static str,
+    pub continue_download: fn(&str) -> String,
+    pub cancel_download: fn(&str) -> String,
+    /// Takes the download off the list. Its files stay.
+    pub clear: &'static str,
+    pub clear_download: fn(&str) -> String,
+    /// Name, and how much is loaded
+    pub cancel_download_question: fn(&str, &str) -> String,
+    pub keep_download: &'static str,
+    pub cancel_and_delete: &'static str,
+    /// Name of the version, need and limit
+    pub too_big_to_download: fn(&str, &str, &str) -> String,
+    /// Name of the version, size of its files and limit, as long as nobody knows the need
+    pub larger_than_limit: fn(&str, &str, &str) -> String,
+    pub download_anyway_question: fn(&str) -> String,
+    pub download_anyway: &'static str,
+    pub not_started: &'static str,
+    /// Missing, needed and free
+    pub disk_full: fn(&str, &str, &str) -> String,
+    /// The same in short
+    pub disk_short: fn(&str) -> String,
+    pub why_other_size: &'static str,
+    pub why_wrong_checksum: &'static str,
+    pub why_other_content: fn(&str) -> String,
+    pub why_foreign_part: fn(&str) -> String,
+    pub why_link: fn(&str) -> String,
+    pub why_no_folder: fn(&str) -> String,
+    pub why_unsuitable_disk: &'static str,
+    pub why_already_listed: &'static str,
+    pub why_not_downloadable: &'static str,
+    pub downloads_busy: &'static str,
+    pub downloads_damaged: &'static str,
+    pub downloads_not_open: &'static str,
+
+    /// Name of the entry of a finished download
+    pub is_in_list: fn(&str) -> String,
+    pub is_in_app_list: fn(&str) -> String,
+    pub is_being_added: &'static str,
+    pub is_added_later: &'static str,
+    pub not_added: &'static str,
+    pub has_no_entry: &'static str,
+    pub add_now: &'static str,
+    pub add_now_version: fn(&str) -> String,
+    pub files_are_gone: &'static str,
+    pub ready_in_lm_studio: &'static str,
+    pub name_comes_later: &'static str,
+    pub show_in_models: &'static str,
+    pub show_version_in_models: fn(&str) -> String,
+    pub start_version: fn(&str) -> String,
+    /// What the model list says about it: quantization, context and need
+    pub entry_description: fn(Option<&str>, &str, &str) -> String,
+    /// On the Models screen, for files that this app is loading
+    pub own_download: &'static str,
+    pub show_download: &'static str,
 
     /// The menu of the app. It has the words of macOS.
     pub menu_about: &'static str,
@@ -571,6 +659,9 @@ pub struct Texts {
     pub quit_when_ready: &'static str,
     /// Key of the model that runs
     pub quit_while_running: fn(&str) -> String,
+    /// Name of the version
+    pub quit_while_downloading: fn(&str) -> String,
+    pub pause_and_quit: &'static str,
     pub quits_soon: &'static str,
     /// Key of the model that is loading
     pub quits_after_start: fn(&str) -> String,
@@ -1240,6 +1331,8 @@ pub const DE: Texts = Texts {
     need_is: |need| format!("braucht {need}"),
     on_this_mac: "Auf diesem Mac",
     other_edition: "Du hast eine ältere oder neuere Ausgabe dieser Version.",
+    why_no_replacement: "LlmManager ersetzt keine Dateien. Verschiebe deine Ausgabe zuerst im Finder, wenn du diese herunterladen möchtest.",
+    show_version: |name| format!("{name} in der Liste der Versionen zeigen"),
     versions_too_big: |number| {
         let versions = count(Language::German, number, "Version ist", "Versionen sind");
         format!("{versions} zu groß für diesen Mac")
@@ -1258,6 +1351,109 @@ pub const DE: Texts = Texts {
     check_exactly_version: |version| format!("{version} genauer prüfen"),
     checking_version: "Wird geprüft …",
     in_parts: |number| format!("Diese Version besteht aus {number} Teilen, die zusammengehören."),
+
+    downloads_title: "Downloads",
+    download: "Herunterladen",
+    download_version: |name, size| format!("{name} herunterladen, {size}"),
+    download_waiting: "Download wartet",
+    download_loading: "Lädt herunter",
+    download_offline: "Download wartet auf Verbindung",
+    download_checking: "Download wird geprüft",
+    download_paused: "Download pausiert",
+    download_failed: "Download fehlgeschlagen",
+    download_done: "Download fertig",
+    size_of: |loaded, size| format!("{loaded} von {size}"),
+    time_left: |time| format!("noch {time}"),
+    more_than_a_day: "mehr als 1 Tag",
+    more_downloads: |number| format!("und {number} weitere"),
+    waits_for_turn: "Beginnt, sobald der Download davor fertig ist.",
+    waits_offline: "Keine Verbindung zu Hugging Face.",
+    waits_busy: "Hugging Face bekommt gerade zu viele Anfragen.",
+    waits_server: "Hugging Face hat gerade selbst ein Problem.",
+    goes_on_itself: "Der Download geht von selbst weiter.",
+    paused_hint: "Was schon geladen ist, bleibt erhalten.",
+    pause: "Pausieren",
+    pause_download: |name| format!("Download von {name} pausieren"),
+    go_on: "Fortsetzen",
+    continue_download: |name| format!("Download von {name} fortsetzen"),
+    cancel_download: |name| format!("Download von {name} abbrechen"),
+    clear: "Ausblenden",
+    clear_download: |name| format!("Fertigen Download von {name} ausblenden"),
+    cancel_download_question: |name, size| {
+        format!("Download von {name} abbrechen? Die geladenen {size} werden dabei gelöscht.")
+    },
+    keep_download: "Nicht abbrechen",
+    cancel_and_delete: "Abbrechen und löschen",
+    too_big_to_download: |name, need, limit| {
+        format!(
+            "{name} braucht {need}, die GPU darf aber nur {limit} nutzen. Auf diesem Mac startet es vielleicht gar nicht oder bremst ihn stark."
+        )
+    },
+    larger_than_limit: |name, size, limit| {
+        format!(
+            "{name} ist mit {size} größer als der Speicher, den die GPU nutzen darf ({limit}). Auf diesem Mac startet es vielleicht gar nicht oder bremst ihn stark."
+        )
+    },
+    download_anyway_question: |size| format!("Trotzdem {size} herunterladen?"),
+    download_anyway: "Trotzdem herunterladen",
+    not_started: "Der Download hat nicht begonnen.",
+    disk_full: |missing, needed, free| {
+        format!(
+            "Auf der Festplatte fehlen {missing}: Frei sind {free}, nötig sind {needed}. Dazu zählen 10 GB, die für macOS frei bleiben, und alles, was noch in der Warteschlange steht."
+        )
+    },
+    disk_short: |missing| format!("Auf der Festplatte fehlen {missing}."),
+    why_other_size: "Eine Datei ist nicht so groß, wie Hugging Face angekündigt hat. Versuche es später noch einmal.",
+    why_wrong_checksum: "Eine Datei kam beschädigt an und wurde gelöscht. Beim Fortsetzen wird nur sie noch einmal geladen.",
+    why_other_content: |path| {
+        format!(
+            "Hier liegt schon eine andere Datei mit demselben Namen: {path}. LlmManager ersetzt sie nicht. Verschiebe sie im Finder, wenn du diese Version möchtest."
+        )
+    },
+    why_foreign_part: |path| {
+        format!(
+            "Hier liegt schon eine unfertige Datei, die nicht zu diesem Download gehört: {path}. Lade sie dort fertig, wo du sie begonnen hast, oder lösche sie im Finder."
+        )
+    },
+    why_link: |path| {
+        format!("{path} ist eine Verknüpfung. LlmManager lädt nur in echte Ordner herunter.")
+    },
+    why_no_folder: |path| {
+        format!("Der Modellordner {path} fehlt. Ist die Festplatte angeschlossen?")
+    },
+    why_unsuitable_disk: "Auf diese Festplatte kann LlmManager nicht sicher herunterladen. Sie braucht das Format APFS oder Mac OS Extended.",
+    why_already_listed: "Diese Dateien gehören schon zu einem anderen Download in der Liste.",
+    why_not_downloadable: "Hugging Face sagt zu wenig über die Dateien dieser Version. LlmManager könnte sie nicht prüfen und lädt sie deshalb nicht.",
+    downloads_busy: "LlmManager ist noch ein zweites Mal geöffnet, und dort laufen die Downloads. Beende das andere Programm, und versuche es dann noch einmal.",
+    downloads_damaged: "Die Liste der Downloads ist nicht lesbar oder stammt von einer neueren Version von LlmManager. Bis das geklärt ist, lädt LlmManager nichts herunter. Gelöscht wurde nichts.",
+    downloads_not_open: "Downloads sind gerade nicht möglich, weil macOS nicht wie erwartet geantwortet hat.",
+
+    is_in_list: |key| format!("Steht als {key} in der Modellliste, auch für llm-start."),
+    is_in_app_list: |key| {
+        format!(
+            "Steht als {key} in der Modellliste, aber nur in der App. Die Meldung über der Modellliste zeigt, was für llm-start noch fehlt."
+        )
+    },
+    is_being_added: "Wird in die Modellliste eingetragen …",
+    is_added_later: "Kommt in die Modellliste, sobald der laufende Start oder Stopp eines Modells fertig ist.",
+    not_added: "Das Modell ist vollständig da, steht aber noch nicht in der Modellliste.",
+    has_no_entry: "Das Modell hat keinen Eintrag in der Modellliste.",
+    add_now: "Jetzt eintragen",
+    add_now_version: |name| format!("{name} jetzt in die Modellliste eintragen"),
+    files_are_gone: "Die Dateien sind nicht mehr da oder nicht lesbar.",
+    ready_in_lm_studio: "Läuft in LM Studio. Der erste Start legt einen Eintrag in der Modellliste an.",
+    name_comes_later: "LM Studio muss dem Modell erst einen Namen geben. Er erscheint hier, sobald LM Studio läuft, und dann kannst du es starten.",
+    show_in_models: "Bei Modelle zeigen",
+    show_version_in_models: |name| format!("{name} bei Modelle zeigen"),
+    start_version: |name| format!("{name} starten"),
+    entry_description: |quantization, context, need| {
+        let quantization = quantization
+            .map(|name| format!("{name}, "))
+            .unwrap_or_default();
+        format!("{quantization}{context} Kontext, {need}")
+    },
+    own_download: "LlmManager lädt dieses Modell herunter. Starten kannst du es, sobald alle Dateien da sind.",
+    show_download: "Download anzeigen",
 
     menu_about: "Über LlmManager",
     menu_settings: "Einstellungen …",
@@ -1302,6 +1498,12 @@ pub const DE: Texts = Texts {
             "Wenn du LlmManager beendest, läuft {key} weiter und belegt Arbeitsspeicher. Das steht hier nur dieses eine Mal. Danach findest du „Modell stoppen und beenden“ im Menü des Symbols in der Menüleiste."
         )
     },
+    quit_while_downloading: |name| {
+        format!(
+            "{name} wird gerade heruntergeladen. Beim Beenden pausiert der Download, und du kannst ihn später fortsetzen."
+        )
+    },
+    pause_and_quit: "Pausieren und beenden",
     quits_soon: "LlmManager wird gleich beendet …",
     quits_after_start: |key| format!("LlmManager wird beendet, sobald {key} läuft."),
 };
@@ -1937,6 +2139,8 @@ pub const EN: Texts = Texts {
     need_is: |need| format!("needs {need}"),
     on_this_mac: "On this Mac",
     other_edition: "You have an older or newer edition of this version.",
+    why_no_replacement: "LlmManager does not replace files. Move your edition in the Finder first if you want to download this one.",
+    show_version: |name| format!("Show {name} in the list of versions"),
     versions_too_big: |number| {
         let versions = count(Language::English, number, "version is", "versions are");
         format!("{versions} too big for this Mac")
@@ -1955,6 +2159,105 @@ pub const EN: Texts = Texts {
     check_exactly_version: |version| format!("Check {version} more precisely"),
     checking_version: "Checking …",
     in_parts: |number| format!("This version has {number} parts that belong together."),
+
+    downloads_title: "Downloads",
+    download: "Download",
+    download_version: |name, size| format!("Download {name}, {size}"),
+    download_waiting: "Download waiting",
+    download_loading: "Downloading",
+    download_offline: "Download waiting for a connection",
+    download_checking: "Checking the download",
+    download_paused: "Download paused",
+    download_failed: "Download failed",
+    download_done: "Download finished",
+    size_of: |loaded, size| format!("{loaded} of {size}"),
+    time_left: |time| format!("{time} left"),
+    more_than_a_day: "more than 1 day",
+    more_downloads: |number| format!("and {number} more"),
+    waits_for_turn: "Begins as soon as the download before it has finished.",
+    waits_offline: "No connection to Hugging Face.",
+    waits_busy: "Hugging Face is getting too many requests right now.",
+    waits_server: "Hugging Face has a problem of its own right now.",
+    goes_on_itself: "The download continues by itself.",
+    paused_hint: "What is loaded already is kept.",
+    pause: "Pause",
+    pause_download: |name| format!("Pause the download of {name}"),
+    go_on: "Continue",
+    continue_download: |name| format!("Continue the download of {name}"),
+    cancel_download: |name| format!("Cancel the download of {name}"),
+    clear: "Hide",
+    clear_download: |name| format!("Hide the finished download of {name}"),
+    cancel_download_question: |name, size| {
+        format!("Cancel the download of {name}? The {size} that are loaded will be deleted.")
+    },
+    keep_download: "Don’t cancel",
+    cancel_and_delete: "Cancel and delete",
+    too_big_to_download: |name, need, limit| {
+        format!(
+            "{name} needs {need}, but the GPU may only use {limit}. On this Mac, it may not start at all or slow it down a lot."
+        )
+    },
+    larger_than_limit: |name, size, limit| {
+        format!(
+            "{name} is {size}, which is more than the memory that the GPU may use ({limit}). On this Mac, it may not start at all or slow it down a lot."
+        )
+    },
+    download_anyway_question: |size| format!("Download {size} anyway?"),
+    download_anyway: "Download anyway",
+    not_started: "The download has not begun.",
+    disk_full: |missing, needed, free| {
+        format!(
+            "The disk is {missing} short: {free} are free, and {needed} are needed. That includes 10 GB that stay free for macOS, and everything that is still in the queue."
+        )
+    },
+    disk_short: |missing| format!("The disk is {missing} short."),
+    why_other_size: "A file does not have the size that Hugging Face has announced. Try again later.",
+    why_wrong_checksum: "A file arrived damaged and was deleted. If you continue, only this file is loaded again.",
+    why_other_content: |path| {
+        format!(
+            "Another file with the same name is here already: {path}. LlmManager does not replace it. Move it in the Finder if you want this version."
+        )
+    },
+    why_foreign_part: |path| {
+        format!(
+            "An unfinished file that does not belong to this download is here already: {path}. Finish it where you began it, or delete it in the Finder."
+        )
+    },
+    why_link: |path| format!("{path} is a link. LlmManager only downloads into real folders."),
+    why_no_folder: |path| format!("The model folder {path} is missing. Is its disk connected?"),
+    why_unsuitable_disk: "LlmManager cannot download to this disk safely. It needs the format APFS or Mac OS Extended.",
+    why_already_listed: "These files belong to another download in the list already.",
+    why_not_downloadable: "Hugging Face does not say enough about the files of this version. LlmManager could not check them, so it does not load them.",
+    downloads_busy: "LlmManager is open a second time, and the downloads run there. Quit the other one, and then try again.",
+    downloads_damaged: "The list of downloads cannot be read, or it is from a newer version of LlmManager. Until that is settled, LlmManager downloads nothing. Nothing was deleted.",
+    downloads_not_open: "Downloads are not possible right now, because macOS did not answer as expected.",
+
+    is_in_list: |key| format!("In the model list as {key}, also for llm-start."),
+    is_in_app_list: |key| {
+        format!(
+            "In the model list as {key}, but only in the app. The message above the model list shows what is still missing for llm-start."
+        )
+    },
+    is_being_added: "Being added to the model list…",
+    is_added_later: "Will be added to the model list as soon as the start or stop of a model that is going on has finished.",
+    not_added: "The model is complete, but it is not in the model list yet.",
+    has_no_entry: "The model has no entry in the model list.",
+    add_now: "Add now",
+    add_now_version: |name| format!("Add {name} to the model list now"),
+    files_are_gone: "The files are not there any more, or they cannot be read.",
+    ready_in_lm_studio: "Runs in LM Studio. The first start adds an entry to the model list.",
+    name_comes_later: "LM Studio has to give the model a name first. It appears here as soon as LM Studio is running, and then you can start the model.",
+    show_in_models: "Show in Models",
+    show_version_in_models: |name| format!("Show {name} in Models"),
+    start_version: |name| format!("Start {name}"),
+    entry_description: |quantization, context, need| {
+        let quantization = quantization
+            .map(|name| format!("{name}, "))
+            .unwrap_or_default();
+        format!("{quantization}{context} context, {need}")
+    },
+    own_download: "LlmManager is downloading this model. You can start it as soon as all files are there.",
+    show_download: "Show download",
 
     menu_about: "About LlmManager",
     menu_settings: "Settings…",
@@ -1999,6 +2302,12 @@ pub const EN: Texts = Texts {
             "If you quit LlmManager, {key} keeps running and uses memory. This is only said once. After that, “Stop the model and quit” is in the menu of the icon in the menu bar."
         )
     },
+    quit_while_downloading: |name| {
+        format!(
+            "{name} is downloading. If you quit, the download is paused and can be continued later."
+        )
+    },
+    pause_and_quit: "Pause and quit",
     quits_soon: "LlmManager is about to quit…",
     quits_after_start: |key| format!("LlmManager will quit as soon as {key} is running."),
 };

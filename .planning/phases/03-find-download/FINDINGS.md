@@ -62,6 +62,11 @@ Checked on 2026-12-24 with public requests without an account. Items marked **op
 - Search 0.5 s, list of versions 0.2 s, check of the 23 versions of Qwen4 10 s
 - The number of parameters counts everything in the file: 56 billion for Qwen4-35B, because of its lookup table
 
+## Downloads in the real app (2026-12-25)
+- 2.74 GB in the window with one quit and 107 s of sleep with a closed lid: right checksum, nothing to repair by hand. 3.2 to 3.4 MB/s without the sleep
+- LM Studio lists the new GGUF model by itself, as `qwen3.5-4b`
+- **Release builds skip `debug!` completely, also its arguments.** An effect that reads its signal only there never runs again. So test the real window with a release build
+
 ## Encryption
 - `reqwest` with `rustls-no-provider`, and `rustls` with `ring`: no C code of AWS, and the certificates of macOS (`rustls-platform-verifier`). The program is 1.9 MB larger
 - Without a chosen provider, reqwest panics for every client, also for one that only asks this Mac. `http::client()` chooses it

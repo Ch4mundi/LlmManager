@@ -3,7 +3,8 @@
 //! The sizes are there at once, the verdicts some seconds later. Until then, nothing in the list
 //! moves: the smallest version comes first, and those that are too big are folded away at the end.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::time::Instant;
 
 use dioxus::prelude::*;
@@ -16,12 +17,13 @@ use llm_core::paths::Paths;
 
 use super::state::{Candidate, FindState, Opened, Work};
 use super::{Problem, error_text, program};
+use crate::downloads::{DownloadsState, Get};
 use crate::models::{ListState, ModelsState};
 use crate::parts::{
     Answer, Calculation, FileLine, FileList, VerdictLabel, is_small_file, limit_size,
-    verdict_basis, verdict_name, what_to_do,
+    scroll_to_top, verdict_basis, verdict_name, what_to_do,
 };
-use crate::server::{Elapsed, Place, focus};
+use crate::server::{Elapsed, Place, focus, focus_on};
 use crate::state::AppState;
 
 #[component]
@@ -130,6 +132,9 @@ struct Folds {
     versions: Signal<HashSet<usize>>,
     /// The versions that are too big. `None`: the user has not touched them.
     too_big: Signal<Option<bool>>,
+    /// Row and button of each version
+    rows: CopyValue<HashMap<usize, Rc<MountedData>>>,
+    buttons: CopyValue<HashMap<usize, Rc<MountedData>>>,
 }
 
 impl Folds {
@@ -141,6 +146,17 @@ impl Folds {
         let mut versions = self.versions.write();
         if !versions.remove(&index) {
             versions.insert(index);
+        }
+    }
+
+    /// Unfolds the version and leads there.
+    fn show(mut self, index: usize) {
+        self.versions.write().insert(index);
+        if let Some(button) = self.buttons.peek().get(&index) {
+            focus_on(Rc::clone(button));
+        }
+        if let Some(row) = self.rows.peek().get(&index) {
+            scroll_to_top(Rc::clone(row));
         }
     }
 }
@@ -161,6 +177,7 @@ fn VersionList() -> Element {
     let paths = use_context::<Paths>();
     let find = use_context::<FindState>();
     let models = use_context::<ModelsState>();
+    let downloads = use_context::<DownloadsState>();
     let folds = Folds {
         versions: use_signal(|| {
             let opened = find.opened.peek();
@@ -169,6 +186,8 @@ fn VersionList() -> Element {
             (0..count).filter(|_| count == 1).collect()
         }),
         too_big: use_signal(|| None),
+        rows: use_hook(|| CopyValue::new(HashMap::new())),
+        buttons: use_hook(|| CopyValue::new(HashMap::new())),
     };
     let mut too_big_fold = folds.too_big;
 
@@ -205,6 +224,8 @@ fn VersionList() -> Element {
         Work::Done => Stage::Done,
     };
     let labels = labels(&opened.versions);
+    // The message above the results says why not.
+    let can_download = downloads.open_error().is_none();
     let is_single = offers.all.len() == 1;
 
     let is_too_big = |offer: &Offer| {
@@ -234,6 +255,7 @@ fn VersionList() -> Element {
                 flags_of: offer.flags_of.map(str::to_owned),
                 here,
                 is_best: best == Some(offer.index),
+                can_get: here.is_none() && !opened.hit.gated && can_download,
                 stage: stage.clone(),
                 folds,
             }
@@ -282,7 +304,7 @@ fn VersionList() -> Element {
                         },
                         (Stage::Checking(since), _) => rsx! { Checking { since: *since } },
                         (Stage::Done, Some(advice)) => rsx! {
-                            {recommendation(&offers, advice, &labels, language, &paths)}
+                            {recommendation(&offers, advice, &labels, language, &paths, folds)}
                         },
                         (Stage::Done, None) => rsx! {},
                     }
@@ -383,6 +405,7 @@ fn recommendation(
     labels: &[String],
     language: Language,
     paths: &Paths,
+    folds: Folds,
 ) -> Element {
     let texts = language.texts();
     let (Advice::Take(position)
@@ -391,6 +414,7 @@ fn recommendation(
     | Advice::NothingFits(position)) = advice;
     let offer = &offers.all[position];
     let label = &labels[offer.index];
+    let index = offer.index;
     let Some(judgement) = &offer.judgement else {
         return rsx! {};
     };
@@ -414,7 +438,16 @@ fn recommendation(
         h3 { {title} }
         if let Advice::Take(_) = advice {
             p { class: "best",
-                strong { "{label}" }
+                button {
+                    id: "best",
+                    r#type: "button",
+                    class: "link",
+                    tabindex: "0",
+                    aria_label: (texts.show_version)(label),
+                    title: (texts.show_version)(label),
+                    onclick: move |_| folds.show(index),
+                    "{label}"
+                }
                 span { class: "numbers", {language.size(offer.version.size_bytes())} }
                 VerdictLabel { verdict: judgement.verdict }
                 if matches!(offer.installed, Some(Installed::Same(_))) {
@@ -436,8 +469,10 @@ fn Row(
     /// Whether the version on this Mac is the same one. `None` if there is none
     here: Option<bool>,
     is_best: bool,
+    /// Whether it can be downloaded
+    can_get: bool,
     stage: Stage,
-    folds: Folds,
+    mut folds: Folds,
 ) -> Element {
     let state = use_context::<AppState>();
     let (language, texts) = (state.language(), state.texts());
@@ -450,14 +485,25 @@ fn Row(
         (None, Stage::Checking(_) | Stage::Done) => None,
     };
     let is_open = folds.versions.read().contains(&index);
+    let mut place: Place = use_signal(|| None);
 
     rsx! {
-        li { class: "version",
+        // Gets the keyboard focus when the button for the download disappears.
+        li {
+            class: "version",
+            tabindex: "-1",
+            onmounted: move |event| {
+                place.set(Some(event.data()));
+                folds.rows.write().insert(index, event.data());
+            },
             button {
                 id: "version-{index}",
                 r#type: "button",
                 class: "fold",
                 tabindex: "0",
+                onmounted: move |event| {
+                    folds.buttons.write().insert(index, event.data());
+                },
                 aria_expanded: if is_open { "true" } else { "false" },
                 onclick: move |_| folds.toggle(index, verdict == Some(Verdict::TooBig)),
                 span { class: "name",
@@ -487,6 +533,9 @@ fn Row(
                         {(texts.need_is)(&need)}
                     }
                 }
+            }
+            if can_get {
+                Get { index, label: label.clone(), size_bytes, judgement: judgement.clone(), place }
             }
             if is_open {
                 AboutVersion { index, label, judgement, flags_of, here, stage }
@@ -548,6 +597,7 @@ fn AboutVersion(
             onmounted: move |event| place.set(Some(event.data())),
             if here == Some(false) {
                 p { {texts.other_edition} }
+                p { {texts.why_no_replacement} }
             }
             match (&judgement, &stage) {
                 (Some(judgement), _) => rsx! {

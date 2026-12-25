@@ -325,6 +325,24 @@ impl Desk {
     fn journal(&self) -> String {
         fs::read_to_string(self.paths.downloads_file()).unwrap()
     }
+
+    /// Whether everything that the list says about the file [`ONE`] is on the disk. Returns how much
+    /// that is.
+    #[track_caller]
+    fn check_list(&self, hub: &Hub) -> u64 {
+        let journal = journal::Journal::load(&self.paths.downloads_file()).unwrap();
+        let file = &journal.entries[0].files[0];
+        let whole = file.blocks.iter().map(|block| file.block(*block, BLOCK));
+        let begun = file.begun.iter();
+        let begun = begun.map(|(block, bytes)| block * BLOCK..block * BLOCK + bytes);
+        let loaded = fs::read(self.path(&format!("maker/Model/{ONE}.part"))).unwrap();
+        let content = hub.content(ONE);
+        for range in whole.chain(begun) {
+            let range = range.start as usize..range.end as usize;
+            assert!(loaded[range.clone()] == content[range.clone()], "{range:?}");
+        }
+        file.loaded_bytes(BLOCK)
+    }
 }
 
 impl Downloads {
@@ -815,7 +833,8 @@ fn a_process_that_is_killed_again_and_again() {
     downloads.wait_for_end(id);
     drop(downloads);
     hub.world().start = None;
-    hub.world().pace = Some((2500, Duration::from_millis(4)));
+    // Not a part of a block, so a pause always finds unfinished ones.
+    hub.world().pace = Some((1700, Duration::from_millis(20)));
 
     let home = desk.paths.home.to_str().unwrap();
     let start = || {
@@ -830,7 +849,19 @@ fn a_process_that_is_killed_again_and_again() {
             .unwrap()
     };
     let kills = 5;
+    let mut before = 0;
+    let mut halves = 0;
     for kill in 1..=kills {
+        if kill % 2 == 0 {
+            // A pause with unfinished blocks. What it notes must still be true after the next kill.
+            let downloads = desk.open(&hub).unwrap();
+            downloads.resume(id).unwrap();
+            downloads.wait_until_loading(id, before + 5000);
+            downloads.pause(id);
+            downloads.wait_for_end(id);
+            halves += usize::from(desk.journal().contains("\nbegun = "));
+            before = desk.check_list(&hub);
+        }
         let mut process = start();
         let begin = Instant::now();
         while hub.world().sent.len() < 10 * kill {
@@ -841,6 +872,9 @@ fn a_process_that_is_killed_again_and_again() {
         process.kill().unwrap();
         process.wait().unwrap();
         assert_eq!(desk.files(), [format!("maker/Model/{ONE}.part")]);
+        let loaded = desk.check_list(&hub);
+        assert!(loaded >= before);
+        before = loaded;
     }
     assert!(start().wait().unwrap().success());
     assert_eq!(
@@ -848,8 +882,9 @@ fn a_process_that_is_killed_again_and_again() {
         hub.content(ONE)
     );
 
-    // At most one block for each connection
-    let twice = hub.world().sent.len() - 61;
-    assert!(twice <= 4 * kills, "{twice}");
-    assert!(twice > 0);
+    // At most one block for each connection, and for each pause the rest of these blocks
+    let pieces = hub.world().sent.len() - 61;
+    assert!(pieces <= 4 * (kills + kills / 2), "{pieces}");
+    assert!(pieces > 0);
+    assert!(halves > 0);
 }

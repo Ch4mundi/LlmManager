@@ -22,12 +22,14 @@ use llm_core::paths::Paths;
 use llm_core::scan::Problem;
 
 use self::details::Details;
+#[cfg(test)]
+pub use self::edit::Step;
+pub use self::edit::carry_out;
 use self::list::ModelList;
 use self::state::ListProblem;
 pub use self::state::{ListState, ModelsState};
 use self::sync::SyncNotice;
-#[cfg(test)]
-pub use self::{edit::Step, sync::error_text};
+pub use self::sync::{error_text, technical};
 use crate::parts::{chosen, verdict_name};
 use crate::server::{ServerProblem, ServerQuestion};
 use crate::state::AppState;

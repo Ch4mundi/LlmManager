@@ -79,10 +79,8 @@ fn a_pause_in_every_phase() {
     assert!(desk.awake.load(Ordering::Relaxed) == 1);
     pause(id);
     assert!(desk.awake.load(Ordering::Relaxed) == 0);
-    // Only whole blocks count now, at most one for each connection is lost.
     let paused = downloads.get(id).unwrap();
-    assert!(paused.loaded_bytes + 4 * BLOCK >= before.loaded_bytes);
-    assert_eq!(paused.loaded_bytes % BLOCK, 0);
+    assert!(paused.loaded_bytes >= before.loaded_bytes);
     assert_eq!((paused.bytes_per_second, paused.time_left), (None, None));
 
     // Nobody answers.
@@ -111,6 +109,109 @@ fn a_pause_in_every_phase() {
     downloads.resume(id).unwrap();
     assert_eq!(downloads.wait_for_end(id), Phase::Done);
     assert_eq!(fs::read(desk.path(&full_name())).unwrap(), hub.content(ONE));
+}
+
+/// Also the blocks that are only half there, and also after the end of the app.
+#[test]
+fn a_pause_keeps_everything_that_is_loaded() {
+    let size = 395_000;
+    let (desk, hub) = (Desk::new(), slow_hub(size));
+    // Writing a block to the disk must not take longer than loading it, or there is never a half one.
+    hub.world().pace = Some((1700, Duration::from_millis(20)));
+    let mut downloads = desk.open(&hub).unwrap();
+    let id = downloads.add(hub.order(Format::Gguf)).unwrap();
+    let mut loaded = 0;
+    let mut halves = 0;
+    for round in 0..6 {
+        let before = downloads.wait_until_loading(id, loaded + 12_000);
+        assert!(before.loaded_bytes >= loaded);
+        if round % 2 == 0 {
+            downloads.pause(id);
+            downloads.wait_for_end(id);
+        } else {
+            drop(downloads);
+            downloads = desk.open(&hub).unwrap();
+        }
+        let paused = downloads.get(id).unwrap();
+        assert_eq!(paused.phase, Phase::Paused(None));
+        assert!(paused.loaded_bytes >= before.loaded_bytes);
+        loaded = paused.loaded_bytes;
+        assert_eq!(desk.check_list(&hub), loaded);
+        halves += usize::from(desk.journal().contains("\nbegun = "));
+        hub.world().sent.clear();
+        downloads.resume(id).unwrap();
+    }
+    assert!(halves >= 3, "{halves}");
+    // Nothing at all is loaded twice.
+    assert_eq!(downloads.wait_for_end(id), Phase::Done);
+    assert_eq!(hub.sent_bytes(), size as u64 - loaded);
+    assert_eq!(fs::read(desk.path(&full_name())).unwrap(), hub.content(ONE));
+    assert!(!desk.journal().contains("\nbegun = "));
+}
+
+/// The numbers for the unfinished blocks can be missing, as in an old list, or wrong.
+#[test]
+fn a_list_with_other_numbers_for_unfinished_blocks() {
+    let (desk, hub) = (Desk::new(), slow_hub(195_000));
+    hub.world().pace = Some((1700, Duration::from_millis(20)));
+    let downloads = desk.open(&hub).unwrap();
+    let id = downloads.add(hub.order(Format::Gguf)).unwrap();
+    downloads.wait_until_loading(id, 50_000);
+    drop(downloads);
+    let journal = desk.journal();
+    let line = journal.lines().find(|line| line.starts_with("begun = "));
+    let line = format!("{}\n", line.unwrap());
+    let set = |text: &str| {
+        let journal = journal.replace(&line, text);
+        fs::write(desk.paths.downloads_file(), journal).unwrap();
+    };
+
+    set("");
+    let whole_blocks = desk.check_list(&hub);
+    assert!(whole_blocks.is_multiple_of(BLOCK) && whole_blocks > 0);
+    let downloads = desk.open(&hub).unwrap();
+    assert_eq!(downloads.get(id).unwrap().loaded_bytes, whole_blocks);
+    drop(downloads);
+
+    // More than there is on the disk: the end of the file would never be loaded. The checksum
+    // notices it, and nothing gets the final name.
+    let last = 195_000 / BLOCK;
+    set(&format!("begun = \"{last}:4999\"\n"));
+    let part = desk.path(&format!("{}.part", full_name()));
+    let file = File::options().write(true).open(&part).unwrap();
+    file.set_len(195_000).unwrap();
+    hub.world().pace = None;
+    let downloads = desk.open(&hub).unwrap();
+    downloads.resume(id).unwrap();
+    let wrong = Phase::Failed(Problem::WrongChecksum(ONE.to_owned()));
+    assert_eq!(downloads.wait_for_end(id), wrong);
+    assert!(desk.files().is_empty());
+    downloads.resume(id).unwrap();
+    assert_eq!(downloads.wait_for_end(id), Phase::Done);
+    assert_eq!(fs::read(desk.path(&full_name())).unwrap(), hub.content(ONE));
+}
+
+/// What follows a finished download, such as an entry in the model list, happens once.
+#[test]
+fn what_follows_is_noted() {
+    let (desk, hub) = (Desk::new(), slow_hub(95_000));
+    let downloads = desk.open(&hub).unwrap();
+    let id = downloads.add(hub.order(Format::Gguf)).unwrap();
+    // Not before it is finished
+    downloads.settle(id);
+    downloads.wait_until_loading(id, 20_000);
+    assert!(!downloads.get(id).unwrap().is_settled);
+    assert_eq!(downloads.wait_for_end(id), Phase::Done);
+    assert!(!desk.journal().contains("settled"));
+    drop(downloads);
+    let downloads = desk.open(&hub).unwrap();
+    assert!(!downloads.get(id).unwrap().is_settled);
+    downloads.settle(id);
+    downloads.wait_until(id, |download| download.is_settled);
+    drop(downloads);
+    let downloads = desk.open(&hub).unwrap();
+    assert!(downloads.get(id).unwrap().is_settled);
+    assert!(desk.journal().contains("\nsettled = true\n"));
 }
 
 /// The check of a large file on another thread ends too.

@@ -253,6 +253,10 @@ pub enum Edit {
         entry: Entry,
         is_default: bool,
     },
+    /// Adds an entry for a file that was just downloaded, at the end and never as the default. If its
+    /// key is taken by now, it gets a number. Changes nothing if there is an entry for the file, so
+    /// it does not matter if this happens twice.
+    AddDownloaded(Entry),
     Change {
         before: Entry,
         after: Entry,
@@ -299,6 +303,18 @@ impl Edit {
                     registry.default_key = Some(entry.key.clone());
                 }
                 registry.entries.push(entry.clone());
+            }
+            Self::AddDownloaded(entry) => {
+                let is_there = |known: &Entry| known.runner == entry.runner;
+                if !current.entries.iter().any(is_there) {
+                    let keys = current.entries.iter().map(|entry| entry.key.as_str());
+                    let key = free_key(&entry.key, &keys.collect::<Vec<_>>());
+                    registry.entries.push(Entry {
+                        alias: key.clone(),
+                        key,
+                        ..entry.clone()
+                    });
+                }
             }
             Self::Change {
                 before,
@@ -1133,6 +1149,34 @@ extra_flags = [
         };
         let list = first.apply(&empty).unwrap().registry;
         assert_eq!(list.default_key.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn a_downloaded_model_never_replaces_anything() {
+        let add = |list: &Registry, name: &str, file: &str| {
+            let entry = Entry::for_llama_cpp(Path::new(file), name, 65_536, &[]);
+            Edit::AddDownloaded(entry).apply(list).unwrap().registry
+        };
+        // Not even the default of an empty list
+        let one = add(&Registry::default(), "New-Q8_0", "/new.gguf");
+        assert_eq!((one.default_key.as_deref(), one.entries.len()), (None, 1));
+        assert_eq!(one.entries[0].key, "new-q8_0");
+        // Another model with the same name
+        let two = add(&one, "New-Q8_0", "/other/new.gguf");
+        let keys = |list: &Registry| -> Vec<(String, String)> {
+            let keys = list.entries.iter();
+            keys.map(|e| (e.key.clone(), e.alias.clone())).collect()
+        };
+        let expected = ["new-q8_0", "new-q8_0-2"].map(|key| (key.to_owned(), key.to_owned()));
+        assert_eq!(keys(&two), expected);
+        // The same file again, whatever the user has made of its entry
+        let mut changed = two.clone();
+        changed.entries[1].key = "mine".into();
+        changed.default_key = Some("mine".into());
+        assert_eq!(add(&changed, "New-Q8_0", "/other/new.gguf"), changed);
+        let three = add(&changed, "Third", "/third.gguf");
+        assert_eq!(three.default_key.as_deref(), Some("mine"));
+        assert_eq!(three.entries.len(), 3);
     }
 
     #[test]

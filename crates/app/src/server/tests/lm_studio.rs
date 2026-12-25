@@ -326,6 +326,15 @@ impl Both {
     }
 
     pub fn with_memory(language: Language, memory: Memory) -> Self {
+        let programs = Programs {
+            memory,
+            ..Programs::default()
+        };
+        Self::with_programs(language, programs)
+    }
+
+    /// Only the runners are replaced in `programs`.
+    pub fn with_programs(language: Language, programs: Programs) -> Self {
         let home = home();
         let paths = &home.paths;
         let mac = FakeLaunchd::install(
@@ -343,6 +352,7 @@ impl Both {
             format,
             size_bytes,
             is_embedding: false,
+            path: String::new(),
             instances: Vec::new(),
         };
         let models = vec![
@@ -357,8 +367,7 @@ impl Both {
             lms: studio.lms.clone(),
             lm_studio_port: studio.port,
             ollama_port: studio.ollama_port,
-            memory,
-            ..Programs::default()
+            ..programs
         };
         let interval = Duration::from_millis(20);
         let mut app = TestApp::with_programs(paths, language, programs, interval);

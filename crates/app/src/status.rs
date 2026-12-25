@@ -10,7 +10,7 @@ use tokio::time::sleep;
 
 use crate::models::ModelsState;
 use crate::server::{End, EndButton, Host, Pace, Place, ServerState, focus};
-use crate::state::{AppState, Screen};
+use crate::state::{AppState, Screen, signal};
 use crate::window::WindowState;
 
 /// Whether the notice about the full memory is shown.
@@ -32,14 +32,13 @@ pub struct MemoryState {
 }
 
 impl MemoryState {
-    /// Call inside a component, because the signals belong to the component that creates them.
     pub fn new(source: Memory, server: ServerState) -> Self {
         let sample = source.sample();
         Self {
             server,
-            source: Signal::new(source),
-            sample: Signal::new(sample),
-            alarm: Signal::new(Alarm::Off),
+            source: signal(source),
+            sample: signal(sample),
+            alarm: signal(Alarm::Off),
         }
     }
 
@@ -101,6 +100,9 @@ impl MemoryState {
 /// 3. The memory is almost full: the only message that gets worse by waiting.
 /// 4. Why the last start failed, together with the notice about the two lists, because the first one
 ///    may refer to the second.
+///
+/// What becomes of a download is never above a screen: it is in the list of downloads, and the
+/// sidebar of every screen leads there. Only the message that there is no such list waits here too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Front {
     Window,

@@ -3,9 +3,10 @@
 
 use dioxus::desktop::muda::Menu;
 use dioxus::desktop::trayicon::{Icon, TrayIcon, TrayIconBuilder};
-use dioxus::prelude::ReadableExt;
+use dioxus::prelude::{ReadableExt, debug};
 use llm_core::i18n::Texts;
 
+use crate::downloads::DownloadsState;
 use crate::menu::{Action, Item, Row, Shown};
 use crate::models::{ListState, ModelsState};
 use crate::server::{Activity, End, Host, ServerState, View, Views};
@@ -75,6 +76,7 @@ pub fn describe(
     server: ServerState,
     models: ModelsState,
     memory: MemoryState,
+    downloads: DownloadsState,
 ) -> Description {
     let texts = app.texts();
     let list = models.list.read();
@@ -101,6 +103,9 @@ pub fn describe(
     // One item is enough: all of it is at the same place in the window, the most urgent first.
     let call = calls.map(|(_, label)| label).next();
     rows.extend(call.map(|label| Row::item(label, Action::Show)));
+    let download = downloads.in_menu.read();
+    let download = download.as_ref().map(|line| line.text(texts));
+    rows.extend(download.map(|text| Row::item(text, Action::Downloads)));
 
     rows.push(Row::Separator);
     rows.extend(entries(
@@ -135,6 +140,37 @@ pub fn describe(
         title: call.map_or("", |_| ATTENTION),
         tooltip,
         rows,
+    }
+}
+
+impl Description {
+    /// Which parts of this one are old, for the log
+    pub fn differences(&self, new: &Self) -> Vec<String> {
+        let mut parts = Vec::new();
+        if self.form != new.form {
+            parts.push(format!(
+                "picture: {:?} instead of {:?}",
+                self.form, new.form
+            ));
+        }
+        if self.title != new.title {
+            parts.push(format!(
+                "title: {:?} instead of {:?}",
+                self.title, new.title
+            ));
+        }
+        if self.tooltip != new.tooltip {
+            let (old, new) = (&self.tooltip, &new.tooltip);
+            parts.push(format!("tooltip: {old:?} instead of {new:?}"));
+        }
+        for index in 0..self.rows.len().max(new.rows.len()) {
+            let (old, new) = (self.rows.get(index), new.rows.get(index));
+            if old != new {
+                let row = |row: Option<&Row>| row.map_or("nothing".to_owned(), Row::describe);
+                parts.push(format!("row {index}: {} instead of {}", row(old), row(new)));
+            }
+        }
+        parts
     }
 }
 
@@ -223,12 +259,13 @@ impl MenuBarIcon {
         })
     }
 
-    /// Whether macOS has got this description already.
-    pub fn is_showing(&self, description: &Description) -> bool {
-        self.description == *description
+    /// What macOS has not got yet. Empty if everything is up to date
+    pub fn missing(&self, description: &Description) -> Vec<String> {
+        self.description.differences(description)
     }
 
     pub fn show(&mut self, description: Description) -> Result<(), String> {
+        debug!("menu bar: {:?}", description.form);
         let text = |error: &dyn std::error::Error| error.to_string();
         if description.form != self.description.form {
             // Not `set_icon`, which forgets that it is a template.

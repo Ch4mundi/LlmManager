@@ -14,7 +14,7 @@ use tokio::task::spawn_blocking;
 
 use super::state::ModelsState;
 use crate::server::{Place, focus, focus_on};
-use crate::state::AppState;
+use crate::state::{AppState, signal};
 use crate::status::Front;
 
 /// Which of the two lists wins.
@@ -44,12 +44,12 @@ pub struct SyncState {
 impl SyncState {
     pub(super) fn new() -> Self {
         Self {
-            look: Signal::new(None),
-            fingerprint: Signal::new(None),
-            question: Signal::new(None),
-            is_working: Signal::new(false),
-            outcome: Signal::new(None),
-            later: Signal::new(None),
+            look: signal(None),
+            fingerprint: signal(None),
+            question: signal(None),
+            is_working: signal(false),
+            outcome: signal(None),
+            later: signal(None),
         }
     }
 

@@ -25,11 +25,11 @@ use crate::window::Order;
 mod edit;
 #[allow(dead_code)]
 #[path = "../../../core/tests/support/fake_launchd.rs"]
-mod fake_launchd;
+pub mod fake_launchd;
 #[allow(dead_code)]
 #[path = "../../../core/tests/support/fake_lm_studio.rs"]
-mod fake_lm_studio;
-mod lm_studio;
+pub mod fake_lm_studio;
+pub mod lm_studio;
 mod memory;
 mod menu_bar;
 mod window;
@@ -370,7 +370,8 @@ fn models_without_a_button_say_why() {
             parts(&html).controls
         };
         assert_eq!(controls(NO_ENTRY), texts.gguf_without_entry);
-        assert_eq!(controls(MLX), texts.mlx_without_key);
+        // LM Studio does not run.
+        assert_eq!(controls(MLX), texts.name_comes_later);
     }
 }
 
@@ -419,14 +420,18 @@ fn the_context_of_the_calculation_is_not_the_one_that_starts() {
 }
 
 /// The app with a server that does what a test wants
-struct Mac {
-    fake: FakeLaunchd,
-    app: TestApp,
-    home: TestHome,
+pub struct Mac {
+    pub app: TestApp,
+    pub fake: FakeLaunchd,
+    pub home: TestHome,
 }
 
 impl Mac {
-    fn new(language: Language) -> Self {
+    pub fn new(language: Language) -> Self {
+        Self::with_hugging_face(language, Programs::default().hugging_face)
+    }
+
+    pub fn with_hugging_face(language: Language, hugging_face: String) -> Self {
         let home = home_with_entries();
         let paths = &home.paths;
         let fake = FakeLaunchd::install(
@@ -453,20 +458,21 @@ impl Mac {
         let programs = Programs {
             launchctl: fake.launchctl.clone(),
             llama_port: fake.port,
+            hugging_face,
             ..Programs::default()
         };
         let mut app = TestApp::with_programs(paths, language, programs, interval);
         app.settle();
         with_fixed_limit(&mut app);
-        Self { fake, app, home }
+        Self { app, fake, home }
     }
 
-    fn start(&mut self, key: &str) -> String {
+    pub fn start(&mut self, key: &str) -> String {
         let entry = self.app.entry(key);
         self.app.change_server(|server| server.start(entry))
     }
 
-    fn wait_for_sidebar(&mut self, expected: &str) -> String {
+    pub fn wait_for_sidebar(&mut self, expected: &str) -> String {
         self.app
             .wait_for(|html| parts(html).sidebar.contains(expected))
     }
@@ -640,6 +646,12 @@ fn a_model_that_is_too_big_asks_first() {
     mac.app.click("Start anyway");
     let html = mac.wait_for_sidebar("Running qwen4");
     assert_eq!(question(&html), None);
+}
+
+/// Opens a question about a model.
+pub fn ask_something(mut server: ServerState) {
+    let consent = Consent::Unload(lm_studio::instance(lm_studio::KEY, None));
+    server.consent.set(Some(consent));
 }
 
 pub fn show_stopped(app: &mut TestApp) {

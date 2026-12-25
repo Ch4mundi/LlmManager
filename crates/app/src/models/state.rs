@@ -6,9 +6,11 @@ use std::sync::{Mutex, PoisonError};
 
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
+use llm_core::control::Control;
 use llm_core::import_zsh::{ImportError, Notice};
+use llm_core::lm_studio;
 use llm_core::memory::{context_choices, default_context};
-use llm_core::model::Model;
+use llm_core::model::{Format, Model, Status};
 use llm_core::overview::{Filter, Overview, Sort, StartList};
 use llm_core::paths::Paths;
 use llm_core::registry::{Entry, RegistryError, Runner};
@@ -17,6 +19,8 @@ use tokio::task::{JoinError, spawn_blocking};
 
 use super::edit::{Editing, Leave};
 use super::sync::SyncState;
+use crate::server::ServerState;
+use crate::state::{signal, value};
 
 /// Why the app's own list cannot be used, as far as it matters to the user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,35 +121,69 @@ pub struct ModelsState {
     pub list_element: Signal<Option<Rc<MountedData>>>,
     pub sync: SyncState,
     pub editing: Editing,
+    /// Names of all models in LM Studio at the last look, if it was running
+    lm_studio_names: CopyValue<Option<Option<Vec<String>>>>,
 }
 
 impl ModelsState {
-    /// Call inside a component, because the signals belong to the component that creates them.
     pub fn new() -> Self {
         Self {
-            overview: Signal::new(None),
-            list: Signal::new(ListState::Reading),
-            scan_failed: Signal::new(false),
-            refreshing: Signal::new(true),
-            newest: Signal::new(0),
-            import_report: Signal::new(None),
-            filter: Signal::new(Filter::default()),
-            sort: Signal::new(Sort::default()),
-            selection: Signal::new(None),
-            last_selected: Signal::new(None),
-            list_element: Signal::new(None),
+            overview: signal(None),
+            list: signal(ListState::Reading),
+            scan_failed: signal(false),
+            refreshing: signal(true),
+            newest: signal(0),
+            import_report: signal(None),
+            filter: signal(Filter::default()),
+            sort: signal(Sort::default()),
+            selection: signal(None),
+            last_selected: signal(None),
+            list_element: signal(None),
             sync: SyncState::new(),
             editing: Editing::new(),
+            lm_studio_names: value(None),
         }
     }
 
     /// Scans at the start and after every [`Self::refresh`]. Belongs in the component that owns
     /// the signals, so a scan goes on when the user looks at another screen.
-    pub fn use_scanner(self, paths: Paths) {
+    pub fn use_scanner(self, control: Control) {
         use_effect(move || {
             let number = (self.newest)();
-            spawn(self.scan(number, paths.clone()));
+            spawn(self.scan(number, control.clone()));
         });
+    }
+
+    /// Looks for the names of MLX models again as soon as LM Studio runs or knows other models.
+    pub fn use_names(self, server: ServerState) {
+        use_effect(move || {
+            let names = match server
+                .others
+                .read()
+                .as_ref()
+                .map(|others| &others.lm_studio)
+            {
+                None => return,
+                Some(lm_studio::State::Running { keys, .. }) => Some(keys.clone()),
+                Some(_) => None,
+            };
+            self.follow_lm_studio(names);
+        });
+    }
+
+    fn follow_lm_studio(mut self, names: Option<Vec<String>>) {
+        let before = self.lm_studio_names.replace(Some(names.clone()));
+        let is_nameless = |model: &Model| {
+            model.format == Format::Mlx && model.status == Status::Ready && model.lms_key.is_none()
+        };
+        // The scan at the start has asked LM Studio itself.
+        let is_new = names.is_some() && before.is_some_and(|before| before != names);
+        let overview = self.overview.peek();
+        let mut models = overview.iter().flat_map(|overview| &overview.scan.models);
+        if is_new && models.any(is_nameless) {
+            info!("LM Studio may know more names now");
+            self.refresh();
+        }
     }
 
     /// The old list stays visible until the new one is there.
@@ -155,15 +193,41 @@ impl ModelsState {
     }
 
     /// The models appear as soon as they are known, because opening the list can take seconds.
-    async fn scan(mut self, number: u64, paths: Paths) {
+    async fn scan(mut self, number: u64, control: Control) {
+        let paths = control.paths().clone();
         let for_list = paths.clone();
         let list = spawn_blocking(move || open_list(&for_list));
         let overview = spawn_blocking(move || Overview::read(&paths)).await;
         self.show_overview(number, overview);
         let list = list.await;
         self.show_list(number, list);
+        self.name_models(number, control).await;
         if self.is_newest(number) {
             self.refreshing.set(false);
+        }
+    }
+
+    /// Last, because LM Studio can take some time to answer.
+    async fn name_models(mut self, number: u64, control: Control) {
+        let overview = self.overview.peek();
+        let Some(mut models) = overview.as_ref().map(|o| o.scan.models.clone()) else {
+            return;
+        };
+        drop(overview);
+        let named = spawn_blocking(move || {
+            control.name_models(&mut models);
+            models
+        });
+        let Ok(named) = named.await else {
+            return error!("asking LM Studio for names crashed");
+        };
+        let is_known = |overview: &Overview| overview.scan.models == named;
+        let is_new = !self.overview.peek().as_ref().is_none_or(is_known);
+        if is_new
+            && self.is_newest(number)
+            && let Some(overview) = self.overview.write().as_mut()
+        {
+            overview.scan.models = named;
         }
     }
 

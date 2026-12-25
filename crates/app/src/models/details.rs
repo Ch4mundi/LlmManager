@@ -18,6 +18,7 @@ use super::files::Files;
 use super::start::Controls;
 use super::state::{ListState, ModelsState};
 use super::{actions, reasons};
+use crate::downloads::{DownloadsState, OwnDownload};
 use crate::parts::{Answer, Calculation, VerdictLabel};
 use crate::server::Place;
 use crate::state::AppState;
@@ -183,10 +184,17 @@ fn NotReady(id: String) -> Element {
     let texts = use_context::<AppState>().texts();
     let paths = use_context::<Paths>();
     let models = use_context::<ModelsState>();
+    let downloads = use_context::<DownloadsState>();
+    let own = use_memo(use_reactive!(|id| downloads
+        .of_model(&id)
+        .map(|own| own.id)));
     let overview = models.overview.read();
     let Some(model) = overview.as_ref().and_then(|overview| overview.model(&id)) else {
         return rsx! {};
     };
+    if let Some(id) = own() {
+        return rsx! { OwnDownload { id } };
+    }
 
     rsx! {
         section { class: "part",

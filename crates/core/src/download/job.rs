@@ -181,7 +181,10 @@ impl Job {
             delete_part(&folder, &entry, file, &place)?;
             // Counts as loaded.
             let count = file.block_count(entry.block_bytes);
-            self.change(|entry| entry.files[index].blocks = (0..count).collect())?;
+            self.change(|entry| {
+                entry.files[index].forget_content();
+                entry.files[index].blocks = (0..count).collect();
+            })?;
         }
         self.live.is_checking.set(false);
         Ok(open)
@@ -230,6 +233,9 @@ impl Job {
             // The file was deleted or cut off, so these blocks are gone.
             let ends = |block: &u64| (block + 1).saturating_mul(block_bytes).min(file.size_bytes);
             file.blocks.retain(|block| ends(block) <= length);
+            let ends = |block: &u64, bytes: &u64| block * block_bytes + bytes;
+            file.begun
+                .retain(|block, bytes| ends(block, bytes) <= length);
         }
 
         let rest = entry.rest_bytes();
@@ -286,13 +292,14 @@ impl Job {
             // Somebody can have deleted the old one while another file was loading.
             self.change(|entry| {
                 entry.files[index].part = Some(identity);
-                entry.files[index].blocks.clear();
+                entry.files[index].forget_content();
             })?;
         }
         let entry = self.entry()?;
         let file = &entry.files[index];
         let count = file.block_count(entry.block_bytes);
         let missing = (0..count).filter(|block| !file.blocks.contains(block));
+        *self.live.part.borrow_mut() = Some((index, part.try_clone()?));
         let link = None;
         #[cfg(test)]
         let link = self.first_link().or(link);
@@ -311,6 +318,7 @@ impl Job {
             block_bytes: entry.block_bytes,
             part,
             missing: RefCell::new(missing.collect()),
+            begun: file.begun.clone(),
             link: Mutex::new(link),
         };
         if !transfer.missing.borrow().is_empty() {
@@ -336,7 +344,7 @@ impl Job {
         }
         delete_part(&folder, &entry, file, &place)?;
         self.change(|entry| {
-            entry.files[index].blocks.clear();
+            entry.files[index].forget_content();
             entry.files[index].part = None;
         })?;
         Err(Problem::WrongChecksum(file.path.clone()).into())

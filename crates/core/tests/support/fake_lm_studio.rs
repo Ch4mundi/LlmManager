@@ -41,8 +41,26 @@ pub struct FakeModel {
     pub format: &'static str,
     pub size_bytes: u64,
     pub is_embedding: bool,
+    /// What `lms ls` says about its place
+    pub path: String,
     /// Name and context
     pub instances: Vec<(String, Option<u64>)>,
+}
+
+impl FakeModel {
+    /// A model for text that is not loaded
+    pub fn new(key: &str, format: &'static str, path: &str) -> Self {
+        Self {
+            key: key.to_owned(),
+            publisher: "community".to_owned(),
+            name: key.to_owned(),
+            format,
+            size_bytes: 5_000_000_000,
+            is_embedding: false,
+            path: path.to_owned(),
+            instances: Vec::new(),
+        }
+    }
 }
 
 pub struct World {
@@ -111,6 +129,10 @@ impl World {
             ["load", key, "-c", context, "--identifier", name, "-y"] => {
                 let context = context.parse().unwrap();
                 self.lms_load(key, name, context)
+            }
+            ["ls", "--json"] => {
+                let models: Vec<String> = self.models.iter().map(listed).collect();
+                Some((0, format!("[{}]", models.join(","))))
             }
             ["unload", name] => {
                 assert!(!name.is_empty() && !name.starts_with('-'));
@@ -190,6 +212,24 @@ impl World {
         let models: Vec<String> = self.models.iter().map(json).collect();
         (200, format!(r#"{{"models":[{}]}}"#, models.join(",")))
     }
+}
+
+/// Like `lms ls --json` (December 2026), as far as anybody reads it
+fn listed(model: &FakeModel) -> String {
+    let kind = if model.is_embedding {
+        "embedding"
+    } else {
+        "llm"
+    };
+    // LM Studio has two words for the same.
+    let format = match model.format {
+        "mlx" => "safetensors",
+        other => other,
+    };
+    format!(
+        r#"{{"type":"{kind}","modelKey":"{}","format":"{format}","path":"{}","sizeBytes":{}}}"#,
+        model.key, model.path, model.size_bytes
+    )
 }
 
 /// Like LM Studio's documentation of `/api/v1/models`
@@ -279,7 +319,8 @@ while :; do
     answer=$(ask)
     case "$answer" in
         wait) sleep 0.01 ;;
-        *) printf '%s\n' "$answer" | {{ read -r code; cat >&2; exit "${{code:-99}}"; }}
+        *) printf '%s\n' "$answer" | {{ read -r code; if [ "$1" = ls ]; then cat; else cat >&2; fi
+               exit "${{code:-99}}"; }}
            exit ;;
     esac
 done

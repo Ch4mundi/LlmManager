@@ -19,6 +19,7 @@ use self::results::ResultList;
 pub use self::state::FindState;
 use self::state::Unusable;
 use self::versions::Versions;
+use crate::downloads::DownloadList;
 use crate::parts::chosen;
 use crate::state::AppState;
 
@@ -37,6 +38,7 @@ pub fn FindScreen() -> Element {
             h1 { {texts.nav_find} }
         }
         SearchForm {}
+        DownloadList {}
         if search().is_none() {
             div { class: "state",
                 h2 { {texts.find_title} }
@@ -147,7 +149,7 @@ fn program(format: Format) -> &'static str {
     }
 }
 
-fn error_text(error: &HuggingFaceError, language: Language) -> String {
+pub fn error_text(error: &HuggingFaceError, language: Language) -> String {
     let texts = language.texts();
     let text = match error {
         HuggingFaceError::Offline => texts.hf_offline,
@@ -170,7 +172,7 @@ fn error_text(error: &HuggingFaceError, language: Language) -> String {
 }
 
 /// What went wrong, for everybody who wants to know more. The other errors say it all.
-fn technical(error: &HuggingFaceError) -> Option<String> {
+pub fn technical(error: &HuggingFaceError) -> Option<String> {
     let has_more = matches!(
         error,
         HuggingFaceError::Server(_)

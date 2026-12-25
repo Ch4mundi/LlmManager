@@ -135,7 +135,8 @@ fn only_the_pressure_is_read_out() {
     let home = home_with_entries();
     let mut app = start(&home, Language::English);
     let spoken = |html: &str| {
-        let (_, rest) = html.split_once(r#"class="only-spoken""#).unwrap();
+        let (_, memory) = html.split_once(r#"<section class="memory""#).unwrap();
+        let (_, rest) = memory.split_once(r#"class="only-spoken""#).unwrap();
         rest.split_once("</p>").unwrap().0.to_owned()
     };
     let before = spoken(&app.change_memory(ROOMY));

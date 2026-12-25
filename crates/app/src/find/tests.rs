@@ -3,8 +3,8 @@
 // `llm-core` needs all of it.
 #[allow(dead_code)]
 #[path = "../../../core/tests/support/fake_hugging_face.rs"]
-mod fake_hugging_face;
-mod hub;
+pub mod fake_hugging_face;
+pub mod hub;
 mod versions;
 
 use std::time::Duration;
@@ -148,6 +148,9 @@ pub fn preview(language: Language, write: impl Fn(&str, &str)) {
     start(&mut find);
     let html = find.open_files(&[("M-Q8_0.gguf", 60 * GB), ("M-Q4_0.gguf", 30 * GB)]);
     write("34-find-nothing-fits", &html);
+    find.app.click_on("too-big");
+    let html = find.app.click_on("get-1");
+    write("38-find-too-big-question", &html);
 
     let home = TestHome::new();
     versions::install_llama_cpp(&home);

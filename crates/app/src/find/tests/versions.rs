@@ -3,9 +3,9 @@
 use std::fs;
 use std::os::unix::fs::symlink;
 
-use dioxus::prelude::ReadableExt;
+use dioxus::prelude::{Key, ReadableExt};
 use llm_core::hugging_face::RepoId;
-use llm_core::memory::LimitError;
+use llm_core::memory::{Estimate, LimitError};
 use llm_core::overview::Sort;
 
 use super::hub::file;
@@ -340,6 +340,119 @@ fn a_type_that_llama_cpp_does_not_know() {
     }
 }
 
+/// The question before a download that makes no sense on this Mac
+#[test]
+fn only_a_reason_asks_before_a_download() {
+    for (language, texts) in BOTH {
+        let mut find = Find::start(language);
+        find.open_files(&[("M-Q8_0.gguf", 60 * GB), ("M-Q4_0.gguf", 10 * GB)]);
+        let asks = |html: &str, index: usize| {
+            let (_, rest) = html.split_once(&format!("id=\"ask-{index}-box\""))?;
+            Some(text_of(rest.split_once("class=\"refused\"").unwrap().0))
+        };
+        // This list of files has no checksums, so the click leads no further than to the engine.
+        let is_refused = |html: &str| html.contains(texts.why_not_downloadable);
+        let html = find.app.click_on("too-big");
+        assert_eq!(html.matches("class=\"button get\"").count(), 2);
+        let html = find.app.click_on("get-0");
+        let need = language.estimate(Estimate::about(64_300_000_000));
+        let limit = language.size(21_474_836_480);
+        let why = (texts.too_big_to_download)("Q8_0", &need, &limit);
+        let size = language.size(60 * GB);
+        let question = (texts.download_anyway_question)(&size);
+        let buttons = [texts.cancel, texts.download_anyway].join(" ");
+        assert_eq!(asks(&html, 0), Some(format!("{why} {question} {buttons}")));
+        for escape in [true, false] {
+            let html = if escape {
+                find.app.press("ask-0-box", Key::Escape)
+            } else {
+                find.app.click(texts.cancel)
+            };
+            assert_eq!(asks(&html, 0), None);
+            // The details stay open.
+            assert!(html.contains("class=\"details\""));
+            find.app.click_on("get-0");
+        }
+        assert!(!is_refused(&find.app.html()));
+        find.app.click(texts.download_anyway);
+        let html = find.app.wait_for(is_refused);
+        assert_eq!(asks(&html, 0), None);
+
+        // This one fits.
+        let html = find.app.click_on("get-1");
+        assert_eq!(asks(&html, 1), None);
+        find.app.wait_for(|html| {
+            let (_, second) = html.split_once("id=\"version-1\"").unwrap();
+            is_refused(second.split_once("id=\"version-0\"").unwrap().0)
+        });
+    }
+}
+
+/// Whoever is faster than the check gets the question too.
+#[test]
+fn the_size_alone_is_a_reason_to_ask() {
+    for (language, texts) in BOTH {
+        let mut find = Find::start(language);
+        find.search("qwen");
+        find.hub.hold("/resolve/");
+        find.app.click_on("hit-0");
+        let html = find.app.wait_for(|html| !rows(html).is_empty());
+        let (large, small) = (find.index("BF16"), find.index("UD-IQ1_M"));
+        let row = rows(&html).into_iter().find(|row| row[0] == "BF16");
+        let size = &row.unwrap()[2];
+        let limit = language.size(21_474_836_480);
+        let why = (texts.larger_than_limit)("BF16", size, &limit);
+        let html = find.app.click_on(&format!("get-{large}"));
+        assert!(shows(&html, &why), "{}", text_of(&html));
+        assert!(shows(&html, &(texts.download_anyway_question)(size)));
+        find.app.click(texts.cancel);
+        let html = find.app.click_on(&format!("get-{small}"));
+        assert!(!html.contains(&format!("id=\"ask-{small}\"")));
+        find.hub.release();
+    }
+}
+
+#[test]
+fn a_type_that_llama_cpp_does_not_know_asks_too() {
+    for (language, texts) in BOTH {
+        let home = TestHome::new();
+        install_llama_cpp(&home);
+        let mut find = Find::with_home(language, home);
+        let files = hub::files(&[("Small-Q8_0.gguf", 7 * GB)]);
+        let unknown = file("Small-Q8_0.gguf", &files, "brandnew");
+        find.hub.answer("/Small-Q8_0.gguf", unknown);
+        find.search("qwen");
+        find.open(2);
+        let html = find.app.click_on("get-0");
+        let (_, asked) = html.split_once("id=\"ask-0-box\"").unwrap();
+        let warning = (texts.type_unknown_here)("brandnew");
+        assert!(text_of(asked).starts_with(&warning), "{}", text_of(asked));
+    }
+}
+
+#[test]
+fn the_recommendation_leads_to_its_row() {
+    for (language, texts) in BOTH {
+        let mut find = Find::start(language);
+        find.search("qwen");
+        let html = find.open(0);
+        let index = find.index("UD-IQ4_NL");
+        let is_open = |html: &str| {
+            let (_, row) = html.split_once(&format!("id=\"version-{index}\"")).unwrap();
+            row.split_once('>')
+                .unwrap()
+                .0
+                .contains("aria-expanded=\"true\"")
+        };
+        assert!(!is_open(&html));
+        let label = (texts.show_version)("UD-IQ4_NL");
+        let html = find.app.click(&label);
+        assert!(is_open(&html));
+        // Another click does not fold it.
+        assert!(is_open(&find.app.click(&label)));
+    }
+}
+
 #[test]
 fn a_model_that_needs_an_account() {
     for (language, texts) in BOTH {
@@ -353,6 +466,7 @@ fn a_model_that_needs_an_account() {
         assert_eq!(rows(&html)[0][0], "Q4_0");
         assert_eq!(find.hub.count("/resolve/"), 0);
         assert!(!shows(&html, texts.try_again));
+        assert!(!html.contains("id=\"get-0\""));
     }
 }
 
@@ -469,7 +583,9 @@ fn models_that_are_on_this_mac() {
         1
     );
     let html = find.app.click_on(&format!("version-{index}"));
-    assert!(shows(&html, DE.other_edition));
+    assert!(shows(&html, DE.other_edition) && shows(&html, DE.why_no_replacement));
+    // Neither for this one, nor would the other edition be replaced.
+    assert!(!html.contains(&format!("id=\"get-{index}\"")));
 }
 
 #[test]

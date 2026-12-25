@@ -10,6 +10,7 @@ use llm_core::overview::{Row, StartList, rows};
 
 use super::state::{ListState, ModelsState};
 use super::{Leftovers, reasons};
+use crate::downloads::DownloadsState;
 use crate::parts::{VerdictLabel, next_row, scroll_to, verdict_basis, verdict_name};
 use crate::server::ServerState;
 use crate::state::AppState;
@@ -23,6 +24,10 @@ pub fn ModelList() -> Element {
     let mut list_element = models.list_element;
     // Only for scrolling, so nothing has to be drawn again when it changes.
     let mut elements = use_hook(|| CopyValue::new(HashMap::<String, Rc<MountedData>>::new()));
+
+    let downloads = use_context::<DownloadsState>();
+    // Without the numbers, which would draw the whole list again several times per second.
+    let unfinished = use_memo(move || downloads.unfinished());
 
     let overview = models.overview.read();
     let Some(overview) = overview.as_ref() else {
@@ -54,7 +59,12 @@ pub fn ModelList() -> Element {
         let id = row.model.id.clone();
         let mounted_id = id.clone();
         let model = row.model;
-        let reasons = reasons(model, texts);
+        // Nothing is wrong with files that this app is still loading.
+        let own = unfinished.read().get(&id.to_lowercase()).copied();
+        let reasons = match own {
+            Some(kind) => vec![kind.word(texts).to_owned()],
+            None => reasons(model, texts),
+        };
         let running = running(model);
         let quantization = model.quantization.clone();
         let size = language.size(model.size_bytes);
@@ -65,7 +75,7 @@ pub fn ModelList() -> Element {
                 class: "row",
                 role: "option",
                 aria_selected: if active == Some(index) { "true" } else { "false" },
-                aria_label: spoken(row, running.as_deref(), language, texts),
+                aria_label: spoken(row, running.as_deref(), &reasons, language, texts),
                 onmounted: move |event| {
                     elements.write().insert(mounted_id.clone(), event.data());
                 },
@@ -86,7 +96,10 @@ pub fn ModelList() -> Element {
                 if model.status == Status::Ready {
                     VerdictLabel { verdict: row.judgement.verdict }
                 } else {
-                    span { class: "reason", {reasons.join(", ")} }
+                    span {
+                        class: if own.is_some() { "reason own" } else { "reason" },
+                        {reasons.join(", ")}
+                    }
                 }
                 span { class: "size", {size} }
             }
@@ -167,7 +180,13 @@ pub fn ModelList() -> Element {
 }
 
 /// The columns have no words between them, so VoiceOver gets its own text.
-fn spoken(row: &Row, running: Option<&str>, language: Language, texts: &Texts) -> String {
+fn spoken(
+    row: &Row,
+    running: Option<&str>,
+    reasons: &[String],
+    language: Language,
+    texts: &Texts,
+) -> String {
     let model = row.model;
     let mut parts = vec![model.name.clone()];
     parts.extend(running.map(str::to_owned));
@@ -177,7 +196,7 @@ fn spoken(row: &Row, running: Option<&str>, language: Language, texts: &Texts) -
     if model.status == Status::Ready {
         parts.push(verdict_name(row.judgement.verdict, texts).to_owned());
     } else {
-        parts.extend(reasons(model, texts));
+        parts.extend_from_slice(reasons);
     }
     parts.push(language.size(model.size_bytes));
     parts.join(", ")

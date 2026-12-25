@@ -2,7 +2,8 @@
 //! of the app or a Mac without power.
 //!
 //! Every file is loaded as `<name>.part` in blocks. A block counts as soon as its content is on the
-//! disk and noted in `downloads.toml`, so at most one block for each connection is loaded again.
+//! disk and noted in `downloads.toml`, so at most one block for each connection is loaded again. A
+//! pause also notes the unfinished blocks and costs nothing.
 //! **A file only gets its final name when all files of the model are complete and have the checksum
 //! that Hugging Face has announced, and never in place of something that is there already.**
 //!
@@ -52,7 +53,7 @@ const LOOK_EVERY: Duration = Duration::from_millis(500);
 
 /// The number of a download in the list. It is not used again while the app runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Id(u64);
+pub struct Id(pub u64);
 
 /// What is to be downloaded
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,7 +164,8 @@ pub struct Download {
     /// Compare it without upper and lower case: a folder can exist in another spelling.
     pub model_id: String,
     pub size_bytes: u64,
-    /// Becomes less with a pause or an end, because unfinished blocks are loaded again: up to 64 MB.
+    /// Becomes less if the app or the Mac ends without warning, because unfinished blocks are loaded
+    /// again: up to 64 MB. A pause keeps everything.
     pub loaded_bytes: u64,
     pub phase: Phase,
     /// The average of the last 30 seconds, 0 without a connection. `None` if nothing is loaded, or
@@ -171,6 +173,8 @@ pub struct Download {
     pub bytes_per_second: Option<u64>,
     /// `None` if nobody can tell
     pub time_left: Option<Duration>,
+    /// See [`Downloads::settle`]
+    pub is_settled: bool,
 }
 
 /// Everything that the window shows, in the order of the queue
@@ -371,6 +375,22 @@ impl Downloads {
         let _ = self.messages.send(Message::Cancel(id));
     }
 
+    /// Notes that everything that follows a finished download is done, such as its entry in the
+    /// model list. This stays noted, so it happens once: also if the app has ended in between, and
+    /// also if the user deletes the entry later.
+    pub fn settle(&self, id: Id) {
+        let _ = self.messages.send(Message::Settle(id));
+    }
+
+    /// Notes how far everything is and ends it. For the end of the app, which may not drop this:
+    /// macOS can end the process before. Never takes longer than [`END_TIMEOUT`].
+    pub fn end(&self) {
+        let _ = self.messages.send(Message::Quit);
+        let end = self.end.lock().unwrap_or_else(PoisonError::into_inner);
+        // Nothing is ever sent. It ends when the thread does.
+        let _ = end.recv_timeout(END_TIMEOUT);
+    }
+
     fn ask<T>(
         &self,
         message: impl FnOnce(std::sync::mpsc::Sender<Result<T, Problem>>) -> Message,
@@ -384,9 +404,6 @@ impl Downloads {
 
 impl Drop for Downloads {
     fn drop(&mut self) {
-        let _ = self.messages.send(Message::Quit);
-        let end = self.end.lock().unwrap_or_else(PoisonError::into_inner);
-        // Nothing is ever sent. It ends when the thread does.
-        let _ = end.recv_timeout(END_TIMEOUT);
+        self.end();
     }
 }

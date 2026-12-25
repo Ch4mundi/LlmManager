@@ -1,7 +1,9 @@
 //! Closing the window and quitting the app, as far as the app decides about it.
 
 use dioxus::prelude::Key;
+use llm_core::download::{Phase as Download, Problem};
 use llm_core::draft::Input;
+use llm_core::hugging_face::HuggingFaceError;
 use llm_core::settings::Settings;
 
 use super::fake_lm_studio::{Cancelled, Load};
@@ -9,6 +11,7 @@ use super::lm_studio::{Both, KEY, instance, loaded, question};
 use super::memory::CRITICAL;
 use super::*;
 use crate::app_menu;
+use crate::downloads::tests::{download, show, write};
 use crate::menu::Row;
 use crate::menu::tests::lines;
 use crate::models::{ModelsState, Step};
@@ -308,6 +311,122 @@ fn quitting_while_a_model_loads() {
     assert!(settings(&mac.app).knows_model_stays);
 }
 
+fn asks_to_pause(texts: &Texts, name: &str) -> String {
+    let text = (texts.quit_while_downloading)(name);
+    format!("{text} {} {}", texts.dont_quit, texts.pause_and_quit)
+}
+
+/// Only what goes on by itself is interrupted.
+#[test]
+fn quitting_while_something_downloads() {
+    let failed = Problem::WrongChecksum("Model.gguf".to_owned());
+    let phases = [
+        (Download::Waiting, true),
+        (Download::Loading, true),
+        (Download::NoConnection(HuggingFaceError::Offline), true),
+        (Download::Checking { checked_bytes: 1 }, true),
+        (Download::Paused(None), false),
+        (Download::Paused(Some(Problem::UnsuitableDisk)), false),
+        (Download::Failed(failed), false),
+        (Download::Done, false),
+    ];
+    let home = home_with_entries();
+    for (language, texts) in LANGUAGES {
+        for (phase, is_active) in phases.clone() {
+            let mut app = start(&home, language);
+            show(&mut app, vec![download(1, "Model", phase)]);
+            let html = app.choose(Click::Quit);
+            if is_active {
+                assert_eq!(message(&html), Some(asks_to_pause(texts, "Model")));
+                assert_eq!(app.orders(), [Order::Show]);
+                let html = app.click(texts.dont_quit);
+                assert_eq!((message(&html), app.orders()), (None, Vec::new()));
+                app.choose(Click::StopAndQuit);
+                let html = app.press("window-message", Key::Escape);
+                assert_eq!((message(&html), app.orders()), (None, vec![Order::Show]));
+                app.choose(Click::Quit);
+                app.click(texts.pause_and_quit);
+                assert_eq!(app.orders(), [Order::Show, Order::Quit]);
+            } else {
+                // The end waits for the entry of a finished download.
+                app.wait_until(|app| app.orders() == [Order::Quit]);
+            }
+        }
+    }
+}
+
+/// Every question once, and the one that takes no time before the wait
+#[test]
+fn quitting_with_a_form_a_loading_model_and_a_download() {
+    let mut mac = Mac::new(Language::English);
+    mac.wait_for_sidebar("Stopped");
+    mac.fake.world().run = Run::Never;
+    mac.start("qwen3.5");
+    mac.app.wait_for(|_| mac.fake.world().pid.is_some());
+    mac.app
+        .change_models(|models| models.edit(TIGHT, Some("qwen3.8"), Input::Key));
+    mac.app.type_into("edit-notes", "new");
+    show(&mut mac.app, vec![download(1, "A", Download::Loading)]);
+
+    let html = mac.app.choose(Click::Quit);
+    assert!(message(&html).unwrap().starts_with(EN.unsaved_question));
+    let html = mac.app.click(EN.discard_and_quit);
+    let loading = (EN.quit_while_loading)("qwen3.5");
+    assert!(message(&html).unwrap().starts_with(&loading));
+    let html = mac.app.click(EN.quit_when_ready);
+    assert_eq!(message(&html), Some(asks_to_pause(&EN, "A")));
+    let html = mac.app.click(EN.pause_and_quit);
+    let waits = format!("{} {}", (EN.quits_after_start)("qwen3.5"), EN.dont_quit);
+    assert_eq!(message(&html), Some(waits.clone()));
+    // The next one of the queue is no reason to ask again.
+    let html = show(&mut mac.app, vec![download(2, "B", Download::Loading)]);
+    assert_eq!(message(&html), Some(waits));
+    assert_eq!(mac.app.orders(), [Order::Show; 3]);
+    mac.fake.world().run = Run::Loads(0);
+    mac.app.wait_until(|app| app.orders() == [Order::Quit]);
+}
+
+#[test]
+fn a_question_about_a_download_stays_up_to_date() {
+    let home = home_with_entries();
+    let mut app = start(&home, Language::English);
+    let two =
+        |first: Download, second: Download| vec![download(1, "A", first), download(2, "B", second)];
+    show(&mut app, two(Download::Loading, Download::Waiting));
+    let html = app.choose(Click::Quit);
+    assert_eq!(message(&html), Some(asks_to_pause(&EN, "A")));
+    show(&mut app, two(Download::Paused(None), Download::Loading));
+    let expected = Some(asks_to_pause(&EN, "B"));
+    app.wait_for(|html| message(html) == expected);
+    show(
+        &mut app,
+        two(Download::Paused(None), Download::Paused(None)),
+    );
+    app.wait_for(|html| message(html).is_none());
+    assert_eq!(app.orders(), [Order::Show]);
+
+    // Together with a running model: one question after the other.
+    run_small(&mut app);
+    show(&mut app, two(Download::Loading, Download::Waiting));
+    app.choose(Click::Quit);
+    let html = app.click(EN.pause_and_quit);
+    assert_eq!(message(&html), Some(asks(&EN)));
+    app.click(EN.quit);
+    assert_eq!(app.orders().last(), Some(&Order::Quit));
+}
+
+/// Else a finished download would have no entry until the next start.
+#[test]
+fn quitting_waits_for_the_entry_of_a_download() {
+    let home = home_with_entries();
+    let mut app = start(&home, Language::English);
+    write(&mut app, true);
+    app.choose(Click::Quit);
+    assert_eq!(app.orders(), []);
+    write(&mut app, false);
+    assert_eq!(app.orders(), [Order::Quit]);
+}
+
 #[test]
 fn a_start_that_fails_keeps_the_app_open() {
     let mut mac = Mac::new(Language::English);
@@ -503,6 +622,9 @@ fn menus(home: &TestHome, language: Language) -> String {
     app.change_server(|mut server| server.action.set(None));
     run_small(&mut app);
     add("Icon: full with a play sign", &app.menu_bar().rows);
+    let own = download(1, "Qwen4-35B-A3B-UD-Q4_K_XL", Download::Loading);
+    show(&mut app, vec![own]);
+    add("Icon: the same during a download", &app.menu_bar().rows);
     app.change_memory(CRITICAL);
     add("Icon: full with a play sign, and !", &app.menu_bar().rows);
     for menu in app_menu::describe(texts, true) {

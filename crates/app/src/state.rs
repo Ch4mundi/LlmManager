@@ -5,6 +5,17 @@ use llm_core::i18n::{Language, Texts};
 use llm_core::paths::Paths;
 use llm_core::settings::Settings;
 
+/// For a state of the app. It belongs to the root, because the answers arrive in tasks of the root.
+/// Dioxus writes a long warning into the log each time such a task uses a signal of a component.
+pub fn signal<T: 'static>(value: T) -> Signal<T> {
+    Signal::new_in_scope(value, ScopeId::ROOT)
+}
+
+/// The same for a value that draws nothing
+pub fn value<T: 'static>(value: T) -> CopyValue<T> {
+    CopyValue::new_in_scope(value, ScopeId::ROOT)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
     Models,
@@ -53,14 +64,13 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// Call inside a component, because the signals belong to the component that creates them.
     pub fn load(paths: Paths) -> Self {
         let (settings, problem) = load_settings(&paths);
         Self {
-            paths: Signal::new(paths),
-            settings: Signal::new(settings),
-            screen: Signal::new(Screen::Models),
-            problem: Signal::new(problem),
+            paths: signal(paths),
+            settings: signal(settings),
+            screen: signal(Screen::Models),
+            problem: signal(problem),
         }
     }
 

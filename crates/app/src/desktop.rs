@@ -18,7 +18,8 @@ use tokio::time::sleep;
 
 use crate::App;
 use crate::app_menu::{self, AppMenu};
-use crate::menu::Action;
+use crate::downloads::DownloadsState;
+use crate::menu::{Action, use_shown};
 use crate::menu_bar::{self, MenuBarIcon};
 use crate::models::ModelsState;
 use crate::server::ServerState;
@@ -90,12 +91,13 @@ fn Menus() -> Element {
     let server = use_context::<ServerState>();
     let models = use_context::<ModelsState>();
     let memory = use_context::<MemoryState>();
+    let downloads = use_context::<DownloadsState>();
     let mut window = use_context::<WindowState>();
     let desktop = dioxus::desktop::use_window();
 
     // Only announce a change if there is one, so an open menu is left alone.
     let app_rows = use_memo(move || app_menu::describe(app.texts(), (window.is_open)()));
-    let in_bar = use_memo(move || menu_bar::describe(app, server, models, memory));
+    let in_bar = use_memo(move || menu_bar::describe(app, server, models, memory, downloads));
 
     let mut app_menu = use_hook(|| {
         // Until now there was the menu of Dioxus. If this one fails, it stays, and its "Quit" works.
@@ -117,46 +119,38 @@ fn Menus() -> Element {
         desktop.set_close_behavior(WindowCloseBehaviour::WindowHides);
     });
 
-    let mut show_app_menu = move || {
+    use_shown(app_rows, move |rows| {
         if let Some(menu) = app_menu.write().as_mut()
-            && let Err(error) = menu.show(&app_rows.peek())
+            && let Err(error) = menu.show(&rows)
         {
             error!("app menu: {error}");
         }
-    };
-    let mut show_icon = move || {
+    });
+    let mut show_icon = move |description| {
         if let Some(icon) = icon.write().as_mut()
-            && let Err(error) = icon.show(in_bar.peek().clone())
+            && let Err(error) = icon.show(description)
         {
             error!("icon in the menu bar: {error}");
         }
     };
-    use_effect(move || {
-        app_rows.read();
-        show_app_menu();
-    });
-    use_effect(move || {
-        debug!("menu bar: {:?}", in_bar.read().form);
-        show_icon();
-    });
+    use_shown(in_bar, show_icon);
 
     // Both menus: tray-icon and Dioxus share one receiver, so `use_tray_menu_event_handler` would
     // never be called.
     use_muda_event_handler(move |event| {
         if let Some(action) = Action::from_id(event.id().as_ref()) {
             // Tells an old menu from a click on a gray item, if a click does nothing (ISS-016).
-            let icon = icon.peek();
-            if icon
+            let missing = icon
+                .peek()
                 .as_ref()
-                .is_some_and(|icon| !icon.is_showing(&in_bar.peek()))
-            {
-                warn!("the menu of the icon was not up to date");
+                .map(|icon| icon.missing(&in_bar.peek()));
+            for part in missing.unwrap_or_default() {
+                warn!("the menu of the icon was not up to date: {part}");
             }
-            drop(icon);
             window.carry_out(action);
         }
         // macOS has changed the check mark of the item.
-        show_icon();
+        show_icon(in_bar.peek().clone());
     });
     use_tray_icon_event_handler(move |event| {
         // The mouse is there before the menu opens, so the menu is up to date in most cases.
@@ -197,6 +191,9 @@ fn Menus() -> Element {
         }
         // A click on the icon in the Dock
         Event::Reopen { .. } => window.open(),
+        // macOS ends the app without asking it: "Quit" in the Dock, or the user logs out. The process
+        // is over right after this. If the app has quit by itself, nothing is left to do here.
+        Event::LoopDestroyed => downloads.end(),
         _ => {}
     });
     use_steps(window);

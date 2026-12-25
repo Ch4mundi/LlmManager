@@ -1,14 +1,14 @@
 //! Loads the missing blocks of one file over several connections.
 //!
 //! What arrives is written at once, so only some hundred KB are in memory. That is safe because an
-//! unfinished block counts as missing: if the app ends, it is loaded again from its start. While
-//! the app runs, a broken connection goes on where it was, so a bad network cannot load the same
-//! block forever.
+//! unfinished block counts as missing: if the app is killed, it is loaded again from its start.
+//! While the app runs, a broken connection goes on where it was, so a bad network cannot load the
+//! same block forever. A pause notes how far the unfinished blocks are, see [`Live::keep`].
 //!
 //! No timer here trusts the clock that stands still while the Mac sleeps, see [`super::Mac::passed`].
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::ops::Range;
 use std::pin::pin;
@@ -39,8 +39,13 @@ const PATIENCE: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 20
 pub(super) struct Live {
     /// Since the start, also of blocks that are not finished
     pub received: Cell<u64>,
-    /// Part of `received` that does not count yet
+    /// Part of `received` that is not in the list yet
     pub unfinished: Cell<u64>,
+    /// How many bytes from the start of a block are written, for the ones that something has
+    /// arrived for
+    begun: RefCell<BTreeMap<u64, u64>>,
+    /// Number of the file that is loading, and the open `.part` file
+    pub part: RefCell<Option<(usize, File)>>,
     last_data: Cell<Option<Instant>>,
     /// The last thing that went wrong since something has arrived
     trouble: RefCell<Option<HuggingFaceError>>,
@@ -58,6 +63,23 @@ impl Live {
         let last_data = self.last_data.get();
         let is_silent = last_data.is_none_or(|last| last.elapsed() > PATIENCE);
         self.trouble.borrow().clone().filter(|_| is_silent)
+    }
+
+    /// Notes in the list how far the unfinished blocks are, so that they go on from there. Only
+    /// after the job has ended, because nothing may be written in the meantime.
+    pub fn keep(&self, journal: &mut Journal, id: Id) -> Result<(), Problem> {
+        let begun = self.begun.take();
+        let Some((index, part)) = self.part.take().filter(|_| !begun.is_empty()) else {
+            return Ok(());
+        };
+        // As in `Transfer::finish`: first the content, then the list
+        part.sync_all()?;
+        if let Some(entry) = journal.get_mut(id) {
+            entry.files[index].note_begun(begun, entry.block_bytes);
+            self.unfinished.set(0);
+            journal.save()?;
+        }
+        Ok(())
     }
 
     fn receive(&self, bytes: u64) {
@@ -103,6 +125,8 @@ pub(super) struct Transfer {
     pub part: File,
     /// Blocks that nobody has begun, in their order
     pub missing: RefCell<VecDeque<u64>>,
+    /// How many bytes from their start are on the disk already
+    pub begun: BTreeMap<u64, u64>,
     /// Leads directly to the content, with the time from which on it is valid. Whoever asks for a
     /// new one keeps it locked, so the others wait for the answer.
     pub link: Mutex<Option<(Link, Since)>>,
@@ -131,8 +155,9 @@ impl Transfer {
             let Some(block) = next else {
                 return Ok(());
             };
-            let start = block * self.block_bytes;
-            let end = (start + self.block_bytes).min(self.size_bytes);
+            let block_start = block * self.block_bytes;
+            let end = (block_start + self.block_bytes).min(self.size_bytes);
+            let start = block_start + self.begun.get(&block).copied().unwrap_or(0);
             let mut position = start;
             let mut failures = 0;
             while position < end {
@@ -160,7 +185,10 @@ impl Transfer {
             };
             let bytes = bytes.as_ref();
             (self.setup.mac.write)(&self.part, bytes, *position)?;
+            let block = *position / self.block_bytes;
             *position += bytes.len() as u64;
+            let written = *position - block * self.block_bytes;
+            self.live.begun.borrow_mut().insert(block, written);
             *failures = 0;
             self.live.receive(bytes.len() as u64);
         }
@@ -276,7 +304,8 @@ impl Transfer {
         }
     }
 
-    /// First the content has to be on the disk, then the list may say so.
+    /// First the content has to be on the disk, then the list may say so. `bytes` is what was loaded
+    /// of the block since the last pause.
     fn finish(&self, block: u64, bytes: u64) -> Result<(), Problem> {
         self.part.sync_all()?;
         let mut journal = self.journal.borrow_mut();
@@ -284,6 +313,8 @@ impl Transfer {
             return Err(Problem::System("the download is gone".to_owned()));
         };
         entry.files[self.index].blocks.insert(block);
+        entry.files[self.index].begun.remove(&block);
+        self.live.begun.borrow_mut().remove(&block);
         let rest = entry.rest_bytes();
         self.live.unfinished.set(self.live.unfinished.get() - bytes);
         journal.save()?;

@@ -813,7 +813,7 @@ fn hub_keys(root: &Path, problems: &mut Vec<Problem>) -> HashMap<String, Option<
 
 /// LM Studio uses one name for all quantizations of a model. If several are installed, the name
 /// alone could load the wrong one.
-fn remove_ambiguous_keys(models: &mut [Model]) {
+pub(crate) fn remove_ambiguous_keys(models: &mut [Model]) {
     let mut uses: HashMap<String, usize> = HashMap::new();
     for key in models.iter().filter_map(|model| model.lms_key.clone()) {
         *uses.entry(key).or_default() += 1;

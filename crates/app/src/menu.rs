@@ -4,7 +4,7 @@ use dioxus::desktop::muda::accelerator::Accelerator;
 use dioxus::desktop::muda::{
     self, AboutMetadata, CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu,
 };
-use dioxus::prelude::error;
+use dioxus::prelude::*;
 
 /// What a click does. The same in the menu bar icon and in the menu of the app.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,6 +16,8 @@ pub enum Action {
     Open,
     /// Opens the list of models, which has the question or the message above it.
     Show,
+    /// Opens the list of downloads.
+    Downloads,
     Settings,
     Close,
     Quit,
@@ -24,10 +26,11 @@ pub enum Action {
 
 impl Action {
     /// All but [`Self::Start`]
-    const FIXED: [(&str, Self); 7] = [
+    const FIXED: [(&str, Self); 8] = [
         ("end", Self::End),
         ("open", Self::Open),
         ("show", Self::Show),
+        ("downloads", Self::Downloads),
         ("settings", Self::Settings),
         ("close", Self::Close),
         ("quit", Self::Quit),
@@ -118,6 +121,25 @@ impl Row {
         match self {
             Self::Item(item) => Self::Item(Item { is_enabled, ..item }),
             row => row,
+        }
+    }
+
+    /// For the log: the words, and whether it can be clicked and has a check mark
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Line(text) => format!("line {text:?}"),
+            Self::Separator => "separator".to_owned(),
+            Self::System(system, _) => format!("{system:?}"),
+            Self::Menu(label, _) => format!("menu {label:?}"),
+            Self::Item(item) => {
+                let gray = if item.is_enabled { "" } else { ", gray" };
+                let mark = match item.is_checked {
+                    Some(true) => ", with mark",
+                    Some(false) => ", without mark",
+                    None => "",
+                };
+                format!("item {:?}{gray}{mark}", item.label)
+            }
         }
     }
 
@@ -321,8 +343,21 @@ fn different_part<T>(shown: &[(Row, T)], rows: &[Row]) -> (usize, usize) {
     (first, rest.take_while(is_same).count())
 }
 
+/// Gives the value to a real menu now and after each change. The value is an argument, so nobody can
+/// forget to read it: until 03-04, only a `debug!` line did that. The finished app skips such lines,
+/// so the menu of the icon stood still there until the next click in it (ISS-016).
+pub fn use_shown<T: Clone + PartialEq + 'static>(
+    value: Memo<T>,
+    mut show: impl FnMut(T) + 'static,
+) {
+    use_effect(move || show(value()));
+}
+
 #[cfg(test)]
 pub mod tests {
+    use std::cell::RefCell;
+    use std::time::Duration;
+
     use super::*;
 
     /// One line for each row, as people would describe the menu.
@@ -388,5 +423,42 @@ pub mod tests {
             (1, 3)
         );
         assert_eq!(part(&[]), (0, 0));
+    }
+
+    thread_local! {
+        static SHOWN: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Nothing is logged here, so it is the same as in the finished app.
+    #[test]
+    fn every_change_reaches_the_menu() {
+        #[component]
+        fn Page() -> Element {
+            let mut number = use_signal(|| 1);
+            let double = use_memo(move || number() * 2);
+            use_shown(double, |value| {
+                SHOWN.with_borrow_mut(|shown| shown.push(value));
+            });
+            use_future(move || async move {
+                for next in [2, 3] {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    number.set(next);
+                }
+            });
+            rsx! {}
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let mut dom = VirtualDom::new(Page);
+        dom.rebuild_in_place();
+        runtime.block_on(async {
+            for _ in 0..40 {
+                let _ = tokio::time::timeout(Duration::from_millis(5), dom.wait_for_work()).await;
+                dom.render_immediate(&mut dioxus::core::NoOpMutations);
+            }
+        });
+        assert_eq!(SHOWN.take(), [2, 4, 6]);
     }
 }

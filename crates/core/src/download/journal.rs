@@ -1,12 +1,13 @@
 //! `downloads.toml`: every download with the blocks that are safe on the disk.
 //!
 //! A block is only written here after its content is on the disk. So whatever ends the app or the
-//! Mac, the list can know less than there is, but never more.
+//! Mac, the list can know less than there is, but never more. The same is true for the blocks that
+//! were only half loaded when a download was paused.
 //!
 //! The list is not trusted when it is read: it decides which files are written and deleted, and
 //! anybody can edit it. A list that is damaged or from a newer app is never replaced.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
@@ -63,6 +64,8 @@ pub(super) struct Entry {
     pub name: String,
     pub quantization: Option<String>,
     pub stage: Stage,
+    /// See [`super::Downloads::settle`]
+    pub is_settled: bool,
     /// Stays the same for the whole download, also if a later app uses other blocks.
     pub block_bytes: u64,
     /// The ones that this download has created, below the model folder
@@ -79,6 +82,10 @@ pub(super) struct FileEntry {
     pub checksum: Checksum,
     /// Numbers of the blocks that are safe on the disk
     pub blocks: BTreeSet<u64>,
+    /// How many bytes from the start of a block are safe on the disk, for blocks that were not
+    /// finished when the download was paused. Never empty or a whole block. The numbers stay true
+    /// while the rest is loaded, because it only goes behind them.
+    pub begun: BTreeMap<u64, u64>,
     /// The `.part` file that this download has created
     pub part: Option<Identity>,
 }
@@ -111,7 +118,28 @@ impl FileEntry {
             let range = self.block(*block, block_bytes);
             range.end - range.start
         };
-        self.blocks.iter().map(size).sum()
+        let begun: u64 = self.begun.values().sum();
+        self.blocks.iter().map(size).sum::<u64>() + begun
+    }
+
+    /// Whether this can be noted in [`Self::begun`]. The number of the block must be a real one.
+    fn is_unfinished(&self, block: u64, bytes: u64, block_bytes: u64) -> bool {
+        let range = self.block(block, block_bytes);
+        (1..range.end.saturating_sub(range.start)).contains(&bytes) && !self.blocks.contains(&block)
+    }
+
+    /// Notes how much of these blocks is on the disk. Leaves out what [`Entry::validate`] refuses,
+    /// or nobody could read the list any more: a block can be whole here if it was written, but the
+    /// disk has reported an error after that. It is loaded again.
+    pub fn note_begun(&mut self, mut begun: BTreeMap<u64, u64>, block_bytes: u64) {
+        begun.retain(|block, bytes| self.is_unfinished(*block, *bytes, block_bytes));
+        self.begun.extend(begun);
+    }
+
+    /// Nothing of it is on the disk any more.
+    pub fn forget_content(&mut self) {
+        self.blocks.clear();
+        self.begun.clear();
     }
 }
 
@@ -126,6 +154,7 @@ impl Entry {
                 size_bytes: file.size_bytes,
                 checksum,
                 blocks: BTreeSet::new(),
+                begun: BTreeMap::new(),
                 part: None,
             });
         }
@@ -141,6 +170,7 @@ impl Entry {
             name: order.version.name.clone(),
             quantization: order.version.quantization.clone(),
             stage: Stage::New,
+            is_settled: false,
             block_bytes,
             folders: Vec::new(),
             files,
@@ -177,6 +207,16 @@ impl Entry {
             }
             if file.blocks.last().is_some_and(|last| *last >= count) {
                 return Err("there are more blocks than the file has".to_owned());
+            }
+            let is_possible =
+                |(block, bytes): (&u64, &u64)| file.is_unfinished(*block, *bytes, self.block_bytes);
+            // The number of the block first, because a wrong one could lead to an overflow.
+            let has_block = file
+                .begun
+                .last_key_value()
+                .is_none_or(|(last, _)| *last < count);
+            if !has_block || !file.begun.iter().all(is_possible) {
+                return Err("the unfinished blocks of a file are not valid".to_owned());
             }
         }
         let known = self.all_folders();
@@ -249,6 +289,9 @@ struct DownloadFile {
     #[serde(skip_serializing_if = "Option::is_none")]
     quantization: Option<String>,
     stage: Stage,
+    /// Is not in lists from before 2026-12-25.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    settled: bool,
     block_bytes: u64,
     folders: Vec<String>,
     files: Vec<PartFile>,
@@ -266,6 +309,10 @@ struct PartFile {
     /// `0-16 19`
     #[serde(default, skip_serializing_if = "String::is_empty")]
     blocks: String,
+    /// `17:1048576 18:65536`, the number of a block and how many bytes of it there are. Is not in
+    /// lists from before 2026-12-25.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    begun: String,
     /// Inode and time of creation of the `.part` file
     #[serde(skip_serializing_if = "Option::is_none")]
     part: Option<String>,
@@ -306,6 +353,23 @@ fn read_blocks(text: &str, count: u64) -> Option<BTreeSet<u64>> {
     Some(blocks)
 }
 
+fn write_begun(begun: &BTreeMap<u64, u64>) -> String {
+    let begun = begun
+        .iter()
+        .map(|(block, bytes)| format!("{block}:{bytes}"));
+    begun.collect::<Vec<_>>().join(" ")
+}
+
+/// [`Entry::validate`] checks the numbers.
+fn read_begun(text: &str) -> Option<BTreeMap<u64, u64>> {
+    let mut begun = BTreeMap::new();
+    for part in text.split_whitespace() {
+        let (block, bytes) = part.split_once(':')?;
+        begun.insert(block.parse().ok()?, bytes.parse().ok()?);
+    }
+    Some(begun)
+}
+
 impl From<&FileEntry> for PartFile {
     fn from(file: &FileEntry) -> Self {
         let (sha256, git_sha1) = match file.checksum {
@@ -321,6 +385,7 @@ impl From<&FileEntry> for PartFile {
             sha256,
             git_sha1,
             blocks: write_blocks(&file.blocks),
+            begun: write_begun(&file.begun),
             part,
         }
     }
@@ -350,6 +415,7 @@ impl PartFile {
         Some(FileEntry {
             checksum,
             blocks: read_blocks(&self.blocks, count)?,
+            begun: read_begun(&self.begun)?,
             part,
             path: self.path,
             size_bytes: self.size,
@@ -367,6 +433,7 @@ impl From<&Entry> for DownloadFile {
             name: entry.name.clone(),
             quantization: entry.quantization.clone(),
             stage: entry.stage,
+            settled: entry.is_settled,
             block_bytes: entry.block_bytes,
             folders: entry.folders.clone(),
             files: entry.files.iter().map(PartFile::from).collect(),
@@ -390,6 +457,7 @@ impl TryFrom<DownloadFile> for Entry {
             name: file.name,
             quantization: file.quantization,
             stage: file.stage,
+            is_settled: file.settled,
             block_bytes: file.block_bytes,
             folders: file.folders,
             files: files.ok_or("the description of a file is not valid")?,
@@ -517,7 +585,8 @@ mod tests {
         first.quantization = Some("Q8_0".to_owned());
         first.folders = vec!["maker/Model".to_owned()];
         first.files[0].checksum = Checksum::Sha256([0xab; 32]);
-        first.files[0].blocks = BTreeSet::from([0, 1, 2, 4]);
+        first.files[0].blocks = BTreeSet::from([0, 1, 2]);
+        first.files[0].begun = BTreeMap::from([(3, 1700), (4, 4999)]);
         first.files[0].part = Some(Identity {
             inode: 59_010_135,
             created: 1_798_157_227_299_893_948,
@@ -537,7 +606,8 @@ mod tests {
         let text = fs::read_to_string(&journal.path).unwrap();
         for line in [
             "version = 1",
-            "blocks = \"0-2 4\"",
+            "blocks = \"0-2\"",
+            "begun = \"3:1700 4:4999\"",
             "part = \"59010135 1798157227299893948\"",
             "git_sha1 = \"0707070707070707070707070707070707070707\"",
         ] {
@@ -546,6 +616,32 @@ mod tests {
                 "{line} is not in {text}"
             );
         }
+    }
+
+    /// Whatever a job has left behind, the list can be read afterwards.
+    #[test]
+    fn only_unfinished_blocks_are_noted() {
+        let (_folder, mut journal) = journal();
+        let file = &mut journal.entries[0].files[0];
+        // 0 is finished, 3 has more now, and 4 was written completely, but is not safe.
+        file.note_begun(BTreeMap::from([(0, 5), (3, 1800), (4, 5000)]), 10_000);
+        assert_eq!(file.begun, BTreeMap::from([(3, 1800), (4, 4999)]));
+        file.begun.clear();
+        file.note_begun(BTreeMap::from([(3, 0), (4, 5000)]), 10_000);
+        assert!(file.begun.is_empty());
+        journal.save().unwrap();
+        assert_eq!(Journal::load(&journal.path).unwrap(), journal);
+    }
+
+    /// Written before there were unfinished blocks and [`super::super::Downloads::settle`]
+    #[test]
+    fn an_old_list() {
+        let (_folder, mut journal) = journal();
+        journal.entries[0].files[0].begun.clear();
+        journal.save().unwrap();
+        let text = fs::read_to_string(&journal.path).unwrap();
+        assert!(!text.contains("begun = ") && !text.contains("settled"));
+        assert_eq!(Journal::load(&journal.path).unwrap(), journal);
     }
 
     #[test]
@@ -610,8 +706,17 @@ mod tests {
             ("a/b.json", "a/../../b.json"),
             ("size = 45000", "size = -1"),
             ("size = 45000", "size = 9000000000000000"),
-            ("0-2 4", "0-5"),
-            ("0-2 4", "2-1"),
+            ("0-2", "0-5"),
+            ("0-2", "2-1"),
+            ("3:1700", "2:1700"),
+            ("3:1700", "3:0"),
+            ("3:1700", "3:10000"),
+            ("3:1700", "3:18446744073709551615"),
+            ("3:1700", "3"),
+            ("3:1700", "3:-1"),
+            ("4:4999", "4:5000"),
+            ("4:4999", "5:1"),
+            ("4:4999", "18446744073709551615:1"),
             ("59010135 1798157227299893948", "59010135"),
             ("abab", "zzzz"),
             ("git_sha1 = \"07", "git_sha1 = \"0707"),
@@ -630,7 +735,7 @@ mod tests {
         let endless = good
             .replacen("size = 45000", "size = 9000000000000000000", 1)
             .replacen("block_bytes = 10000", "block_bytes = 1", 1)
-            .replacen("0-2 4", "0-8999999999999999999", 1);
+            .replacen("0-2", "0-8999999999999999999", 1);
         assert!(load(&endless).is_err());
         assert_eq!(load(&good), Ok(journal.clone()));
     }
@@ -672,5 +777,7 @@ mod tests {
         assert_eq!(file.block(4, 10_000), 40_000..45_000);
         file.blocks = BTreeSet::from([1, 4]);
         assert_eq!((entry.loaded_bytes(), entry.rest_bytes()), (15_000, 30_000));
+        entry.files[0].begun = BTreeMap::from([(0, 700), (3, 1)]);
+        assert_eq!((entry.loaded_bytes(), entry.rest_bytes()), (15_701, 29_299));
     }
 }

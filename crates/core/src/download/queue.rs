@@ -36,6 +36,7 @@ pub(super) enum Message {
     Resume(Id, Sender<Result<(), Problem>>),
     Pause(Id),
     Cancel(Id),
+    Settle(Id),
     /// From the job with this number
     Ended(u64, Result<(), Stop>),
     Quit,
@@ -93,6 +94,7 @@ fn describe(entry: &Entry, phase: Phase) -> Download {
         phase,
         bytes_per_second: None,
         time_left: None,
+        is_settled: entry.is_settled,
     }
 }
 
@@ -234,6 +236,15 @@ impl Engine {
                     self.statuses.insert(id, Status::Failed(problem));
                 }
             }
+            Message::Settle(id) => {
+                let mut journal = self.journal.borrow_mut();
+                let entry = journal.get_mut(id);
+                if let Some(entry) = entry.filter(|entry| entry.stage == Stage::Done) {
+                    entry.is_settled = true;
+                    // If this fails, the next start looks again and finds the entry in the list.
+                    let _ = journal.save();
+                }
+            }
             Message::Ended(number, result) => {
                 // Without the condition, the end of a job that was stopped at the same moment
                 // would count for the next one.
@@ -243,6 +254,7 @@ impl Engine {
                     .is_some_and(|job| job.number == number)
                     && let Some(job) = self.running.take()
                 {
+                    self.keep(&job);
                     self.end(job.id, result);
                 }
             }
@@ -389,12 +401,19 @@ impl Engine {
         });
     }
 
-    /// Afterwards, nothing is written any more. Finished blocks are in the list already.
+    /// Afterwards, nothing is written any more.
     async fn stop(&mut self) {
-        if let Some(job) = self.running.take() {
+        if let Some(mut job) = self.running.take() {
             job.task.abort();
-            let _ = job.task.await;
+            let _ = (&mut job.task).await;
+            self.keep(&job);
         }
+    }
+
+    /// Finished blocks are in the list already. This adds what there is of the others.
+    fn keep(&self, job: &Running) {
+        // If this fails, only these blocks are loaded again.
+        let _ = job.live.keep(&mut self.journal.borrow_mut(), job.id);
     }
 
     fn end(&mut self, id: Id, result: Result<(), Stop>) {

@@ -110,6 +110,30 @@ fn the_whole_menu() {
     );
 }
 
+/// So the log says which part of the menu macOS did not have yet.
+#[test]
+fn the_log_names_every_difference() {
+    let home = home_with_entries();
+    let mut app = start(&home, Language::English);
+    show_stopped(&mut app);
+    let old = app.menu_bar();
+    assert_eq!(old.differences(&old), Vec::<String>::new());
+    app.change_server(|mut server| server.seen.set(seen(ready("qwen3.5-9b"), "qwen3.5")));
+    let new = app.menu_bar();
+    assert_eq!(
+        old.differences(&new),
+        [
+            "picture: Stopped instead of Running",
+            r#"tooltip: "LlmManager\nStopped" instead of "LlmManager\nRunning: qwen3.5""#,
+            r#"row 0: line "Stopped" instead of line "Running: qwen3.5""#,
+            r#"row 2: item "qwen3.5", without mark instead of item "qwen3.5", with mark"#,
+            r#"row 7: item "Stop", gray instead of item "Stop qwen3.5""#,
+            r#"row 10: item "Quit LlmManager" instead of item "Stop the model and quit""#,
+            r#"row 11: nothing instead of item "Quit LlmManager""#,
+        ]
+    );
+}
+
 /// The same words as in the sidebar of the window, in every state
 #[test]
 fn window_and_menu_bar_say_the_same() {

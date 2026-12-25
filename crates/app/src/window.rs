@@ -12,10 +12,11 @@ use dioxus::prelude::*;
 use llm_core::i18n::Texts;
 use tokio::time::sleep;
 
+use crate::downloads::DownloadsState;
 use crate::menu::Action;
 use crate::models::ModelsState;
 use crate::server::{Action as Running, End, Place, ServerState, Views, focus, focus_on};
-use crate::state::{AppState, Screen};
+use crate::state::{AppState, Screen, signal, value};
 
 /// Tells whether anybody can see the window. WebKit also counts a window that is completely
 /// covered as hidden. The focus is a second way out, so the app never stays blind.
@@ -58,6 +59,8 @@ pub enum Question {
     Unsaved,
     /// The app is starting the model with this key.
     Loading(String),
+    /// This version of a model is being downloaded.
+    Downloading(String),
     /// This model would go on running. `None` if it has no name.
     Stays(Option<String>),
 }
@@ -66,6 +69,7 @@ pub enum Question {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Leaving {
     discards_changes: bool,
+    pauses_downloads: bool,
     /// What happens to the model that is starting
     start: Option<Start>,
     /// The model that runs has to be stopped before.
@@ -101,6 +105,7 @@ pub struct WindowState {
     app: AppState,
     server: ServerState,
     models: ModelsState,
+    downloads: DownloadsState,
     pub is_open: Signal<bool>,
     /// What the page says: the window can also be in the Dock or behind another one.
     is_shown: Signal<bool>,
@@ -114,20 +119,26 @@ pub struct WindowState {
 }
 
 impl WindowState {
-    /// Call inside a component, because the signals belong to the component that creates them.
-    pub fn new(window: Window, app: AppState, server: ServerState, models: ModelsState) -> Self {
+    pub fn new(
+        window: Window,
+        app: AppState,
+        server: ServerState,
+        models: ModelsState,
+        downloads: DownloadsState,
+    ) -> Self {
         Self {
-            window: CopyValue::new(window),
+            window: value(window),
             app,
             server,
             models,
-            is_open: Signal::new(true),
-            is_shown: Signal::new(true),
-            has_icon: Signal::new(false),
-            question: Signal::new(None),
-            leaving: Signal::new(None),
-            is_from_menu: CopyValue::new(false),
-            is_waiting: CopyValue::new(false),
+            downloads,
+            is_open: signal(true),
+            is_shown: signal(true),
+            has_icon: signal(false),
+            question: signal(None),
+            leaving: signal(None),
+            is_from_menu: value(false),
+            is_waiting: value(false),
         }
     }
 
@@ -150,12 +161,17 @@ impl WindowState {
     /// Goes on with quitting when something has ended, and opens the window when a start or stop
     /// needs an answer.
     pub fn use_followers(self) {
+        // Not the list, which changes several times per second.
+        let downloads = use_memo(move || {
+            let downloads = self.downloads;
+            (downloads.active_name(), downloads.is_writing())
+        });
         use_effect(move || {
             // Everything that `proceed` depends on. It must not be run again by its own changes.
             let _ = (self.leaving.read(), self.server.action.read());
             let _ = (self.server.seen.read(), self.server.others.read());
             let _ = (self.models.editing.form.read(), self.question.read());
-            let _ = self.models.editing.is_busy();
+            let _ = (self.models.editing.is_busy(), downloads.read());
             self.proceed();
         });
         use_effect(move || {
@@ -305,6 +321,7 @@ impl WindowState {
                     return self.show_models();
                 }
                 Step::Quit => {
+                    self.downloads.end();
                     if let Some(Start::Finish(_)) = leaving.start {
                         self.app.learn_model_stays();
                     }
@@ -323,7 +340,7 @@ impl WindowState {
 
     fn next(self, leaving: &Leaving) -> Step {
         let editing = self.models.editing;
-        if editing.is_busy() {
+        if editing.is_busy() || self.downloads.is_writing() {
             return Step::Wait;
         }
         if editing.is_unsaved() && !leaving.discards_changes {
@@ -336,11 +353,19 @@ impl WindowState {
             Some(Running::Start { cancel, .. }) if cancel.is_cancelled() => return Step::Wait,
             Some(Running::Start { entry, .. }) => Some(entry.key.clone()),
         };
-        if let Some(key) = starting {
-            return match &leaving.start {
-                Some(_) => Step::Wait,
-                None => Step::Ask(Question::Loading(key)),
-            };
+        if let (Some(key), None) = (&starting, &leaving.start) {
+            return Step::Ask(Question::Loading(key.clone()));
+        }
+        // Before anything that takes time, so the last question does not come minutes later.
+        if let Some(name) = self
+            .downloads
+            .active_name()
+            .filter(|_| !leaving.pauses_downloads)
+        {
+            return Step::Ask(Question::Downloading(name));
+        }
+        if starting.is_some() {
+            return Step::Wait;
         }
         let has_acted = leaving.start.is_some() || leaving.has_stopped;
         let is_unhappy =
@@ -381,8 +406,10 @@ impl WindowState {
             .views()
             .stays()
             .map(|(name, _)| Question::Stays(name.map(str::to_owned)));
+        let downloading = self.downloads.active_name().map(Question::Downloading);
         let is_valid = match question {
             Question::StaysInMenuBar => true,
+            Question::Downloading(_) => downloading.as_ref() == Some(question),
             Question::Unsaved => self.models.editing.is_unsaved(),
             Question::Loading(key) => is_starting(key),
             Question::Stays(_) => running.as_ref() == Some(question),
@@ -392,6 +419,10 @@ impl WindowState {
         }
         if matches!(question, Question::Loading(_)) && running.is_some() {
             return self.question.set(running);
+        }
+        // The next one of the queue
+        if matches!(question, Question::Downloading(_)) && downloading.is_some() {
+            return self.question.set(downloading);
         }
         self.question.set(None);
         self.leaving.set(None);
@@ -428,6 +459,10 @@ impl WindowState {
             },
             Action::Open => self.open(),
             Action::Show => self.show_models(),
+            Action::Downloads => {
+                self.go_to(Screen::Find);
+                self.open();
+            }
             Action::Settings => {
                 self.go_to(Screen::Settings);
                 self.open();
@@ -495,6 +530,15 @@ fn message(
                     window.agree(|leaving| leaving.start = Some(Start::Cancel));
                 }),
                 (texts.quit_when_ready, WindowState::finish_start),
+            ],
+        ),
+        (Some(Question::Downloading(name)), _) => (
+            (texts.quit_while_downloading)(name),
+            vec![
+                stay,
+                (texts.pause_and_quit, |window| {
+                    window.agree(|leaving| leaving.pauses_downloads = true);
+                }),
             ],
         ),
         (Some(Question::Stays(name)), _) => (

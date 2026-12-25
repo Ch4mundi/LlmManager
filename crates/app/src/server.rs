@@ -33,7 +33,7 @@ use self::question::Consent;
 pub use self::question::ServerQuestion;
 pub use self::view::{Activity, End, Host, View, Views};
 use crate::models::ModelsState;
-use crate::state::{AppState, Screen};
+use crate::state::{AppState, Screen, signal, value};
 use crate::status::Front;
 
 /// Which programs to use and how often to ask for their state. Tests put their own ones here.
@@ -188,21 +188,20 @@ pub struct ServerState {
 }
 
 impl ServerState {
-    /// Call inside a component, because the signals belong to the component that creates them.
     pub fn new(control: Control, models: ModelsState) -> Self {
         Self {
-            control: Signal::new(control),
+            control: signal(control),
             models,
-            seen: Signal::new(None),
-            others: Signal::new(None),
-            action: Signal::new(None),
-            problem: Signal::new(None),
-            consent: Signal::new(None),
-            outdated: Signal::new(None),
-            loaded: Signal::new(None),
-            changes: Signal::new(0),
-            wake: CopyValue::new(Rc::new(Notify::new())),
-            is_wanted: CopyValue::new(false),
+            seen: signal(None),
+            others: signal(None),
+            action: signal(None),
+            problem: signal(None),
+            consent: signal(None),
+            outdated: signal(None),
+            loaded: signal(None),
+            changes: signal(0),
+            wake: value(Rc::new(Notify::new())),
+            is_wanted: value(false),
         }
     }
 
@@ -212,6 +211,13 @@ impl ServerState {
 
     pub fn lm_studio_port(self) -> u16 {
         self.control.read().lm_studio_port()
+    }
+
+    /// Whether LM Studio has answered at the last look
+    pub fn is_lm_studio_running(self) -> bool {
+        let others = self.others.read();
+        let state = others.as_ref().map(|others| &others.lm_studio);
+        matches!(state, Some(lm_studio::State::Running { .. }))
     }
 
     pub fn control(self) -> Control {

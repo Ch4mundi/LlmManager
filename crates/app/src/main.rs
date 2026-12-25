@@ -2,6 +2,7 @@
 
 mod app_menu;
 mod desktop;
+mod downloads;
 mod find;
 mod menu;
 mod menu_bar;
@@ -28,6 +29,7 @@ use llm_core::paths::Paths;
 use llm_core::system::Memory;
 
 use crate::desktop::Desktop;
+use crate::downloads::{DownloadAccess, DownloadsState};
 use crate::find::FindState;
 use crate::models::ModelsState;
 use crate::server::{Pace, ServerAccess, ServerState};
@@ -100,6 +102,7 @@ fn main() {
         .with_context(paths)
         .with_context(access)
         .with_context(hugging_face)
+        .with_context(DownloadAccess::default())
         .launch(Desktop);
 }
 
@@ -109,19 +112,24 @@ fn App(children: Element) -> Element {
     let paths = use_context::<Paths>();
     let app = use_context_provider(|| AppState::load(paths.clone()));
     let models = use_context_provider(ModelsState::new);
-    models.use_scanner(paths.clone());
-    let hugging_face = use_context::<HuggingFace>();
-    use_context_provider(|| FindState::new(hugging_face, paths));
     let ServerAccess { control, pace } = use_context();
+    models.use_scanner(control.clone());
+    let hugging_face = use_context::<HuggingFace>();
+    use_context_provider(|| FindState::new(hugging_face.clone(), paths));
     let source = control.memory().clone();
     let server = use_context_provider(|| ServerState::new(control, models));
     let memory = use_context_provider(|| MemoryState::new(source, server));
+    models.use_names(server);
+    let access = use_context::<DownloadAccess>();
+    let downloads =
+        use_context_provider(|| DownloadsState::new(app, server, models, hugging_face, access));
     let window = use_context::<Window>();
-    let window = use_context_provider(|| WindowState::new(window, app, server, models));
+    let window = use_context_provider(|| WindowState::new(window, app, server, models, downloads));
     window.use_followers();
     let visible = window.use_visible();
     server.use_watcher(visible, pace);
     memory.use_watcher(visible, pace);
+    downloads.use_followers(visible);
     rsx! {
         Shell {}
         {children}

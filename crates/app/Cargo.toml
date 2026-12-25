@@ -13,6 +13,8 @@ tokio.workspace = true
 
 [dev-dependencies]
 dioxus-ssr.workspace = true
+# The checksums of the files that tests download
+sha2.workspace = true
 tempfile.workspace = true
 
 [lints]

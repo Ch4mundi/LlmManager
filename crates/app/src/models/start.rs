@@ -94,7 +94,8 @@ pub fn Controls(id: String) -> Element {
     let cannot_start = match model.format {
         _ if !candidates.is_empty() => None,
         Format::Gguf => Some(texts.gguf_without_entry),
-        Format::Mlx => Some(texts.mlx_without_key),
+        Format::Mlx if server.is_lm_studio_running() => Some(texts.mlx_without_key),
+        Format::Mlx => Some(texts.name_comes_later),
     };
     let needs_port = others.iter().any(|candidate| !candidate.is_lm_studio());
 
@@ -198,6 +199,26 @@ fn judged(entry: &Entry, model: &Model, list: &StartList, overview: &Overview) -
 }
 
 impl ModelsState {
+    /// The start of a model from a place that has no details to choose something. `None` if nothing
+    /// can start it.
+    pub fn wish_for(self, id: &str) -> Option<Wish> {
+        let overview = self.overview.read();
+        let list = self.list.read();
+        let (Some(overview), ListState::Open(start_list)) = (&*overview, &*list) else {
+            return None;
+        };
+        let model = overview.model(id)?;
+        let main = start_list.main_entry(model).map(|c| &c.entry.key);
+        let mut candidates = candidates(start_list, model, None);
+        let position = candidates.iter().position(|c| Some(&c.entry.key) == main);
+        let Candidate { entry } = match position {
+            Some(position) => candidates.swap_remove(position),
+            None => candidates.into_iter().next()?,
+        };
+        let judgement = judged(&entry, model, start_list, overview);
+        Some(Wish::new(entry, judgement))
+    }
+
     /// The start of an entry as it is in the list, for a menu that has no details to choose
     /// something. `None` as long as nobody knows whether it is too big.
     pub fn wish(self, key: &str) -> Option<Wish> {

@@ -18,6 +18,7 @@ use dioxus::html::{
 };
 use dioxus::prelude::*;
 use llm_core::control::Control;
+use llm_core::download::Options;
 use llm_core::hugging_face::{self, HuggingFace};
 use llm_core::i18n::Language;
 use llm_core::llama_server::{self, LlamaServer};
@@ -29,6 +30,7 @@ use llm_core::system::{Memory, Pressure, Sample, Swap, Usage};
 use llm_core::zsh_sync;
 use tokio::runtime::Runtime;
 
+use crate::downloads::{DownloadAccess, DownloadsState};
 use crate::find::FindState;
 use crate::menu::Action;
 use crate::menu_bar::{self, Description};
@@ -47,6 +49,7 @@ pub struct Programs {
     pub lm_studio_port: u16,
     pub ollama_port: u16,
     pub hugging_face: String,
+    pub downloads: DownloadAccess,
     /// Never the one of this Mac, which would depend on the apps that are open
     pub memory: Memory,
 }
@@ -78,6 +81,19 @@ impl Default for Programs {
             lm_studio_port: 1,
             ollama_port: 1,
             hugging_face: "http://127.0.0.1:1".to_owned(),
+            downloads: DownloadAccess {
+                options: Options {
+                    first_wait: Duration::from_millis(20),
+                    longest_wait: Duration::from_millis(100),
+                    block_bytes: 10_000,
+                    // Whatever is free on the Mac that runs the test
+                    reserve_bytes: 0,
+                    tell_every: Duration::from_millis(20),
+                    ..Options::default()
+                },
+                calm: Duration::from_millis(300),
+                retry: Duration::from_millis(100),
+            },
             memory: Memory::new(|| ROOMY),
         }
     }
@@ -126,6 +142,11 @@ impl TestApp {
         assert_ne!(paths.llm_serve, real.llm_serve);
         assert_ne!(paths.app_support, real.app_support);
         assert_ne!(paths.scripts, real.scripts);
+        // Only the preview shows the real models, and it has no Hugging Face to load more.
+        assert!(
+            paths.lmstudio_models != real.lmstudio_models
+                || programs.hugging_face == "http://127.0.0.1:1"
+        );
 
         Settings::defaults(language).save(paths).unwrap();
         let poll = Duration::from_millis(5);
@@ -182,6 +203,7 @@ impl TestApp {
         .with_root_context(paths.clone())
         .with_root_context(access)
         .with_root_context(hugging_face)
+        .with_root_context(programs.downloads)
         .with_root_context(window);
         // The same as in the real window
         set_event_converter(Box::new(SerializedHtmlEventConverter));
@@ -221,6 +243,7 @@ impl TestApp {
                 consume_context(),
                 consume_context(),
                 consume_context(),
+                consume_context(),
             )
         })
     }
@@ -237,13 +260,10 @@ impl TestApp {
 
     /// Waits for the running scan and the first look at the server.
     pub fn settle(&mut self) -> String {
-        while self.in_app(|_, models| *models.refreshing.peek())
-            || self.in_server(|server| server.seen.peek().is_none())
-        {
-            self.runtime.block_on(self.dom.wait_for_work());
-            self.draw();
-        }
-        self.html()
+        self.wait_until(|app| {
+            !app.in_app(|_, models| *models.refreshing.peek())
+                && app.in_server(|server| server.seen.peek().is_some())
+        })
     }
 
     /// Lets the app run until the window shows what is expected.
@@ -316,6 +336,17 @@ impl TestApp {
     pub fn in_find<T>(&self, action: impl FnOnce(FindState) -> T) -> T {
         self.dom
             .in_scope(ScopeId::APP, || action(consume_context()))
+    }
+
+    pub fn in_downloads<T>(&self, action: impl FnOnce(DownloadsState) -> T) -> T {
+        let _tokio = self.runtime.enter();
+        self.dom
+            .in_scope(ScopeId::APP, || action(consume_context()))
+    }
+
+    pub fn change_downloads(&mut self, action: impl FnOnce(DownloadsState)) -> String {
+        self.in_downloads(action);
+        self.draw()
     }
 
     pub fn change(&mut self, action: impl FnOnce(AppState)) -> String {
@@ -680,12 +711,12 @@ pub fn home_with_entries() -> TestHome {
     home
 }
 
-const CONFIG: &str = r#"{"model_type": "gemma4", "max_position_embeddings": 262144,
+pub const CONFIG: &str = r#"{"model_type": "gemma4", "max_position_embeddings": 262144,
     "quantization": {"bits": 4}, "num_hidden_layers": 10, "num_attention_heads": 4,
     "num_key_value_heads": 4, "head_dim": 256}"#;
 
-/// The start of a GGUF file
-fn header(numbers: &[(&str, u32)]) -> Vec<u8> {
+/// The start of a GGUF file, which is also a complete one
+pub fn header(numbers: &[(&str, u32)]) -> Vec<u8> {
     let mut bytes = gguf_header("test", numbers, None);
     // Room for the tensors, also in a file without a size.
     bytes.resize(bytes.len() + 41 * 32 + 32, 0);

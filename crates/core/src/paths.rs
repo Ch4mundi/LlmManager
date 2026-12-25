@@ -105,6 +105,11 @@ impl Paths {
         self.app_support.join("downloads.toml")
     }
 
+    /// The names that LM Studio has given to downloaded models
+    pub fn lm_studio_names(&self) -> PathBuf {
+        self.app_support.join("lm-studio-names.toml")
+    }
+
     /// Held by the one copy of the app that may download
     pub fn downloads_lock(&self) -> PathBuf {
         self.app_support.join("downloads.lock")
@@ -137,6 +142,7 @@ mod tests {
             &paths.models_file(),
             &paths.zsh_list(),
             &paths.zsh_checksum(),
+            &paths.lm_studio_names(),
             &paths.lms(),
             &paths.llama_serve(),
             &paths.selected_file(),

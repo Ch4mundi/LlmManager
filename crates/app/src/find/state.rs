@@ -21,6 +21,7 @@ use llm_core::paths::Paths;
 use tokio::task::spawn_blocking;
 
 use crate::server::focus;
+use crate::state::{signal, value};
 
 /// Hugging Face can give a whole page that nothing on this Mac can run. Then the next ones are asked
 /// for too, but not without an end.
@@ -108,7 +109,6 @@ pub struct FindState {
 }
 
 impl FindState {
-    /// Call inside a component.
     pub fn new(hugging_face: HuggingFace, paths: Paths) -> Self {
         Self {
             hugging_face: value(hugging_face),
@@ -466,16 +466,6 @@ impl FindState {
         let is_unknown = library.get()?.supports(architecture) == Support::ProbablyNot;
         (model.format == Format::Gguf && is_unknown).then(|| architecture.clone())
     }
-}
-
-/// Belongs to the root, because the answers arrive in tasks of the root. Dioxus writes a long warning
-/// into the log each time such a task uses a signal of a component.
-fn signal<T: 'static>(value: T) -> Signal<T> {
-    Signal::new_in_scope(value, ScopeId::ROOT)
-}
-
-fn value<T: 'static>(value: T) -> CopyValue<T> {
-    CopyValue::new_in_scope(value, ScopeId::ROOT)
 }
 
 /// The next page with something on it

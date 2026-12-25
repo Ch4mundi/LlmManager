@@ -53,15 +53,6 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Measured in 02-04:** one prompt of 19,000 tokens changed the memory of the server by 0.2 GB only. Not measured: a long conversation with many turns, for example through opencode
 - **Suggested phase:** 4 (speed and tool test)
 
-### ISS-016: Once, a click on Stop arrived although nothing was running
-- **Discovered:** Phase 2 Plan 5 Task 3 (2026-12-24)
-- **Type:** Robustness
-- **Description:** In the log of the user's test, "menu: End" appears 46 s after the last model was unloaded in the window, with the window hidden for 42 s. The item should have been gray by then. Nothing happened, because the app looks again before it stops something. The same steps with simulated servers showed the right real menu every time, and a click on the gray item sent nothing. The cause is not known. Now the log says "nothing to stop", and "the menu of the icon was not up to date" if macOS still had an old menu
-- **Impact:** Low (the click does nothing), but the icon may have shown an old state
-- **Effort:** Unknown
-- **Seen again:** Phase 3 Plan 2 Task 3 (2026-12-24). "The menu of the icon was not up to date" appeared with a click on "Open", 11 s after the window was hidden. Nothing was running, and no change of a server was logged in between. The click worked. So macOS can really have an older menu than the app. The log does not say which part was old: that is the next thing to add
-- **Suggested phase:** 3 (03-04, which changes the menu bar anyway)
-
 ### ISS-017: Critical memory is easy to miss with a hidden window
 - **Discovered:** Phase 2 Plan 5 Task 1 (2026-12-24)
 - **Type:** UX
@@ -110,14 +101,6 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Quick
 - **Suggested phase:** 5 (05-02, look at it again)
 
-### ISS-024: Long warnings about signals in the log
-- **Discovered:** Phase 3 Plan 2 Task 2 (2026-12-24)
-- **Type:** Maintenance
-- **Description:** Dioxus writes a warning of 35 lines into the log, also in the finished app, each time a task from `spawn_forever` uses a signal that was created in `App`. Nothing is wrong, because `App` lives as long as its tasks, but real problems are hard to find in between. `FindState` creates its signals with `new_in_scope(_, ScopeId::ROOT)`, which avoids it. The same change is missing in `server.rs`, `models/state.rs` and `models/sync.rs`
-- **Impact:** Low (only the log)
-- **Effort:** Quick
-- **Suggested phase:** 3 (03-04, because the window watches the downloads in such a task) or 5
-
 ### ISS-025: A finished check is forgotten
 - **Discovered:** Phase 3 Plan 2 Task 2 (2026-12-24)
 - **Type:** UX
@@ -126,23 +109,23 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Quick
 - **Suggested phase:** Future
 
-### ISS-027: The recommendation does not lead to its version
-- **Discovered:** Phase 3 Plan 2 Task 2 (2026-12-24)
+### ISS-029: With an empty model list, the first downloaded model becomes the default of the terminal commands
+- **Discovered:** Phase 3 Plan 4 Task 2 (2026-12-25)
 - **Type:** UX
-- **Description:** The box at the top names the recommended version. Its details are in the list below, where it has a mark, but in a long list the user has to scroll. A click on the name could open it there
-- **Impact:** Low (works correctly, this would enhance)
+- **Description:** The app never makes a downloaded model its default. But `llm-models.zsh` needs a default, and if the app has none, the export takes the first entry for llama.cpp. On a Mac without any entry, that is the first downloaded model: Return selects it in the menu of `llm-start`, and `llama-serve` starts it if nobody has chosen a model yet. Somebody has to start the server for it. This Mac has six entries and a default
+- **Impact:** Low (none on this Mac)
 - **Effort:** Quick
-- **Suggested phase:** 3 (03-04, when the box gets a button)
-
-### ISS-028: A pause loses the unfinished blocks
-- **Discovered:** Phase 3 Plan 3 Task 2 (2026-12-25)
-- **Type:** UX
-- **Description:** After a pause, and after quitting, the four blocks that were not finished are loaded again from their start. That is at most 64 MB. In the real test at 3.3 MB/s, a pause went back from 156 to 117 MB, which is 12 s of loading; with a slow connection it can be some minutes, and the bar jumps back. A pause could write down how far each block is, after one more `sync_all`. This needs a new field in `downloads.toml`. Smaller blocks would be simpler, but every block costs a request and a sync
-- **Impact:** Low (works correctly, this would enhance)
-- **Effort:** Quick
-- **Suggested phase:** 3 (03-04, if the jump is annoying in the window) or Future
+- **Suggested phase:** Future
 
 ## Closed Enhancements
+
+### ISS-016: The menu of the icon stood still in the finished app
+- **Discovered:** Phase 2 Plan 5 Task 3 (2026-12-24), as "Once, a click on Stop arrived although nothing was running"
+- **Type:** Bug
+- **Description:** In the finished app, the icon in the menu bar and its menu only changed after a click on one of its items. The effect that brings changes to macOS read the new content only inside a `debug!` line. Dioxus switches these lines off in release builds, and their arguments are not evaluated then, so the effect never ran again. In debug builds, everything worked, and all runs with simulated servers used debug builds
+- **Impact:** High (wrong state, no start or stop of new entries from the menu, no progress of downloads)
+- **Found:** The log lines of 03-04 that name each old part showed the menu of the start 4 minutes later, in the test of the user (2026-12-25)
+- **Resolved:** Phase 3 Plan 4 (2026-12-25). `use_shown` in `menu.rs` gives the new content to the menu as an argument. Its test runs without a log, as the finished app does, and fails with the old code. From now on, long runs use a release build
 
 ### ISS-005: Extra flags can override fixed settings
 - **Discovered:** Phase 1 Plan 3 Task 2 (2026-12-23)
@@ -242,3 +225,30 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Quick
 - **Suggested phase:** 3 (03-03)
 - **Closed:** 2026-12-25 in 03-03. A question looks at `Cancel` every 0.1 s, also while nothing arrives. A pause of a download does not wait for the network at all
+
+### ISS-024: Long warnings about signals in the log
+- **Discovered:** Phase 3 Plan 2 Task 2 (2026-12-24)
+- **Type:** Maintenance
+- **Description:** Dioxus writes a warning of 35 lines into the log, also in the finished app, each time a task from `spawn_forever` uses a signal that was created in `App`. Nothing is wrong, because `App` lives as long as its tasks, but real problems are hard to find in between. `FindState` creates its signals with `new_in_scope(_, ScopeId::ROOT)`, which avoids it. The same change is missing in `server.rs`, `models/state.rs` and `models/sync.rs`
+- **Impact:** Low (only the log)
+- **Effort:** Quick
+- **Suggested phase:** 3 (03-04, because the window watches the downloads in such a task) or 5
+- **Closed:** 2026-12-25 in 03-04. `state::signal` and `state::value` create everything that a task of the app uses at the root, also in `server.rs`, `models/`, `status.rs` and `window.rs`. Runs of the real window have no such warning any more
+
+### ISS-027: The recommendation does not lead to its version
+- **Discovered:** Phase 3 Plan 2 Task 2 (2026-12-24)
+- **Type:** UX
+- **Description:** The box at the top names the recommended version. Its details are in the list below, where it has a mark, but in a long list the user has to scroll. A click on the name could open it there
+- **Impact:** Low (works correctly, this would enhance)
+- **Effort:** Quick
+- **Suggested phase:** 3 (03-04, when the box gets a button)
+- **Closed:** 2026-12-25 in 03-04. The name of the recommended version is a button. It opens the version in the list, scrolls there and moves the keyboard focus to it
+
+### ISS-028: A pause loses the unfinished blocks
+- **Discovered:** Phase 3 Plan 3 Task 2 (2026-12-25)
+- **Type:** UX
+- **Description:** After a pause, and after quitting, the four blocks that were not finished are loaded again from their start. That is at most 64 MB. In the real test at 3.3 MB/s, a pause went back from 156 to 117 MB, which is 12 s of loading; with a slow connection it can be some minutes, and the bar jumps back. A pause could write down how far each block is, after one more `sync_all`. This needs a new field in `downloads.toml`. Smaller blocks would be simpler, but every block costs a request and a sync
+- **Impact:** Low (works correctly, this would enhance)
+- **Effort:** Quick
+- **Suggested phase:** 3 (03-04, if the jump is annoying in the window) or Future
+- **Closed:** 2026-12-25 in 03-04. After a pause, a problem that stops the download, or an orderly quit, `downloads.toml` says how far each unfinished block is (`begun`), written after `sync_all`. The field is optional, so older files stay readable, and a wrong value costs a new download at worst, because the checksum of the whole file still decides. After a crash, the unfinished blocks are loaded again as before

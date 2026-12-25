@@ -21,7 +21,7 @@ use super::state::{ListState, ModelsState};
 use super::sync::{error_text, technical};
 use crate::parts::Answer;
 use crate::server::{Place, ServerState, focus_on};
-use crate::state::AppState;
+use crate::state::{AppState, signal};
 
 /// An open form
 #[derive(Debug, Clone, PartialEq)]
@@ -115,11 +115,11 @@ pub struct Editing {
 impl Editing {
     pub(super) fn new() -> Self {
         Self {
-            form: Signal::new(None),
-            report: Signal::new(None),
-            count: Signal::new(0),
-            is_changing: Signal::new(false),
-            focus: Signal::new(None),
+            form: signal(None),
+            report: signal(None),
+            count: signal(0),
+            is_changing: signal(false),
+            focus: signal(None),
         }
     }
 
@@ -379,9 +379,11 @@ impl ModelsState {
     }
 }
 
-async fn carry_out(server: ServerState, edit: Edit) -> Result<Saved, SyncError> {
+/// Changes the list and logs what has become of it.
+pub async fn carry_out(server: ServerState, edit: Edit) -> Result<Saved, SyncError> {
     let what = match &edit {
         Edit::Add { entry, .. } => format!("add {}", entry.key),
+        Edit::AddDownloaded(entry) => format!("add the downloaded {}", entry.key),
         Edit::Change { before, after, .. } => format!("change {} ({})", before.key, after.key),
         Edit::Remove(entry) => format!("remove {}", entry.key),
         Edit::MoveUp(key) => format!("move {key} up"),

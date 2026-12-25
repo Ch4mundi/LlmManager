@@ -49,7 +49,7 @@ Plans:
 - [x] 03-01: Hugging Face client: search, versions, sizes, verdict from the remote GGUF header
 - [x] 03-02: Find screen: search, versions, recommendation for this Mac (ends with a check by the user)
 - [x] 03-03: Download engine: resume after any break, renew expired links (403), checksums, queue, disk check
-- [ ] 03-04: Downloads in the window and the menu bar, new models in the list and ready to start (ends with a check by the user)
+- [x] 03-04: Downloads in the window and the menu bar, new models in the list and ready to start (ends with a check by the user)
 
 ### Phase 4: Test and clean up
 **Goal**: Decide with numbers which models to keep, and free the space.
@@ -76,6 +76,6 @@ Plans:
 |-------|----------------|--------|-----------|
 | 1. Model overview | 4/4 | Complete | 2026-12-23 |
 | 2. Start and stop | 5/5 | Complete | 2026-12-24 |
-| 3. Find and download | 3/4 | In progress | - |
+| 3. Find and download | 4/4 | Built, one check open (MLX with the real LM Studio) | - |
 | 4. Test and clean up | 0/3 | Not started | - |
 | 5. Finish | 0/2 | Not started | - |

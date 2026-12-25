@@ -261,6 +261,29 @@ impl LmStudio {
         }
     }
 
+    /// What `lms ls --json` says about the models that are there. `None` if LM Studio does not run,
+    /// because `lms` would open it.
+    pub(crate) fn list(&self) -> Option<Vec<u8>> {
+        let State::Running { .. } = self.status() else {
+            return None;
+        };
+        let mut child = Command::new(&self.lms)
+            .args(["ls", "--json"])
+            .env("NO_COLOR", "1")
+            .env_remove("LMS_API_SERVER_INFO_PATH")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let output = collect(child.stdout.take());
+        let output = output.recv_timeout(self.timing.appear);
+        // It has written everything, or it takes too long.
+        let _ = child.kill();
+        let _ = child.wait();
+        output.ok()
+    }
+
     /// `None` if LM Studio does not say it.
     fn is_loaded(&self, identifier: &str) -> Option<bool> {
         match self.status() {

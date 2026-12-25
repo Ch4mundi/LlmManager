@@ -3,6 +3,7 @@
 use dioxus::prelude::*;
 use llm_core::i18n::Language;
 
+use crate::downloads::DownloadStatus;
 use crate::find::FindScreen;
 use crate::models::ModelsScreen;
 use crate::server::ServerStatus;
@@ -23,6 +24,7 @@ pub fn Shell() -> Element {
             div { class: "sidebar",
                 Navigation {}
                 div { class: "status",
+                    DownloadStatus {}
                     ServerStatus {}
                     MemoryStatus {}
                 }

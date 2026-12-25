@@ -225,11 +225,21 @@ pub fn next_row(
     }
 }
 
+/// Scrolls no more than necessary.
 pub fn scroll_to(element: Rc<MountedData>) {
+    scroll(element, ScrollLogicalPosition::Nearest);
+}
+
+/// So what is below it is visible too
+pub fn scroll_to_top(element: Rc<MountedData>) {
+    scroll(element, ScrollLogicalPosition::Start);
+}
+
+fn scroll(element: Rc<MountedData>, vertical: ScrollLogicalPosition) {
     spawn(async move {
         let options = ScrollToOptions {
             behavior: ScrollBehavior::Instant,
-            vertical: ScrollLogicalPosition::Nearest,
+            vertical,
             horizontal: ScrollLogicalPosition::Nearest,
         };
         if let Err(error) = element.scroll_to_with_options(options).await {

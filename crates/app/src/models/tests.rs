@@ -535,5 +535,6 @@ fn preview() {
 
         crate::server::tests::preview(language, write);
         crate::find::tests::preview(language, write);
+        crate::downloads::tests::preview(language, write);
     }
 }
