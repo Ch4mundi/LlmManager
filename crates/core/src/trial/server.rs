@@ -1,0 +1,282 @@
+//! The program that runs the tested model: whether it still runs the same one, whether somebody else
+//! uses it, and which version it is.
+//!
+//! Only asks questions that change nothing. Everything here waits for a program, so [`super::Run`]
+//! calls it on another thread, which a cancellation does not have to wait for.
+
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use super::TrialError;
+use super::chat::Switch;
+use crate::control::{Cancel, Control};
+use crate::http::{self, Answer};
+use crate::llama_server::State as Llama;
+use crate::lm_studio;
+use crate::registry::{Entry, Registry, Runner};
+use crate::system::{lm_studio_processes, process_memory};
+
+/// What was running at the start of the test
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Server {
+    /// One process never changes its model.
+    LlamaServer {
+        pid: u32,
+    },
+    LmStudio {
+        identifier: String,
+        key: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Look {
+    There,
+    Gone(TrialError),
+    /// It is just ending, or it does not answer.
+    Unclear,
+}
+
+/// What the server says about itself and the model
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(super) struct About {
+    pub engine: Option<String>,
+    pub context: Option<u64>,
+    pub switch: Option<Switch>,
+}
+
+impl Server {
+    /// Finds the model of the entry if it is ready.
+    pub fn find(control: &Control, entry: &Entry) -> Result<Self, TrialError> {
+        match &entry.runner {
+            Runner::LlamaCpp { .. } => {
+                let status = control
+                    .llama_status()
+                    .map_err(|failure| TrialError::System(failure.reason.to_string()))?;
+                let entries = Registry::load(control.paths()).ok().flatten();
+                let entries = entries.map(|registry| registry.entries).unwrap_or_default();
+                // Another entry can have the same file, but other flags.
+                let running = status.entry(&entries).or_else(|| status.entry([entry]));
+                let is_it = running.is_some_and(|running| running.key == entry.key);
+                match (&status.state, status.pid) {
+                    (Llama::Ready { .. }, Some(pid)) if is_it => Ok(Self::LlamaServer { pid }),
+                    (Llama::Loading { .. } | Llama::Silent, _) if is_it => {
+                        Err(TrialError::NotReady)
+                    }
+                    _ => Err(TrialError::NotRunning),
+                }
+            }
+            Runner::LmStudio { lms_key } => {
+                let name = entry.model_name();
+                let instance = control.lm_studio().find(&name);
+                match instance {
+                    Some(instance) if instance.key.as_ref() == Some(lms_key) => {
+                        Ok(Self::LmStudio {
+                            identifier: name,
+                            key: lms_key.clone(),
+                        })
+                    }
+                    _ => Err(TrialError::NotRunning),
+                }
+            }
+        }
+    }
+
+    pub fn port(&self, control: &Control) -> u16 {
+        match self {
+            Self::LlamaServer { .. } => control.llama_port(),
+            Self::LmStudio { .. } => control.lm_studio_port(),
+        }
+    }
+
+    /// Whether the same model is still running, and what has happened if it is not.
+    pub fn look(&self, control: &Control) -> Look {
+        match self {
+            Self::LlamaServer { pid } => {
+                let Ok(status) = control.llama_status() else {
+                    return Look::Unclear;
+                };
+                match (&status.state, status.pid) {
+                    (Llama::Ready { .. }, Some(now)) if now == *pid => Look::There,
+                    (_, Some(now)) if now == *pid => Look::Unclear,
+                    // launchd starts a server again after a crash.
+                    (_, Some(_)) => match control.llama().has_crashed() {
+                        Ok(true) => Look::Gone(TrialError::Crashed),
+                        _ => Look::Gone(TrialError::Replaced),
+                    },
+                    (Llama::Crashed | Llama::Failed(_), None) => Look::Gone(TrialError::Crashed),
+                    (_, None) => Look::Gone(match control.lm_studio().status() {
+                        lm_studio::State::Running { loaded, .. }
+                            if loaded.iter().any(lm_studio::Instance::is_own) =>
+                        {
+                            TrialError::Replaced
+                        }
+                        _ => TrialError::Stopped,
+                    }),
+                }
+            }
+            Self::LmStudio { identifier, key } => match control.lm_studio().status() {
+                lm_studio::State::Silent | lm_studio::State::Unclear => Look::Unclear,
+                lm_studio::State::Closed => Look::Gone(TrialError::Stopped),
+                lm_studio::State::Running { loaded, .. } => {
+                    let is_it = |other: &&lm_studio::Instance| {
+                        other.identifier.as_ref() == Some(identifier)
+                    };
+                    match loaded.iter().find(is_it) {
+                        Some(instance) if instance.key.as_ref() == Some(key) => Look::There,
+                        Some(_) => Look::Gone(TrialError::Replaced),
+                        None => {
+                            let llama = control.llama_status();
+                            let is_llama = llama.is_ok_and(|status| status.pid.is_some());
+                            // A model of the user may have been there from the beginning.
+                            let is_other = loaded.iter().any(lm_studio::Instance::is_own);
+                            Look::Gone(if is_llama || is_other {
+                                TrialError::Replaced
+                            } else {
+                                TrialError::Stopped
+                            })
+                        }
+                    }
+                }
+            },
+        }
+    }
+
+    /// Whether the model works on a question of somebody. `None` if the server does not say it: LM
+    /// Studio never does, and llama-server has a flag to switch the question off.
+    pub fn is_busy(&self, port: u16) -> Option<bool> {
+        let Self::LlamaServer { .. } = self else {
+            return None;
+        };
+        let Ok(Answer::Status { code: 200, body }) = http::get(port, "/slots") else {
+            return None;
+        };
+        let slots = body.as_array().filter(|slots| !slots.is_empty())?;
+        let states = slots.iter().map(|slot| slot["is_processing"].as_bool());
+        let states: Option<Vec<bool>> = states.collect();
+        states.map(|states| states.contains(&true))
+    }
+
+    pub fn about(&self, port: u16) -> About {
+        match self {
+            Self::LlamaServer { .. } => {
+                let Ok(Answer::Status { code: 200, body }) = http::get(port, "/props") else {
+                    return About {
+                        switch: Some(llama_switch()),
+                        ..About::default()
+                    };
+                };
+                About {
+                    engine: body["build_info"].as_str().map(llama_engine),
+                    context: body["default_generation_settings"]["n_ctx"].as_u64(),
+                    switch: Some(llama_switch()),
+                }
+            }
+            Self::LmStudio { identifier, key } => {
+                let Ok(Answer::Status { code: 200, body }) = http::get(port, "/api/v1/models")
+                else {
+                    return About::default();
+                };
+                let models = body["models"].as_array().into_iter().flatten();
+                let model = models.into_iter().find(|model| model["key"] == **key);
+                let Some(model) = model else {
+                    return About::default();
+                };
+                let instances = model["loaded_instances"].as_array().into_iter().flatten();
+                let instance = instances
+                    .into_iter()
+                    .find(|instance| instance["id"] == **identifier);
+                let instance = instance.unwrap_or(&Value::Null);
+                About {
+                    engine: instance["engine"].as_str().map(str::to_owned),
+                    context: instance["config"]["context_length"].as_u64(),
+                    switch: lm_studio_switch(&model["capabilities"]),
+                }
+            }
+        }
+    }
+
+    /// Name and version of the engine of LM Studio. Only an older way to ask it names them, together
+    /// with an answer of one token. `None` if it does not say it. That is no problem for the test.
+    pub fn lm_studio_engine(
+        &self,
+        port: u16,
+        timeout: Duration,
+        cancel: &Cancel,
+    ) -> Option<String> {
+        let Self::LmStudio { identifier, .. } = self else {
+            return None;
+        };
+        let question = json!({
+            "model": identifier,
+            "messages": [{ "role": "user", "content": "Say hi" }],
+            "max_tokens": 1,
+            "temperature": 0,
+            "stream": false,
+        });
+        let mut answer = Vec::new();
+        let take = |_, _, bytes: &[u8]| {
+            answer.extend_from_slice(bytes);
+            Some(timeout)
+        };
+        let path = "/api/v0/chat/completions";
+        http::stream(port, path, &question, timeout, cancel, take).ok()?;
+        let answer: Value = serde_json::from_slice(&answer).ok()?;
+        let runtime = &answer["runtime"];
+        let name = runtime["name"].as_str()?;
+        Some(match runtime["version"].as_str() {
+            Some(version) => format!("{name} {version}"),
+            None => name.to_owned(),
+        })
+    }
+
+    /// Without the weights for llama-server. LM Studio does not say in which of its processes a
+    /// model is, so the largest one counts.
+    pub fn memory(&self) -> Option<u64> {
+        match self {
+            Self::LlamaServer { pid } => process_memory(*pid),
+            Self::LmStudio { .. } => lm_studio_processes().first().map(|(_, memory)| *memory),
+        }
+        .map(|memory| memory.footprint)
+    }
+}
+
+pub(super) fn llama_engine(build: &str) -> String {
+    format!("llama.cpp {build}")
+}
+
+/// Goes to the template of the model. One that does not know it ignores it.
+fn llama_switch() -> Switch {
+    ("chat_template_kwargs", json!({ "enable_thinking": false }))
+}
+
+/// Since LM Studio 0.4.8. A model that cannot switch its thinking off has no "off" in its list, and
+/// one without a list does not think.
+fn lm_studio_switch(capabilities: &Value) -> Option<Switch> {
+    let options = capabilities["reasoning"]["allowed_options"].as_array()?;
+    let can = options.iter().any(|option| option == "off");
+    can.then(|| ("reasoning_effort", json!("none")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_models_that_can_do_it_are_asked_not_to_think() {
+        // As LM Studio describes Gemma 4, gpt-oss-20b and Qwen3-VL-8B (December 2026)
+        let gemma = json!({"vision": true, "trained_for_tool_use": true,
+            "reasoning": {"allowed_options": ["off", "on"], "default": "on"}});
+        assert_eq!(
+            lm_studio_switch(&gemma),
+            Some(("reasoning_effort", json!("none")))
+        );
+        let gpt = json!({"vision": false, "trained_for_tool_use": true,
+            "reasoning": {"allowed_options": ["low", "medium", "high"], "default": "low"}});
+        assert_eq!(lm_studio_switch(&gpt), None);
+        let qwen = json!({"vision": true, "trained_for_tool_use": true});
+        assert_eq!(lm_studio_switch(&qwen), None);
+        assert_eq!(lm_studio_switch(&Value::Null), None);
+    }
+}

@@ -35,7 +35,7 @@ const TOLERATED: u64 = 3_000_000_000;
 const WIRED_BY_MACOS: u64 = 3_500_000_000;
 
 /// Swap that is more than the usual leftover. After normal use of the default model, it was 2.3 GB.
-const MUCH_SWAP: u64 = 4_000_000_000;
+pub(crate) const MUCH_SWAP: u64 = 4_000_000_000;
 
 /// What the large models need, if the Mac has at least this much memory.
 const RECOMMENDED_LIMIT: u64 = 20_480 << 20;

@@ -53,13 +53,15 @@ Plans:
 
 ### Phase 4: Test and clean up
 **Goal**: Decide with numbers which models to keep, and free the space.
+**Note**: Facts about the runners, the Trash and Ollama are in FINDINGS.md of this phase. Real models are only loaded after the user agrees, and only the user chooses what is deleted.
 **Depends on**: Phase 3
-**Plans**: 3 plans
+**Plans**: 4 plans
 
 Plans:
-- [ ] 04-01: Test runner in Rust: short and 19K-token prompts, follow-up turn, 6 tool-calling cases, swap
-- [ ] 04-02: Result history and side-by-side comparison
-- [ ] 04-03: Deletion: Trash for files, `ollama rm` for Ollama (shared blobs); never a running or default model
+- [x] 04-01: Test engine: speed with short and 19K-token prompts, follow-up turn, 10 tool cases, 3 jobs with several steps, conditions (ends with a measurement)
+- [ ] 04-02: Test from the window and the menu bar, results are kept (ends with a check by the user)
+- [ ] 04-03: Side-by-side comparison, several tests in one go (ends with a test of all models)
+- [ ] 04-04: Deletion: Trash with undo for files, final for Ollama; never a running or default model (ends with a check by the user)
 
 ### Phase 5: Finish
 **Goal**: A finished app in the Applications folder.
@@ -77,5 +79,5 @@ Plans:
 | 1. Model overview | 4/4 | Complete | 2026-12-23 |
 | 2. Start and stop | 5/5 | Complete | 2026-12-24 |
 | 3. Find and download | 4/4 | Complete | 2026-12-25 |
-| 4. Test and clean up | 0/3 | Not started | - |
+| 4. Test and clean up | 1/4 | In progress | - |
 | 5. Finish | 0/2 | Not started | - |

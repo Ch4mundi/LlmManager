@@ -504,6 +504,14 @@ impl Control {
         self.lm_studio.port()
     }
 
+    pub(crate) fn llama(&self) -> &LlamaServer {
+        &self.llama
+    }
+
+    pub(crate) fn lm_studio(&self) -> &LmStudio {
+        &self.lm_studio
+    }
+
     /// Fills in the names of MLX models that only LM Studio knows. Asks LM Studio if it runs, and
     /// never opens it. Without it, the names from the last time count.
     pub fn name_models(&self, models: &mut [Model]) {

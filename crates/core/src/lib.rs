@@ -31,8 +31,12 @@ pub mod registry;
 pub mod scan;
 pub mod settings;
 pub mod system;
+pub mod trial;
 pub mod zsh_sync;
 
+#[cfg(test)]
+#[path = "../tests/support/fake_chat.rs"]
+mod fake_chat;
 #[cfg(test)]
 #[path = "../tests/support/fake_hugging_face.rs"]
 mod fake_hugging_face;

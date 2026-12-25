@@ -280,6 +280,13 @@ impl LlamaServer {
         })
     }
 
+    /// Whether the last server that has ended did so by a crash. launchd has started the present
+    /// one then.
+    pub(crate) fn has_crashed(&self) -> Result<bool, Failure> {
+        let agent = self.agent()?;
+        Ok(self.service(&agent)?.has_crashed())
+    }
+
     /// Nothing runs. Did the last run end well?
     fn ended_status(&self, agent: &Agent, service: Service) -> Status {
         let mut key = self.selected_key();

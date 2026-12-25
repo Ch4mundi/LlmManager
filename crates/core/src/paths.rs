@@ -119,6 +119,11 @@ impl Paths {
     pub fn control_lock(&self) -> PathBuf {
         self.app_support.join("control.lock")
     }
+
+    /// Held while a model is tested, because two tests at once would measure each other
+    pub fn trial_lock(&self) -> PathBuf {
+        self.app_support.join("trial.lock")
+    }
 }
 
 #[cfg(test)]
@@ -147,6 +152,7 @@ mod tests {
             &paths.llama_serve(),
             &paths.selected_file(),
             &paths.control_lock(),
+            &paths.trial_lock(),
             &paths.downloads_file(),
             &paths.downloads_lock(),
         ] {

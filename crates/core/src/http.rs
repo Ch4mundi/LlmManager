@@ -3,12 +3,19 @@
 
 use std::io;
 use std::net::Ipv4Addr;
-use std::time::Duration;
+use std::pin::pin;
+use std::time::{Duration, Instant};
 
 use reqwest::ClientBuilder;
 use serde_json::Value;
+use tokio::runtime::Runtime;
+use tokio::time;
+
+use crate::control::Cancel;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
+/// How soon a cancellation is noticed while nothing arrives
+const LOOK_EVERY: Duration = Duration::from_millis(50);
 /// A server that computes on a full Mac may need a moment, but nobody should wait for long.
 const TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -36,13 +43,115 @@ pub fn post(port: u16, path: &str, body: &Value, timeout: Duration) -> io::Resul
 }
 
 fn ask(port: u16, path: &str, body: Option<&Value>, timeout: Duration) -> io::Result<Answer> {
-    // One short runtime for each question: a shared one could not be dropped safely inside of
-    // the runtime of the app.
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    runtime()?.block_on(send(url(port, path), body, timeout))
+}
+
+/// One short runtime for each question: a shared one could not be dropped safely inside of the
+/// runtime of the app.
+fn runtime() -> io::Result<Runtime> {
+    tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .build()?;
-    let url = format!("http://{}:{port}{path}", Ipv4Addr::LOCALHOST);
-    runtime.block_on(send(url, body, timeout))
+        .build()
+}
+
+fn url(port: u16, path: &str) -> String {
+    format!("http://{}:{port}{path}", Ipv4Addr::LOCALHOST)
+}
+
+/// How an answer in pieces has ended
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ended {
+    /// The server has sent everything, or the caller has enough.
+    Complete,
+    Cancelled,
+    /// Nothing listens on the port.
+    Closed,
+    /// Nothing has arrived for too long.
+    Silent,
+    /// The connection was lost in the middle.
+    Broken,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Streamed {
+    /// `None` if there was no answer at all
+    pub code: Option<u16>,
+    pub ended: Ended,
+}
+
+/// Like [`post`], but `take` gets every piece as soon as it arrives, with the code of the answer and
+/// the time since the question was sent. It says how long the next piece may take, or `None` if it
+/// has enough.
+///
+/// However this ends, the connection is closed afterwards. That is how a server notices that it can
+/// stop working.
+pub(crate) fn stream(
+    port: u16,
+    path: &str,
+    body: &Value,
+    first_wait: Duration,
+    cancel: &Cancel,
+    mut take: impl FnMut(u16, Duration, &[u8]) -> Option<Duration>,
+) -> io::Result<Streamed> {
+    let runtime = runtime()?;
+    let client = local_client().build().map_err(io::Error::other)?;
+    let request = client.post(url(port, path)).json(body).build();
+    let request = request.map_err(io::Error::other)?;
+    // Everything that this program has to prepare is done before the clock starts. Only opening the
+    // connection is not, which takes a fraction of a millisecond on the same Mac.
+    let ended = runtime.block_on(async {
+        let sent = Instant::now();
+        let end = |code, ended| Streamed { code, ended };
+        let mut response = match wait(client.execute(request), first_wait, cancel).await {
+            Waited::Done(Ok(response)) => response,
+            Waited::Done(Err(error)) if error.is_connect() && !error.is_timeout() => {
+                return end(None, Ended::Closed);
+            }
+            Waited::Done(Err(_)) => return end(None, Ended::Broken),
+            Waited::Cancelled => return end(None, Ended::Cancelled),
+            Waited::TooLong => return end(None, Ended::Silent),
+        };
+        let code = response.status().as_u16();
+        let mut patience = first_wait.saturating_sub(sent.elapsed());
+        let ended = loop {
+            match wait(response.chunk(), patience, cancel).await {
+                Waited::Done(Ok(Some(piece))) => match take(code, sent.elapsed(), &piece) {
+                    Some(next) => patience = next,
+                    None => break Ended::Complete,
+                },
+                Waited::Done(Ok(None)) => break Ended::Complete,
+                Waited::Done(Err(_)) => break Ended::Broken,
+                Waited::Cancelled => break Ended::Cancelled,
+                Waited::TooLong => break Ended::Silent,
+            }
+        };
+        end(Some(code), ended)
+    });
+    // The connection belongs to a task of the runtime.
+    drop(runtime);
+    Ok(ended)
+}
+
+enum Waited<T> {
+    Done(T),
+    Cancelled,
+    TooLong,
+}
+
+async fn wait<T>(answer: impl Future<Output = T>, limit: Duration, cancel: &Cancel) -> Waited<T> {
+    let start = Instant::now();
+    let mut answer = pin!(answer);
+    loop {
+        if cancel.is_cancelled() {
+            return Waited::Cancelled;
+        }
+        let left = limit.saturating_sub(start.elapsed());
+        match time::timeout(LOOK_EVERY.min(left), answer.as_mut()).await {
+            Ok(answer) => return Waited::Done(answer),
+            Err(_) if start.elapsed() >= limit => return Waited::TooLong,
+            Err(_) => {}
+        }
+    }
 }
 
 /// The start of every client. reqwest panics if nobody has chosen the encryption before, also for
@@ -57,12 +166,17 @@ pub(crate) fn client() -> ClientBuilder {
     reqwest::Client::builder()
 }
 
-async fn send(url: String, body: Option<&Value>, timeout: Duration) -> io::Result<Answer> {
-    let client = client()
+/// Only for servers on this Mac
+fn local_client() -> ClientBuilder {
+    client()
         // A proxy would send the question away from this Mac, and so would a redirection.
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(CONNECT_TIMEOUT)
+}
+
+async fn send(url: String, body: Option<&Value>, timeout: Duration) -> io::Result<Answer> {
+    let client = local_client()
         .timeout(timeout)
         .build()
         .map_err(io::Error::other)?;

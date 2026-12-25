@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
@@ -42,6 +42,10 @@ pub type Journal = Arc<Mutex<Vec<String>>>;
 
 type Event = Box<dyn FnOnce(&mut World) + Send>;
 
+/// Answers a question to the model over its connection, on a thread of its own. Gets the path and the
+/// question. If the server ends, the connection is closed under it.
+pub type Talk = Arc<dyn Fn(&str, &str, TcpStream) + Send + Sync>;
+
 pub struct World {
     pub run: Run,
     pub end: End,
@@ -49,6 +53,12 @@ pub struct World {
     pub aliases: HashMap<String, String>,
     /// Model file for each key. The server only names those that are here.
     pub files: HashMap<String, PathBuf>,
+    /// The model itself. Without it, the server has no such page.
+    pub talk: Option<Talk>,
+    /// How often `/slots` still says that the model is working. `None`: there is no such page.
+    pub busy: Option<usize>,
+    /// What `/props` says about the context
+    pub context: u64,
     /// Without it, `launchctl list` does not know the label.
     pub loaded: bool,
     pub pid: Option<u32>,
@@ -234,8 +244,20 @@ impl World {
             ),
             "/props" if self.is_ready() && self.files.contains_key(&self.key) => (
                 200,
-                format!(r#"{{"model_path":{:?}}}"#, self.files[&self.key]),
+                format!(
+                    r#"{{"model_path":{:?},"build_info":"b9000-test","default_generation_settings":{{"n_ctx":{}}}}}"#,
+                    self.files[&self.key], self.context
+                ),
             ),
+            "/slots" if self.is_ready() && self.busy.is_some() => {
+                let left = self.busy.unwrap_or(0);
+                self.busy = Some(left.saturating_sub(1));
+                let is_processing = left > 0;
+                (
+                    200,
+                    format!(r#"[{{"id":0,"n_ctx":65536,"is_processing":{is_processing}}}]"#),
+                )
+            }
             _ => (404, String::new()),
         }
     }
@@ -281,6 +303,9 @@ impl FakeLaunchd {
             end: End::Clean,
             aliases: HashMap::new(),
             files: HashMap::new(),
+            talk: None,
+            busy: Some(0),
+            context: 65_536,
             loaded: true,
             pid: None,
             wait_status: 0,
@@ -362,12 +387,13 @@ fn sync_port(world: &Arc<Mutex<World>>) {
         // Another program can already be there.
         if let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, guard.port)) {
             let world = Arc::downgrade(world);
-            guard.server = Some(Server::start(listener, move |path, _| {
-                match world.upgrade() {
-                    Some(world) => lock(&world).answer(path),
-                    None => (500, String::new()),
-                }
-            }));
+            let for_talk = world.clone();
+            let answer = move |path: &str, _: &str| match world.upgrade() {
+                Some(world) => lock(&world).answer(path),
+                None => (500, String::new()),
+            };
+            let talk = move || lock(&*for_talk.upgrade()?).talk.clone();
+            guard.server = Some(Server::with_talk(listener, answer, talk));
         }
     }
 }
@@ -397,11 +423,13 @@ pub fn listen(port: u16) -> TcpListener {
     TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap()
 }
 
-/// A tiny web server. Dropping it closes the port.
+/// A tiny web server. Dropping it closes the port and all connections.
 pub struct Server {
     port: u16,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    /// Connections that a [`Talk`] has taken over
+    open: Arc<Mutex<Vec<TcpStream>>>,
 }
 
 impl Server {
@@ -413,15 +441,26 @@ impl Server {
         listener: TcpListener,
         answer: impl Fn(&str, &str) -> (u16, String) + Send + 'static,
     ) -> Self {
+        Self::with_talk(listener, answer, || None)
+    }
+
+    /// `talk` gets the questions to the model, if there is one. All others go to `answer`.
+    pub fn with_talk(
+        listener: TcpListener,
+        answer: impl Fn(&str, &str) -> (u16, String) + Send + 'static,
+        talk: impl Fn() -> Option<Talk> + Send + 'static,
+    ) -> Self {
         let port = listener.local_addr().unwrap().port();
         listener.set_nonblocking(true).unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
+        let open = Arc::new(Mutex::new(Vec::new()));
+        let taken = Arc::clone(&open);
         let thread = thread::spawn(move || {
             while !stopped.load(Ordering::Relaxed) {
                 match listener.accept() {
                     // A client that has given up is no problem of the test.
-                    Ok((stream, _)) => drop(reply(stream, &answer)),
+                    Ok((stream, _)) => drop(reply(stream, &answer, &talk, &taken)),
                     Err(_) => thread::sleep(Duration::from_millis(1)),
                 }
             }
@@ -430,6 +469,7 @@ impl Server {
             port,
             stop,
             thread: Some(thread),
+            open,
         }
     }
 }
@@ -441,12 +481,22 @@ impl Drop for Server {
             // Waits until the port is closed.
             let _ = thread.join();
         }
+        for stream in self
+            .open
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .drain(..)
+        {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
     }
 }
 
 fn reply(
     mut stream: TcpStream,
     answer: &impl Fn(&str, &str) -> (u16, String),
+    talk: &impl Fn() -> Option<Talk>,
+    taken: &Mutex<Vec<TcpStream>>,
 ) -> std::io::Result<()> {
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
@@ -469,7 +519,16 @@ fn reply(
     }
     let mut body = vec![0; length];
     reader.read_exact(&mut body)?;
-    let (code, text) = answer(&path, &String::from_utf8_lossy(&body));
+    let body = String::from_utf8_lossy(&body).into_owned();
+    if path.ends_with("/chat/completions")
+        && let Some(talk) = talk()
+    {
+        let mut taken = taken.lock().unwrap_or_else(PoisonError::into_inner);
+        taken.push(stream.try_clone()?);
+        thread::spawn(move || talk(&path, &body, stream));
+        return Ok(());
+    }
+    let (code, text) = answer(&path, &body);
     write!(
         stream,
         "HTTP/1.1 {code} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",

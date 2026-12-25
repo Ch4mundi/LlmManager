@@ -1,4 +1,4 @@
-//! Questions to the kernel of macOS about its memory, and a request not to fall asleep.
+//! Questions to macOS about its memory and its heat, and a request not to fall asleep.
 //!
 //! The only place with `unsafe` code of its own. The window asks every two seconds, and starting
 //! `sysctl` and `vm_stat` each time would cost about a thousand times more than these calls. They
@@ -15,7 +15,9 @@ use std::ptr;
 use std::sync::LazyLock;
 
 use objc2::rc::autoreleasepool;
-use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
+use objc2_foundation::{
+    NSActivityOptions, NSProcessInfo, NSProcessInfoThermalState as ThermalState, NSString,
+};
 
 /// Pages of memory by what they are used for. Every page is counted once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -199,6 +201,26 @@ pub fn stay_awake(reason: &str) -> Box<dyn Any> {
     })
 }
 
+/// How hot the Mac is, from 0 (cool) to 3 (critical). `None` for a step that is not known yet
+pub fn heat() -> Option<u8> {
+    // As in `stay_awake`, for threads without a pool of their own
+    let state = autoreleasepool(|_| NSProcessInfo::processInfo().thermalState());
+    let steps = [
+        ThermalState::Nominal,
+        ThermalState::Fair,
+        ThermalState::Serious,
+        ThermalState::Critical,
+    ];
+    (0..)
+        .zip(steps)
+        .find(|(_, step)| *step == state)
+        .map(|(at, _)| at)
+}
+
+pub fn is_low_power_mode() -> bool {
+    autoreleasepool(|_| NSProcessInfo::processInfo().isLowPowerModeEnabled())
+}
+
 #[cfg(test)]
 mod tests {
     use std::process::Command;
@@ -223,6 +245,18 @@ mod tests {
             drop(awake);
         }
         assert!(!is_kept_awake());
+    }
+
+    #[test]
+    fn this_mac_has_a_temperature() {
+        assert!(heat().is_some());
+        let output = Command::new("/usr/bin/pmset").arg("-g").output().unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        let line = text.lines().find(|line| line.contains("lowpowermode"));
+        // A Mac without a battery may not have this setting.
+        if let Some(line) = line {
+            assert_eq!(is_low_power_mode(), line.trim().ends_with('1'));
+        }
     }
 
     #[test]

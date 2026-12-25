@@ -9,7 +9,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use super::fake_launchd::{Journal, Server, free_port, listen, write};
+use super::fake_launchd::{Journal, Server, Talk, free_port, listen, write};
 
 /// What `lms load` does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +73,10 @@ pub struct World {
     pub ignores_unload: bool,
     /// Without it, `lms server start` fails.
     pub can_start: bool,
+    /// The model itself. Without it, no question to a model is expected.
+    pub talk: Option<Talk>,
+    /// How much every model can think, as `allowed_options` in JSON. `None`: not at all
+    pub thinking: Option<&'static str>,
     /// Answer to the question for the models, in place of the right one
     pub answer: Option<(u16, String)>,
     /// Answer of Ollama. `None`: it does not run.
@@ -209,7 +213,8 @@ impl World {
         if let Some(answer) = &self.answer {
             return answer.clone();
         }
-        let models: Vec<String> = self.models.iter().map(json).collect();
+        let models = self.models.iter().map(|model| json(model, self.thinking));
+        let models: Vec<String> = models.collect();
         (200, format!(r#"{{"models":[{}]}}"#, models.join(",")))
     }
 }
@@ -233,18 +238,21 @@ fn listed(model: &FakeModel) -> String {
 }
 
 /// Like LM Studio's documentation of `/api/v1/models`
-fn json(model: &FakeModel) -> String {
+fn json(model: &FakeModel, thinking: Option<&str>) -> String {
     let instances: Vec<String> = model
         .instances
         .iter()
         .map(|(name, context)| {
             let context = context.map(|context| format!(r#""context_length":{context}"#));
             let config = context.unwrap_or_default();
-            format!(r#"{{"id":"{name}","config":{{{config}}}}}"#)
+            format!(r#"{{"id":"{name}","engine":"mlx-llm","config":{{{config}}}}}"#)
         })
         .collect();
+    let thinking = thinking
+        .map(|options| format!(r#","reasoning":{{"allowed_options":{options},"default":"on"}}"#));
+    let thinking = thinking.unwrap_or_default();
     format!(
-        r#"{{"type":"{}","publisher":"{}","key":"{}","display_name":"{}","size_bytes":{},"format":"{}","max_context_length":262144,"loaded_instances":[{}]}}"#,
+        r#"{{"type":"{}","publisher":"{}","key":"{}","display_name":"{}","size_bytes":{},"format":"{}","max_context_length":262144,"loaded_instances":[{}],"capabilities":{{"trained_for_tool_use":true{thinking}}}}}"#,
         if model.is_embedding {
             "embedding"
         } else {
@@ -278,6 +286,8 @@ impl FakeLmStudio {
             cancelled: Cancelled::Stops,
             ignores_unload: false,
             can_start: true,
+            talk: None,
+            thinking: None,
             answer: None,
             ollama: None,
             calls: Vec::new(),
@@ -369,6 +379,11 @@ fn sync_ports(world: &Arc<Mutex<World>>) {
         } else if guard.servers[index].is_none() {
             let listener = listen(port);
             let world = Arc::downgrade(world);
+            let for_talk = world.clone();
+            let talk = move || match index {
+                0 => lock(&*for_talk.upgrade()?).talk.clone(),
+                _ => None,
+            };
             let answer = move |path: &str, _: &str| match world.upgrade() {
                 Some(world) if index == 0 => lock(&world).answer(path),
                 Some(world) if path == "/api/ps" => {
@@ -376,7 +391,7 @@ fn sync_ports(world: &Arc<Mutex<World>>) {
                 }
                 _ => (500, String::new()),
             };
-            guard.servers[index] = Some(Server::start(listener, answer));
+            guard.servers[index] = Some(Server::with_talk(listener, answer, talk));
         }
     }
     drop(guard);

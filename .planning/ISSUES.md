@@ -117,6 +117,14 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Quick
 - **Suggested phase:** Future
 
+### ISS-030: Speeds differ without a visible reason
+- **Discovered:** Phase 4 Plan 1, measurement (2026-12-25)
+- **Type:** Accuracy
+- **Description:** Two of three test runs in one evening were slower than earlier ones: reading by 8 to 19 %, answers after the long text by 25 to 34 %. For Qwen3.5 the result named only the battery, for Qwen3-VL-8B also more swap. Ruled out for Qwen3.5: heat that macOS reports, load on the processor just before, a fresh start of the server. Not looked at: how busy other programs and the GPU were, the charge of the battery, a test on power
+- **Impact:** Medium (a comparison of two single runs can name the wrong model as faster)
+- **Effort:** Medium
+- **Suggested phase:** 4 (04-02 records how busy other programs are; 04-03 must not call a model faster because of a single run)
+
 ## Closed Enhancements
 
 ### ISS-016: The menu of the icon stood still in the finished app
