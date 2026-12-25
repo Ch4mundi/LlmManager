@@ -100,6 +100,16 @@ impl Paths {
         self.llm_serve.join("selected")
     }
 
+    /// All downloads with what is loaded of them
+    pub fn downloads_file(&self) -> PathBuf {
+        self.app_support.join("downloads.toml")
+    }
+
+    /// Held by the one copy of the app that may download
+    pub fn downloads_lock(&self) -> PathBuf {
+        self.app_support.join("downloads.lock")
+    }
+
     /// Held while a model is started or stopped, also by a second copy of the app
     pub fn control_lock(&self) -> PathBuf {
         self.app_support.join("control.lock")
@@ -131,6 +141,8 @@ mod tests {
             &paths.llama_serve(),
             &paths.selected_file(),
             &paths.control_lock(),
+            &paths.downloads_file(),
+            &paths.downloads_lock(),
         ] {
             assert!(path.starts_with(root), "{} is outside", path.display());
         }

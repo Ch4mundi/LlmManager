@@ -28,6 +28,16 @@ Checked on 2026-12-24 with public requests without an account. Items marked **op
 - Limits without an account: 500 API requests and 3000 links in 300 s, in the header `ratelimit: "api";r=<left>;t=<seconds>`
 - Speed: 3.3 MB/s today with 1, 4, 8 and 16 connections, no difference. On 2026-12-23 with weaker Wi-Fi: 0.65 MB/s with two connections, 1.4 MB/s with eight more. So a few connections help sometimes and never hurt; more than 4 are not worth it. A model of 17 GB takes 1.5 to 5 hours, so breaks are normal: sleep, closed lid, change of network
 
+## The download engine (measured on 2026-12-25)
+- A range on the link of a large file: 206 with the exact `content-range` and `content-length`. Small files too, after a 307 to `/api/resolve-cache/...` on the same host. Beyond the end: 416 without `content-range`
+- Four connections: 3.3 MB/s, the same as with one on 2026-12-24. 2.5 % of one CPU core, 16 to 18 MB of memory for the whole example program
+- SHA-256 and SHA-1 with the instructions of the CPU: 2.8 to 2.9 GB/s for 4 GB from the SSD, so about 6 s for 17 GB. `sha2` 0.10 only uses them on a Mac with an extra crate in assembler, 0.11 by itself
+- `File::sync_all` is `F_FULLFSYNC` on macOS. It also works for folders
+- `renamex_np` with `RENAME_EXCL`: works on APFS, "not supported" on **exFAT**. A rename to the same name always works, also on exFAT, so it is no test. Another case of the same name is one. The engine tries this with the empty `.part` file and refuses the disk before anything is loaded
+- exFAT gives a file another inode after the disk was connected again
+- An activity of `NSProcessInfo` ends when its object is dropped; `endActivity` is not needed. `pmset -g assertions` shows it with its reason, so the reason must not name the model
+- `Instant` stands still while a Mac sleeps, and so does every timer of tokio. The engine compares with the clock on the wall every 0.5 s
+
 ## GGUF header from the network
 - Qwen3.6: 10,990,035 bytes, of which 10.9 MB are tokenizer lists. The needed values are in the first 2 KB, but the table of tensors (blocks, lookup table) comes after the lists. The other GGUF models on this Mac have about 11 MB too, only Gemma 4 has 15.8 MB. So 3.5 to 5 s for each header
 - All versions of one model have the same layout. One header plus the file sizes gives a verdict for every version. Later parts have small headers without tokenizer (Qwen4: 173 bytes)

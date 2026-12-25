@@ -17,10 +17,10 @@ use std::collections::HashMap;
 use std::io::{self, Cursor, Read};
 use std::path::{Path, PathBuf};
 
-use reqwest::Response;
+use reqwest::{Response, Url};
 
 use super::files::{RemoteFile, Version};
-use super::{Connection, Hit, HuggingFace, HuggingFaceError, RepoId, unexpected};
+use super::{Connection, Hit, HuggingFace, HuggingFaceError, RepoId, file_url, unexpected};
 use crate::gguf::{self, GgufError, GgufInfo, Source};
 use crate::memory::{Judgement, MemoryLimit, Setup, Verdict, default_context};
 use crate::mlx::MlxConfig;
@@ -217,9 +217,8 @@ impl Connection {
         })
     }
 
-    fn file_url(&self, hit: &Hit, path: &str) -> Result<reqwest::Url, HuggingFaceError> {
-        let start = [hit.repo.owner(), hit.repo.name(), "resolve", &hit.sha];
-        self.url(start.into_iter().chain(path.split('/')))
+    fn file_url(&self, hit: &Hit, path: &str) -> Result<Url, HuggingFaceError> {
+        file_url(&self.address, &hit.repo, &hit.sha, path)
     }
 
     /// Ends the connection as soon as the header is complete.
@@ -353,6 +352,7 @@ fn usable(entry: scan::Entry) -> Result<Model, HuggingFaceError> {
 mod tests {
     use std::fs;
     use std::sync::Arc;
+    use std::thread;
     use std::time::{Duration, Instant};
 
     use serde_json::{Value, json};
@@ -584,6 +584,27 @@ mod tests {
         assert_eq!(server.requests().len(), before);
     }
 
+    /// Without a network, there is not even the next piece of an answer.
+    #[test]
+    fn a_check_without_any_answer_ends_too() {
+        let server = FakeHuggingFace::start(|_| Reply {
+            length: Some(100),
+            hangs: true,
+            ..Reply::ok("")
+        });
+        let cancel = Cancel::default();
+        let client = client(&server).until(&cancel);
+        let start = Instant::now();
+        let question = thread::spawn(move || client.versions(&hit("a/b", Format::Gguf)));
+        while server.requests().is_empty() {
+            thread::sleep(Duration::from_millis(1));
+        }
+        cancel.cancel();
+        let answer = question.join().unwrap();
+        assert_eq!(answer.err(), Some(HuggingFaceError::Cancelled));
+        assert!(start.elapsed() < Duration::from_secs(1));
+    }
+
     #[test]
     fn mlx_with_nothing_but_the_configuration() {
         let config = VL_CONFIG.trim_end();
@@ -624,7 +645,7 @@ mod tests {
                 part(small_table, 1).build(),
             ),
             ("config.json", VL_CONFIG.into()),
-            ("model.safetensors", b"weights".to_vec()),
+            ("model.safetensors", crate::mlx::tests::weights(10)),
             ("tokenizer.json", b"{}".to_vec()),
         ]);
         let list = files
@@ -725,6 +746,7 @@ mod tests {
         let files = [name, "model.safetensors", "tokenizer.json"].map(|path| RemoteFile {
             path: path.to_owned(),
             size_bytes: 1000,
+            checksum: None,
         });
         let count = if format == Format::Mlx { 3 } else { 1 };
         let version = Version {

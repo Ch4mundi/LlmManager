@@ -137,6 +137,7 @@ mod tests {
             files: vec![RemoteFile {
                 path: format!("{name}.gguf"),
                 size_bytes,
+                checksum: None,
             }],
         }
     }

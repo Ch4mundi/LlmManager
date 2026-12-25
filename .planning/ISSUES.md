@@ -12,14 +12,6 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Quick
 - **Suggested phase:** 5 (05-02)
 
-### ISS-003: A cut-off safetensors file is not noticed
-- **Discovered:** Phase 1 Plan 2 Task 2 (2026-12-23)
-- **Type:** Robustness
-- **Description:** GGUF files are checked for their full length, safetensors files only by the part numbers in their names. An interrupted copy would show as Ready and fail in LM Studio. The header of a safetensors file names the end of its data (`data_offsets`), so a small check is possible. Unfinished downloads are not affected, they have other names
-- **Impact:** Low (works correctly, this would enhance)
-- **Effort:** Quick
-- **Suggested phase:** 3 (03-03, together with the download checks)
-
 ### ISS-004: Other model folders are not found
 - **Discovered:** Phase 1 Plan 2 Task 2 (2026-12-23)
 - **Type:** UX
@@ -124,7 +116,7 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Description:** Dioxus writes a warning of 35 lines into the log, also in the finished app, each time a task from `spawn_forever` uses a signal that was created in `App`. Nothing is wrong, because `App` lives as long as its tasks, but real problems are hard to find in between. `FindState` creates its signals with `new_in_scope(_, ScopeId::ROOT)`, which avoids it. The same change is missing in `server.rs`, `models/state.rs` and `models/sync.rs`
 - **Impact:** Low (only the log)
 - **Effort:** Quick
-- **Suggested phase:** 3 (03-03, because downloads also run in such tasks) or 5
+- **Suggested phase:** 3 (03-04, because the window watches the downloads in such a task) or 5
 
 ### ISS-025: A finished check is forgotten
 - **Discovered:** Phase 3 Plan 2 Task 2 (2026-12-24)
@@ -134,21 +126,21 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Quick
 - **Suggested phase:** Future
 
-### ISS-026: Without any answer, a cancelled question ends late
-- **Discovered:** Phase 3 Plan 2 Task 2 (2026-12-24)
-- **Type:** Robustness
-- **Description:** `Cancel` is looked at between two pieces of an answer. If nothing arrives at all, for example without Wi-Fi, the question only ends after the time limit of 20 s. Nobody notices it in the Find screen, because late answers are ignored. A button that pauses a download has to react sooner
-- **Impact:** Low today
-- **Effort:** Quick
-- **Suggested phase:** 3 (03-03)
-
 ### ISS-027: The recommendation does not lead to its version
 - **Discovered:** Phase 3 Plan 2 Task 2 (2026-12-24)
 - **Type:** UX
 - **Description:** The box at the top names the recommended version. Its details are in the list below, where it has a mark, but in a long list the user has to scroll. A click on the name could open it there
 - **Impact:** Low (works correctly, this would enhance)
 - **Effort:** Quick
-- **Suggested phase:** 3 (03-03, when the box gets a button)
+- **Suggested phase:** 3 (03-04, when the box gets a button)
+
+### ISS-028: A pause loses the unfinished blocks
+- **Discovered:** Phase 3 Plan 3 Task 2 (2026-12-25)
+- **Type:** UX
+- **Description:** After a pause, and after quitting, the four blocks that were not finished are loaded again from their start. That is at most 64 MB. In the real test at 3.3 MB/s, a pause went back from 156 to 117 MB, which is 12 s of loading; with a slow connection it can be some minutes, and the bar jumps back. A pause could write down how far each block is, after one more `sync_all`. This needs a new field in `downloads.toml`. Smaller blocks would be simpler, but every block costs a request and a sync
+- **Impact:** Low (works correctly, this would enhance)
+- **Effort:** Quick
+- **Suggested phase:** 3 (03-04, if the jump is annoying in the window) or Future
 
 ## Closed Enhancements
 
@@ -232,3 +224,21 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Quick
 - **Suggested phase:** 3 (03-02, or 03-03, which needs a way to stop anyway)
 - **Closed:** 2026-12-24 in 03-02. `HuggingFace::until(&cancel)` ends a check with the next piece of an answer, also between two files. The Find screen does it for another model, a new search and closed details. Without any answer from the network, it still takes up to 20 s (ISS-026)
+
+### ISS-003: A cut-off safetensors file is not noticed
+- **Discovered:** Phase 1 Plan 2 Task 2 (2026-12-23)
+- **Type:** Robustness
+- **Description:** GGUF files are checked for their full length, safetensors files only by the part numbers in their names. An interrupted copy would show as Ready and fail in LM Studio. The header of a safetensors file names the end of its data (`data_offsets`), so a small check is possible. Unfinished downloads are not affected, they have other names
+- **Impact:** Low (works correctly, this would enhance)
+- **Effort:** Quick
+- **Suggested phase:** 3 (03-03, together with the download checks)
+- **Closed:** 2026-12-25 in 03-03. The scanner compares the end of the data in the header with the size of the file, only for files in the folder of the model itself. A cut-off file makes the model "unreadable" with both sizes. A header that nobody understands is no error, so a model that works never looks broken. The three MLX models on this Mac stay ready
+
+### ISS-026: Without any answer, a cancelled question ends late
+- **Discovered:** Phase 3 Plan 2 Task 2 (2026-12-24)
+- **Type:** Robustness
+- **Description:** `Cancel` is looked at between two pieces of an answer. If nothing arrives at all, for example without Wi-Fi, the question only ends after the time limit of 20 s. Nobody notices it in the Find screen, because late answers are ignored. A button that pauses a download has to react sooner
+- **Impact:** Low today
+- **Effort:** Quick
+- **Suggested phase:** 3 (03-03)
+- **Closed:** 2026-12-25 in 03-03. A question looks at `Cancel` every 0.1 s, also while nothing arrives. A pause of a download does not wait for the network at all

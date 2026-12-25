@@ -8,7 +8,7 @@
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Seek, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -167,19 +167,28 @@ impl Cancel {
 /// the lock when the program ends, however it ends.
 pub(crate) fn lock(paths: &Paths) -> Result<Lock, Failure> {
     let path = paths.control_lock();
-    let system = |error: io::Error| Reason::System(format!("{}: {error}", path.display()));
-    fs::create_dir_all(&paths.app_support).map_err(system)?;
+    match lock_file(&path) {
+        Ok(Some(lock)) => Ok(lock),
+        Ok(None) => Err(Reason::Busy.into()),
+        Err(error) => Err(Reason::System(format!("{}: {error}", path.display())).into()),
+    }
+}
+
+/// `None` if somebody else has it. Creates the file and its folder if they are missing.
+pub(crate) fn lock_file(path: &Path) -> io::Result<Option<Lock>> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
     let file = OpenOptions::new()
         .create(true)
         .read(true)
         .write(true)
         .truncate(false)
-        .open(&path)
-        .map_err(system)?;
+        .open(path)?;
     match file.try_lock() {
-        Ok(()) => Ok(Lock(file)),
-        Err(TryLockError::WouldBlock) => Err(Reason::Busy.into()),
-        Err(TryLockError::Error(error)) => Err(system(error).into()),
+        Ok(()) => Ok(Some(Lock(file))),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(error),
     }
 }
 

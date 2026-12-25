@@ -21,13 +21,46 @@ use crate::scan::{self, Found, GgufGroup, Headers};
 const MAX_PAGES: usize = 10;
 const FILES_PER_PAGE: &str = "1000";
 /// More than Hugging Face allows. So the sum of all files is never too large for a `u64`.
-const MAX_FILE_BYTES: u64 = 1 << 40;
+pub(crate) const MAX_FILE_BYTES: u64 = 1 << 40;
+
+/// How the content of a file can be checked after a download
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Checksum {
+    /// Of large files
+    Sha256([u8; 32]),
+    /// Of small files, which Hugging Face keeps in git: `blob <size>`, a zero byte and the content
+    GitSha1([u8; 20]),
+}
+
+impl Checksum {
+    fn new(entry: &Value) -> Option<Self> {
+        // A large file also has an `oid`, but that is the one of a small file that points to it.
+        match entry.get("lfs") {
+            Some(large) => parse_hex(large["oid"].as_str()?).map(Self::Sha256),
+            None => parse_hex(entry["oid"].as_str()?).map(Self::GitSha1),
+        }
+    }
+}
+
+/// Only exactly `N` bytes
+pub(crate) fn parse_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
+    let mut bytes = [0; N];
+    if text.len() != 2 * N || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    for (byte, digits) in bytes.iter_mut().zip(text.as_bytes().chunks(2)) {
+        *byte = u8::from_str_radix(str::from_utf8(digits).ok()?, 16).ok()?;
+    }
+    Some(bytes)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteFile {
     /// Path in the repository. Never leads out of a folder and has no hidden parts.
     pub path: String,
     pub size_bytes: u64,
+    /// Without one, the file is shown but never downloaded.
+    pub checksum: Option<Checksum>,
 }
 
 impl RemoteFile {
@@ -38,6 +71,7 @@ impl RemoteFile {
         (entry["type"] == "file" && size_bytes <= MAX_FILE_BYTES).then(|| Self {
             path: path.to_owned(),
             size_bytes,
+            checksum: Checksum::new(entry),
         })
     }
 
@@ -56,7 +90,7 @@ impl RemoteFile {
 }
 
 /// An absolute path has an empty part too. No model needs a file whose name starts with a dot.
-fn is_safe(path: &str) -> bool {
+pub(crate) fn is_safe(path: &str) -> bool {
     let is_visible = |part: &str| !part.is_empty() && !part.starts_with('.');
     is_printable(path) && path.split('/').all(is_visible)
 }
@@ -136,6 +170,10 @@ fn gguf_versions(files: Vec<RemoteFile>) -> Vec<Version> {
         let (name, depth) = place(file);
         uses[&name].iter().filter(|&&other| other <= depth).count() == 1
     };
+    let checksums: HashMap<String, Option<Checksum>> = ggufs
+        .iter()
+        .map(|file| (file.path.clone(), file.checksum))
+        .collect();
 
     let ggufs = ggufs
         .into_iter()
@@ -153,9 +191,13 @@ fn gguf_versions(files: Vec<RemoteFile>) -> Vec<Version> {
             files: group
                 .files
                 .into_iter()
-                .map(|file| RemoteFile {
-                    path: file.path.to_string_lossy().into_owned(),
-                    size_bytes: file.size_bytes,
+                .map(|file| {
+                    let path = file.path.to_string_lossy().into_owned();
+                    RemoteFile {
+                        checksum: checksums.get(&path).copied().flatten(),
+                        path,
+                        size_bytes: file.size_bytes,
+                    }
                 })
                 .collect(),
         })
@@ -367,6 +409,39 @@ pub(super) mod tests {
             "README.md",
         ]);
         assert_eq!(overview(&versions), [("Q4_K_M", 100, 1)]);
+    }
+
+    #[test]
+    fn large_and_small_files_have_different_checksums() {
+        let sha256 = "8da08e4459fbeafd30851c831cbd48e1a8d931c469594d4178492ea2c0a9f655";
+        let sha1 = "bfd36a94f2df33f9f99f0d3abcfce583b48684d6";
+        let checksum = |more: Value| {
+            let mut entry = json!({"type": "file", "path": "M-Q8_0.gguf", "size": 5});
+            entry
+                .as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            let list = Value::from(vec![entry]).to_string();
+            versions_of(list, &hit("a/b", Format::Gguf))[0].files[0].checksum
+        };
+        let large = checksum(json!({"oid": sha1, "lfs": {"oid": sha256, "size": 5}}));
+        assert_eq!(large, parse_hex(sha256).map(Checksum::Sha256));
+        assert!(matches!(
+            large,
+            Some(Checksum::Sha256([0x8d, 0xa0, .., 0x55]))
+        ));
+        let small = checksum(json!({"oid": sha1.to_uppercase()}));
+        assert_eq!(small, parse_hex(sha1).map(Checksum::GitSha1));
+        for strange in [
+            json!({}),
+            json!({"oid": 7}),
+            json!({"oid": sha256}),
+            json!({"oid": format!("+{}", &sha1[1..])}),
+            json!({"oid": sha1, "lfs": {}}),
+            json!({"oid": sha1, "lfs": {"oid": sha1}}),
+        ] {
+            assert_eq!(checksum(strange.clone()), None, "{strange}");
+        }
     }
 
     /// In LM Studio's folder all of them would have the same path.

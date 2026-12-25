@@ -8,11 +8,14 @@ publish.workspace = true
 
 [dependencies]
 libc.workspace = true
+objc2.workspace = true
+objc2-foundation.workspace = true
 reqwest.workspace = true
 rustix.workspace = true
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha1.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
@@ -22,6 +25,8 @@ toml_edit.workspace = true
 [dev-dependencies]
 fastrand.workspace = true
 tempfile.workspace = true
+# Ctrl-C in the example `download`
+tokio = { workspace = true, features = ["signal"] }
 
 [lints]
 workspace = true

@@ -1,4 +1,4 @@
-//! Questions to the kernel of macOS about its memory.
+//! Questions to the kernel of macOS about its memory, and a request not to fall asleep.
 //!
 //! The only place with `unsafe` code of its own. The window asks every two seconds, and starting
 //! `sysctl` and `vm_stat` each time would cost about a thousand times more than these calls. They
@@ -6,12 +6,16 @@
 //! decimal point could be a comma.
 #![allow(unsafe_code)]
 
+use std::any::Any;
 use std::ffi::{CStr, c_void};
 use std::io;
 use std::mem::{self, MaybeUninit};
 use std::path::PathBuf;
 use std::ptr;
 use std::sync::LazyLock;
+
+use objc2::rc::autoreleasepool;
+use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
 
 /// Pages of memory by what they are used for. Every page is counted once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -181,9 +185,45 @@ fn program(pid: libc::c_int) -> Option<PathBuf> {
     Some(PathBuf::from(path))
 }
 
+/// Until the result is dropped, the Mac does not fall asleep by itself, and macOS does not slow this
+/// program down because its window is hidden (App Nap). Closing the lid still works.
+///
+/// `reason` can be read by everybody on this Mac, for example with `pmset -g assertions`.
+pub fn stay_awake(reason: &str) -> Box<dyn Any> {
+    let options = NSActivityOptions::UserInitiated;
+    let reason = NSString::from_str(reason);
+    // The activity ends when its last owner is gone. Without a pool of its own, the thread would
+    // stay one until it ends.
+    autoreleasepool(|_| {
+        Box::new(NSProcessInfo::processInfo().beginActivityWithOptions_reason(options, &reason))
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
+
     use super::*;
+
+    #[test]
+    fn the_mac_may_sleep_again_afterwards() {
+        let reason = format!("test {}", std::process::id());
+        let is_kept_awake = || {
+            let output = Command::new("/usr/bin/pmset")
+                .args(["-g", "assertions"])
+                .output();
+            let text = String::from_utf8(output.unwrap().stdout).unwrap();
+            text.lines()
+                .any(|line| line.contains("PreventUserIdleSystemSleep") && line.contains(&reason))
+        };
+        for _ in 0..2 {
+            assert!(!is_kept_awake());
+            let awake = stay_awake(&reason);
+            assert!(is_kept_awake());
+            drop(awake);
+        }
+        assert!(!is_kept_awake());
+    }
 
     #[test]
     fn numbers_can_have_32_and_64_bits() {

@@ -296,11 +296,11 @@ fn scan_repo(root: &Path, repo: &Path, files: Vec<Found>, scan: &mut Scan) -> Ve
             _ => leave_over(scan, root, file),
         }
     }
-    entries.extend(
-        mlx_files
-            .into_iter()
-            .map(|(folder, files)| mlx_entry(root, repo, folder, files, MlxConfig::read)),
-    );
+    for (folder, files) in mlx_files {
+        let mut entry = mlx_entry(root, repo, folder, files, MlxConfig::read);
+        check_weights(root, &mut entry);
+        entries.push(entry);
+    }
 
     entries.sort_by(|a, b| a.model.id.cmp(&b.model.id));
     for (kind, file) in helpers {
@@ -684,6 +684,33 @@ pub(crate) fn mlx_entry(
     }
 }
 
+/// An interrupted copy has the right names, but not the whole content.
+fn check_weights(root: &Path, entry: &mut Entry) {
+    if entry.model.status != Status::Ready {
+        return;
+    }
+    let folder = root.join(&entry.folder);
+    for file in &entry.model.files {
+        let is_weights = file
+            .path
+            .extension()
+            .is_some_and(|end| end == "safetensors");
+        if !is_weights || file.path.parent() != Some(&folder) {
+            continue;
+        }
+        let error = match mlx::cut_off(&file.path) {
+            Ok(None) => continue,
+            Ok(Some(cut_off)) => cut_off.to_string(),
+            Err(error) => error.to_string(),
+        };
+        entry.model.status = Status::Unreadable {
+            file: file.path.clone(),
+            error,
+        };
+        return;
+    }
+}
+
 /// What an MLX model with these file names in its folder still needs.
 pub(crate) fn mlx_missing(names: &[&str]) -> Vec<Missing> {
     let mut missing = missing_weights(names);
@@ -804,6 +831,7 @@ fn remove_ambiguous_keys(models: &mut [Model]) {
 pub(crate) mod tests {
     use super::*;
     use crate::gguf::testing::GgufBuilder;
+    use crate::mlx::tests::weights;
 
     const CONFIG: &str = r#"{"model_type": "test", "max_position_embeddings": 4096,
         "quantization": {"bits": 4}}"#;
@@ -835,7 +863,7 @@ pub(crate) mod tests {
         fn mlx(&self, folder: &str) -> &Self {
             self.write(&format!("{folder}/config.json"), CONFIG)
                 .write(&format!("{folder}/tokenizer.json"), "{}")
-                .write(&format!("{folder}/model.safetensors"), "weights")
+                .write(&format!("{folder}/model.safetensors"), weights(10))
         }
 
         /// Every test checks that each file is listed exactly once.
@@ -1186,8 +1214,8 @@ pub(crate) mod tests {
         let disk = Disk::new();
         disk.write("a/M-MLX/config.json", CONFIG)
             .write("a/M-MLX/tokenizer.json", "{}")
-            .write("a/M-MLX/model-00001-of-00002.safetensors", "1")
-            .write("a/M-MLX/model-00002-of-00002.safetensors", "2")
+            .write("a/M-MLX/model-00001-of-00002.safetensors", weights(10))
+            .write("a/M-MLX/model-00002-of-00002.safetensors", weights(20))
             // Names more parts than there are, like the real Qwen3-VL-8B
             .write(
                 "a/M-MLX/model.safetensors.index.json",
@@ -1205,6 +1233,31 @@ pub(crate) mod tests {
         assert_eq!(model.quantization.as_deref(), Some("4bit"));
         assert_eq!(model.architecture.as_deref(), Some("test"));
         assert_eq!(model.max_context, Some(4096));
+    }
+
+    #[test]
+    fn mlx_weights_that_are_cut_off() {
+        let disk = Disk::new();
+        let whole = weights(1000);
+        disk.mlx("a/Copy")
+            .write("a/Copy/model-00001-of-00002.safetensors", &whole)
+            .write("a/Copy/model-00002-of-00002.safetensors", &whole[..900]);
+        // Weights in a folder below belong to something else that LM Studio does not load.
+        disk.mlx("a/Whole")
+            .write("a/Whole/adapter/model.safetensors", &whole[..900]);
+        let scan = disk.scan();
+        let copy = scan.models.iter().find(|model| model.name == "Copy");
+        let Status::Unreadable { file, error } = &copy.unwrap().status else {
+            panic!("{scan:?}")
+        };
+        assert!(file.ends_with("a/Copy/model-00002-of-00002.safetensors"));
+        let expected = format!(
+            "the file is cut off: {} bytes expected, 900 found",
+            whole.len()
+        );
+        assert_eq!(error, &expected);
+        let whole = scan.models.iter().find(|model| model.name == "Whole");
+        assert_eq!(whole.unwrap().status, Status::Ready);
     }
 
     #[test]

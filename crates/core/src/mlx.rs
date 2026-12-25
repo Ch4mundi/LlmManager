@@ -1,5 +1,6 @@
 //! Reads `config.json` of MLX models, and knows which files such a model consists of.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
@@ -9,6 +10,9 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
 use crate::gguf;
+
+/// The format allows no larger header.
+const MAX_WEIGHTS_HEADER_BYTES: u64 = 100_000_000;
 
 /// Real files have less than 100 KB.
 const MAX_JSON_BYTES: u64 = 16 * 1024 * 1024;
@@ -32,6 +36,51 @@ pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, JsonError
         return Err(JsonError::TooLarge);
     }
     Ok(serde_json::from_slice(&bytes)?)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the file is cut off: {expected} bytes expected, {actual} found")]
+pub(crate) struct CutOff {
+    pub expected: u64,
+    pub actual: u64,
+}
+
+/// Whether a safetensors file ends before its data does. Only reads its header: 8 bytes with the
+/// length of a JSON object, then this object, which names the place of every tensor behind it.
+///
+/// `None` also stands for a header that nobody understands. LM Studio may know more about it, and a
+/// model that works must not look broken.
+pub(crate) fn cut_off(path: &Path) -> io::Result<Option<CutOff>> {
+    #[derive(serde::Deserialize)]
+    struct Tensor {
+        /// Start and end. The entry with the metadata has none.
+        data_offsets: Option<(u64, u64)>,
+    }
+
+    let mut file = File::open(path)?;
+    let actual = file.metadata()?.len();
+    let ends_before = |expected| (actual < expected).then_some(CutOff { expected, actual });
+    if let Some(cut_off) = ends_before(8) {
+        return Ok(Some(cut_off));
+    }
+    let mut length = [0; 8];
+    file.read_exact(&mut length)?;
+    let length = u64::from_le_bytes(length);
+    if length > MAX_WEIGHTS_HEADER_BYTES {
+        return Ok(None);
+    }
+    let data_start = 8 + length;
+    if let Some(cut_off) = ends_before(data_start) {
+        return Ok(Some(cut_off));
+    }
+    let mut header = Vec::new();
+    file.take(length).read_to_end(&mut header)?;
+    let Ok(tensors) = serde_json::from_slice::<HashMap<String, Tensor>>(&header) else {
+        return Ok(None);
+    };
+    let ends = tensors.values().filter_map(|tensor| tensor.data_offsets);
+    let data_bytes = ends.map(|(_, end)| end).max().unwrap_or_default();
+    Ok(ends_before(data_start.saturating_add(data_bytes)))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,8 +237,51 @@ pub(crate) fn is_tokenizer_data(name: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// A safetensors file with two tensors
+    pub(crate) fn weights(data_bytes: usize) -> Vec<u8> {
+        let header = format!(
+            r#"{{"__metadata__": {{"format": "mlx"}},
+            "b": {{"dtype": "U8", "shape": [{data_bytes}], "data_offsets": [0, {data_bytes}]}},
+            "a": {{"dtype": "U8", "shape": [0], "data_offsets": [0, 0]}}}}"#
+        );
+        let mut file = (header.len() as u64).to_le_bytes().to_vec();
+        file.extend(header.as_bytes());
+        file.resize(file.len() + data_bytes, 7);
+        file
+    }
+
+    #[test]
+    fn weights_that_are_cut_off() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("model.safetensors");
+        let check = |content: &[u8]| {
+            std::fs::write(&path, content).unwrap();
+            cut_off(&path).unwrap()
+        };
+        let whole = weights(100);
+        assert_eq!(check(&whole), None);
+        for length in 0..whole.len() {
+            let found = check(&whole[..length]).unwrap();
+            assert_eq!(found.actual, length as u64);
+            assert!(found.expected > found.actual && found.expected <= whole.len() as u64);
+        }
+        // Whatever comes behind the data is no problem.
+        assert_eq!(check(&[&whole[..], b"more"].concat()), None);
+        // Headers that nobody understands: zeros, a length without end, no JSON, other fields
+        assert_eq!(check(&[0; 100]), None);
+        assert_eq!(check(&[255; 100]), None);
+        assert_eq!(check(b"\x02\0\0\0\0\0\0\0{["), None);
+        assert_eq!(check(b"\x07\0\0\0\0\0\0\0{\"a\":1}"), None);
+        assert_eq!(check(b"\x02\0\0\0\0\0\0\0{}"), None);
+        // The largest number that fits
+        let header = br#"{"a":{"data_offsets":[0,18446744073709551615]}}"#;
+        let mut file = (header.len() as u64).to_le_bytes().to_vec();
+        file.extend(header);
+        assert_eq!(check(&file).unwrap().expected, u64::MAX);
+    }
 
     fn read(content: &str) -> Result<MlxConfig, JsonError> {
         let folder = tempfile::tempdir().unwrap();

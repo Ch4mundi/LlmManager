@@ -3,6 +3,7 @@
 mod atomic_file;
 pub mod control;
 pub mod disk;
+pub mod download;
 pub mod draft;
 pub mod export_zsh;
 pub mod flags;

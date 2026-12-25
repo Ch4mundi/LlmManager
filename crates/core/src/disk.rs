@@ -15,7 +15,8 @@ pub fn free_bytes(paths: &Paths) -> io::Result<u64> {
     }
 }
 
-fn free_at(path: &Path) -> io::Result<u64> {
+/// The same for the disk on which `path` is
+pub(crate) fn free_at(path: &Path) -> io::Result<u64> {
     let disk = rustix::fs::statvfs(path)?;
     Ok(disk.f_bavail.saturating_mul(disk.f_frsize))
 }

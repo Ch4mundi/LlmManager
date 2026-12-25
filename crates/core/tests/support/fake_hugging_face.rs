@@ -5,6 +5,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
+use std::time::Duration;
 
 #[derive(Clone)]
 pub struct Reply {
@@ -15,6 +16,8 @@ pub struct Reply {
     pub length: Option<u64>,
     /// The connection stays open after the body, but nothing more comes.
     pub hangs: bool,
+    /// So many bytes at once, with a break after them
+    pub pace: Option<(usize, Duration)>,
 }
 
 impl Reply {
@@ -32,6 +35,7 @@ impl Reply {
             body: Vec::new(),
             length: None,
             hangs: false,
+            pace: None,
         }
     }
 
@@ -53,6 +57,11 @@ pub struct FakeHuggingFace {
 impl FakeHuggingFace {
     /// `answer` gets the path with everything behind it. The server runs until the tests end.
     pub fn start(answer: impl Fn(&str) -> Reply + Send + Sync + 'static) -> Self {
+        Self::with_headers(move |request| answer(&path(request)))
+    }
+
+    /// `answer` gets the whole request.
+    pub fn with_headers(answer: impl Fn(&str) -> Reply + Send + Sync + 'static) -> Self {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -103,7 +112,7 @@ fn reply(
             return Ok(());
         }
     }
-    let reply = answer(&path(&request));
+    let reply = answer(&request);
     lock(requests).push(request);
 
     let length = reply.length.unwrap_or(reply.body.len() as u64);
@@ -116,7 +125,11 @@ fn reply(
         write!(stream, "{name}: {value}\r\n")?;
     }
     stream.write_all(b"\r\n")?;
-    stream.write_all(&reply.body)?;
+    let (piece, pause) = reply.pace.unwrap_or((usize::MAX, Duration::ZERO));
+    for piece in reply.body.chunks(piece) {
+        stream.write_all(piece)?;
+        thread::sleep(pause);
+    }
     stream.flush()?;
     if reply.hangs {
         // Until the client gives up

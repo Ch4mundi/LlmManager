@@ -11,22 +11,27 @@
 //! Everything here waits for the network, so call it in `spawn_blocking`.
 
 use std::fmt;
+use std::pin::pin;
 use std::time::Duration;
 
 use reqwest::header::HeaderMap;
 use reqwest::redirect::{Attempt, Policy};
-use reqwest::{Client, Response, Url};
+use reqwest::{Client, ClientBuilder, Response, Url};
 use serde_json::Value;
 use tokio::runtime::Runtime;
+use tokio::time;
 
 use crate::control::Cancel;
 use crate::http;
 use crate::model::Format;
 
 mod files;
+mod pieces;
 mod verdict;
 
-pub use files::{RemoteFile, Version};
+pub use files::{Checksum, RemoteFile, Version};
+pub(crate) use files::{MAX_FILE_BYTES, is_safe, parse_hex};
+pub(crate) use pieces::{Link, Piece, PieceError, Pieces};
 pub use verdict::{Basis, Checked, Installed, installed, recommended};
 
 pub const ADDRESS: &str = "https://huggingface.co";
@@ -37,6 +42,8 @@ const HITS_PER_PAGE: &str = "20";
 const MAX_REDIRECTS: usize = 5;
 /// A page of hits has about 200 KB, because each one contains a chat template.
 const MAX_ANSWER_BYTES: usize = 16 * 1024 * 1024;
+/// How often a question that waits for the network looks whether somebody still waits for it
+const LOOK_EVERY: Duration = Duration::from_millis(100);
 
 /// Without the address: nobody should find in a log what was searched for.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -306,7 +313,18 @@ impl HuggingFace {
         }
     }
 
-    /// The same client, whose questions end with the next piece of an answer after `cancel`. So
+    /// The real one, only for ignored tests that somebody starts by hand. [`Self::new`] refuses it in
+    /// every other test.
+    #[cfg(test)]
+    pub(crate) fn real() -> Self {
+        Self {
+            address: ADDRESS.to_owned(),
+            timing: Timing::default(),
+            cancel: Cancel::default(),
+        }
+    }
+
+    /// The same client, whose questions end soon after `cancel`, also if nothing arrives at all. So
     /// they do not go on using a slow connection when nobody wants to know any more.
     pub fn until(&self, cancel: &Cancel) -> Self {
         Self {
@@ -333,14 +351,59 @@ impl HuggingFace {
     }
 }
 
+/// The same rules for every request: who asks, and where an answer may lead.
+fn client(address: &Url, timing: &Timing) -> ClientBuilder {
+    let start = address.clone();
+    let policy = move |attempt: Attempt| {
+        if attempt.previous().len() > MAX_REDIRECTS || !is_allowed(attempt.url(), &start) {
+            attempt.error("not allowed")
+        } else {
+            attempt.follow()
+        }
+    };
+    http::client()
+        .user_agent(USER_AGENT)
+        .referer(false)
+        .redirect(Policy::custom(policy))
+        .connect_timeout(timing.connect)
+}
+
+fn url<'a>(
+    address: &Url,
+    path: impl IntoIterator<Item = &'a str>,
+) -> Result<Url, HuggingFaceError> {
+    let mut url = address.clone();
+    url.path_segments_mut()
+        .map_err(|()| unexpected("an address without a path"))?
+        .clear()
+        .extend(path);
+    Ok(url)
+}
+
+/// Of a file in a fixed state of a repository. Leads to another address with the content.
+fn file_url(address: &Url, repo: &RepoId, sha: &str, path: &str) -> Result<Url, HuggingFaceError> {
+    let start = [repo.owner(), repo.name(), "resolve", sha];
+    url(address, start.into_iter().chain(path.split('/')))
+}
+
 /// One for each question, for all requests that it needs. Like in [`http`], a shared one could not
 /// be dropped safely inside of the runtime of the app.
 struct Connection {
     address: Url,
     timing: Timing,
     cancel: Cancel,
-    runtime: Runtime,
+    /// Only `None` while it is dropped
+    runtime: Option<Runtime>,
     client: Client,
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        // Without a network, looking up a name can take long, and it cannot be interrupted.
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
 }
 
 impl Connection {
@@ -355,26 +418,14 @@ impl Connection {
             .enable_all()
             .build()
             .map_err(unexpected)?;
-        let start = address.clone();
-        let policy = move |attempt: Attempt| {
-            if attempt.previous().len() > MAX_REDIRECTS || !is_allowed(attempt.url(), &start) {
-                attempt.error("not allowed")
-            } else {
-                attempt.follow()
-            }
-        };
-        let client = http::client()
-            .user_agent(USER_AGENT)
-            .referer(false)
-            .redirect(Policy::custom(policy))
-            .connect_timeout(timing.connect)
+        let client = client(&address, timing)
             .read_timeout(timing.silence)
             .build()?;
         Ok(Self {
             address,
             timing: *timing,
             cancel: cancel.clone(),
-            runtime,
+            runtime: Some(runtime),
             client,
         })
     }
@@ -386,20 +437,31 @@ impl Connection {
         Ok(())
     }
 
+    /// Ends soon after a cancellation, also if nothing arrives.
+    fn wait_for<T>(
+        &self,
+        answer: impl Future<Output = reqwest::Result<T>>,
+    ) -> Result<T, HuggingFaceError> {
+        self.go_on()?;
+        let runtime = self.runtime.as_ref().ok_or(HuggingFaceError::Cancelled)?;
+        runtime.block_on(async {
+            let mut answer = pin!(answer);
+            loop {
+                match time::timeout(LOOK_EVERY, answer.as_mut()).await {
+                    Ok(answer) => return Ok(answer?),
+                    Err(_) => self.go_on()?,
+                }
+            }
+        })
+    }
+
     fn url<'a>(&self, path: impl IntoIterator<Item = &'a str>) -> Result<Url, HuggingFaceError> {
-        let mut url = self.address.clone();
-        url.path_segments_mut()
-            .map_err(|()| unexpected("an address without a path"))?
-            .clear()
-            .extend(path);
-        Ok(url)
+        url(&self.address, path)
     }
 
     /// Only returns an answer with the status 200, so its content is what was asked for.
     fn get(&self, url: Url, limit: Duration) -> Result<Response, HuggingFaceError> {
-        self.go_on()?;
-        let request = self.client.get(url).timeout(limit);
-        let response = self.runtime.block_on(async { request.send().await })?;
+        let response = self.wait_for(async { self.client.get(url).timeout(limit).send().await })?;
         match problem(response.status().as_u16(), response.headers()) {
             Some(problem) => Err(problem),
             None => Ok(response),
@@ -408,8 +470,7 @@ impl Connection {
 
     /// The next piece of an answer, `None` at its end
     fn next(&self, response: &mut Response) -> Result<Option<Vec<u8>>, HuggingFaceError> {
-        self.go_on()?;
-        let chunk = self.runtime.block_on(response.chunk())?;
+        let chunk = self.wait_for(response.chunk())?;
         Ok(chunk.map(Vec::from))
     }
 
