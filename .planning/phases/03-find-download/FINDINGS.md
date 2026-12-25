@@ -50,7 +50,7 @@ Checked on 2026-12-24 with public requests without an account. Items marked **op
 - It finds new files in `~/.lmstudio/models/<owner>/<repo>/` by itself and ignores `*.part`. The scanner of the app shows `*.part` as "Downloading"
 - GGUF files in a folder below the repository get a wrong name in LM Studio (`mtp`, publisher `Qwen3.8-27B-GGUF`). So put GGUF files directly into the folder of the repository
 - `lms ls --json` has `path` and `modelKey` for every model. `/api/v1/models` has no path. Models from the LM Studio hub have the name of the hub as `path`, the others the path of the file
-- **An MLX model that the app downloads has no manifest in the hub, so today it gets no `lms_key` and cannot be started.** **Open:** what `path` looks like for an MLX model outside of the hub; there is none on this Mac. Call `lms` only if port 1234 answers, because it can start LM Studio
+- **An MLX model that the app downloads has no manifest in the hub.** Its name comes from `lms ls --json`, where `path` is its folder below the model folder: `mlx-community/Qwen3.5-2B-4bit` has the `modelKey` `qwen3.5-2b` (seen on 2026-12-25, two seconds after the download). Call `lms` only if port 1234 answers, because it can start LM Studio
 
 ## Links and the window (Dioxus 0.7.10)
 - A click on `<a href>` never reaches the page: Dioxus catches it and opens the address in the default browser. `target` and `rel` are not needed

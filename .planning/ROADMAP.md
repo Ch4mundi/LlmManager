@@ -9,7 +9,7 @@ finally ship a proper app. Every phase ends with something usable.
 
 - [x] **Phase 1: Model overview** - Window listing all models with a 24 GB verdict; own model list imported
 - [x] **Phase 2: Start and stop** - Control llama.cpp and LM Studio, live status, menu bar icon
-- [ ] **Phase 3: Find and download** - Hugging Face search, memory verdict before download, robust downloads
+- [x] **Phase 3: Find and download** - Hugging Face search, memory verdict before download, robust downloads
 - [ ] **Phase 4: Test and clean up** - Speed and tool-calling tests with history, safe deletion
 - [ ] **Phase 5: Finish** - Installed .app, docs, v1.0
 
@@ -76,6 +76,6 @@ Plans:
 |-------|----------------|--------|-----------|
 | 1. Model overview | 4/4 | Complete | 2026-12-23 |
 | 2. Start and stop | 5/5 | Complete | 2026-12-24 |
-| 3. Find and download | 4/4 | Built, one check open (MLX with the real LM Studio) | - |
+| 3. Find and download | 4/4 | Complete | 2026-12-25 |
 | 4. Test and clean up | 0/3 | Not started | - |
 | 5. Finish | 0/2 | Not started | - |

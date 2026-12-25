@@ -1,6 +1,6 @@
 # Phase 3 Plan 4: Downloads in Window and Menu Bar Summary
 
-**From the search to a running model without the terminal: a button next to each version, progress in the window, the sidebar and the menu bar, and a finished GGUF model is in the model list and in `llm-start` by itself. The check with a real MLX model is still open**
+**From the search to a running model without the terminal: a button next to each version, progress in the window, the sidebar and the menu bar, and a finished GGUF model is in the model list and in `llm-start` by itself. Tried with a real GGUF and a real MLX model**
 
 ## Accomplishments
 - "Download" next to each version. It asks first only if the version is too big or llama.cpp probably does not know its type. Too little space: says how much is missing and does not start
@@ -26,7 +26,9 @@
   - The menu of the icon was old at every click: the bug below
 - The fix of ISS-016 in a release build with an empty home folder: two updates of the menu in the first second, without a click
 - hermes, opencode and LM Studio settings are the same as before phase 3
-- **Not checked: a real MLX download with several files, its name from the real LM Studio, and its start. The user has approved without this step.** Also not checked: a locked screen, the fixed menu during a real download, a full disk, VoiceOver (ISS-009)
+- **The same with MLX** (`mlx-community/Qwen3.5-2B-4bit`, 11 files, 1.75 GB): 9.5 minutes, most of it with a hidden window. "Don't quit" let it go on. All checksums right, the name `qwen3.5-2b` came from the real LM Studio, ready 5 s after "Start", entry in the list after that
+- Afterwards, both models went to the Trash, and the list, the last used model and all 82 model files are the same as before phase 3
+- **Not checked:** a locked screen, the fixed menu during a real download (both tests ran in the version before the fix), a full disk, VoiceOver (ISS-009)
 
 ## Files Created/Modified
 - `crates/app/src/downloads.rs`, `downloads/{view,entry}.rs`, `downloads/tests/` - State, views, what follows a finished download
@@ -76,7 +78,6 @@
 **Impact on plan:** No change in scope.
 
 ## Next Phase Readiness
-- Open from this plan: one MLX download with the real LM Studio. Then write its `path` into FINDINGS
 - **Long runs and checks of the real window have to use a release build.** Nothing that matters may be inside of a `debug!` line
 - Next step: plan phase 4 (tests, clean up)
 
