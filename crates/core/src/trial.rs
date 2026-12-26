@@ -5,13 +5,14 @@
 //! on the stream of the answer. What the servers say about their own speed is only kept for
 //! comparison, because LM Studio says nothing there that could be compared.
 //!
-//! A test starts and stops nothing. If the model is stopped or replaced while it runs, there is an
-//! error and no result, because half of a result would look like a bad one.
+//! [`Control::test`] is the whole test: it starts the model if necessary, stops it again, and stores
+//! the result. [`Control::try_model`] starts and stops nothing. If the model is stopped or replaced
+//! while it is tested, there is an error and no result, because half of a result would look like a bad
+//! one.
 //!
-//! [`Control::try_model`] waits for all answers, which takes some minutes, so call it in
-//! `spawn_blocking`.
+//! Both wait for all answers, which takes some minutes, so call them in `spawn_blocking`.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::io;
 use std::path::PathBuf;
 use std::sync::mpsc::{RecvTimeoutError, channel};
@@ -21,7 +22,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::control::{self, Cancel, Control};
+use crate::control::{self, Cancel, Control, Lock};
+use crate::hugging_face::Date;
 use crate::mac;
 use crate::model::{Format, Model};
 use crate::registry::{Entry, Runner};
@@ -29,16 +31,20 @@ use crate::registry::{Entry, Runner};
 mod chat;
 mod conditions;
 mod jobs;
+mod load;
 mod server;
 mod speed;
 #[cfg(test)]
 mod tests;
 mod tools;
+mod whole;
 
 pub use conditions::{Around, Conditions, Doubt, Heat, Moment, Power, Surroundings};
 pub use jobs::{Job, JobProblem, JobResult};
+pub use load::{Busiest, Load, Process, Work};
 pub use speed::LongText;
 pub use tools::{Case, CaseOutcome, CaseResult};
+pub use whole::{Ending, Progress, Tested};
 
 use chat::{Chat, Reply, Wish};
 use server::{Look, Server};
@@ -140,6 +146,13 @@ pub enum Part {
     CoolingDown,
 }
 
+impl Part {
+    /// Somebody measures how long it takes.
+    fn is_about_speed(self) -> bool {
+        matches!(self, Self::ShortText | Self::LongText | Self::NextQuestion)
+    }
+}
+
 /// How fast the model has answered one question. Everything is measured by the app, except for the
 /// numbers of tokens and the last two fields.
 ///
@@ -193,6 +206,7 @@ pub struct Subject {
     pub format: Format,
     /// The folder for MLX. Together with the size and the quantization, this says which model it is.
     pub file: PathBuf,
+    /// Of the model itself, without a projector or a draft model
     pub size_bytes: u64,
     pub quantization: Option<String>,
     /// With which it was running, as far as the server says it
@@ -217,11 +231,19 @@ impl Subject {
             engine: None,
             format: model.format,
             file,
-            size_bytes: model.size_bytes,
+            size_bytes: model.file_bytes(),
             quantization: model.quantization.clone(),
             context: entry.context,
             flags: entry.extra_flags.clone(),
         }
+    }
+
+    /// Whether this is the same model, whatever its key is by now, and with whichever context it was
+    /// running.
+    pub fn is(&self, model: &Model) -> bool {
+        model.location() == Some(&self.file)
+            && model.file_bytes() == self.size_bytes
+            && model.quantization == self.quantization
     }
 }
 
@@ -249,6 +271,11 @@ pub struct Report {
 }
 
 impl Report {
+    /// The day of the test, as the clock of this Mac shows it
+    pub fn date(&self) -> Option<Date> {
+        mac::local_date(self.started_at)
+    }
+
     /// How many of the questions with tools are right
     pub fn passed(&self) -> usize {
         let passed = |result: &&CaseResult| result.outcome == CaseOutcome::Passed;
@@ -335,6 +362,8 @@ struct Run<'a> {
     /// Whether the Mac was still warm before a question about the speed. `None` if it does not say
     /// how hot it is
     started_warm: Cell<Option<bool>>,
+    /// The most that other programs did during a question about the speed
+    others: RefCell<Option<Load>>,
 }
 
 impl Control {
@@ -351,17 +380,21 @@ impl Control {
         cancel: &Cancel,
         progress: &dyn Fn(Part),
     ) -> Result<Option<Report>, TrialError> {
-        let path = self.paths().trial_lock();
-        let lock = control::lock_file(&path);
-        let lock =
-            lock.map_err(|error| TrialError::System(format!("{}: {error}", path.display())))?;
-        let _lock = lock.ok_or(TrialError::Busy)?;
+        let _lock = self.lock_trial()?;
         let _awake = mac::stay_awake("a model is being tested");
         match self.try_locked(entry, model, options, cancel, progress) {
             Ok(report) => Ok(Some(report)),
             Err(Stop::Cancelled) => Ok(None),
             Err(Stop::Error(error)) => Err(error),
         }
+    }
+
+    fn lock_trial(&self) -> Result<Lock, TrialError> {
+        let path = self.paths().trial_lock();
+        let lock = control::lock_file(&path);
+        let lock =
+            lock.map_err(|error| TrialError::System(format!("{}: {error}", path.display())))?;
+        lock.ok_or(TrialError::Busy)
     }
 
     fn try_locked(
@@ -402,6 +435,7 @@ impl Control {
             had_other_request: Cell::new(None),
             surroundings: &options.surroundings,
             started_warm: Cell::new(None),
+            others: RefCell::default(),
         };
 
         let memory = self.memory();
@@ -418,6 +452,7 @@ impl Control {
         let (engine, short_text, long_text, cases, jobs) = result?;
         conditions.had_other_request = run.had_other_request.get();
         conditions.started_warm = run.started_warm.get();
+        conditions.others = run.others.take();
         subject.engine = engine;
         Ok(Report {
             questions: QUESTIONS,
@@ -482,7 +517,13 @@ impl Run<'_> {
     fn ask(&self, messages: &[Value], wish: Wish) -> Result<Reply, Stop> {
         self.check()?;
         self.wait_for_others()?;
-        match self.chat.ask(messages, wish, self.cancel) {
+        let ask = || self.chat.ask(messages, wish, self.cancel);
+        let reply = if self.part.get().is_about_speed() {
+            self.with_a_look_at_others(ask)?
+        } else {
+            ask()
+        };
+        match reply {
             Ok(reply) => {
                 // Somebody was faster between the look and the question.
                 if reply.waited().is_some_and(|waited| waited > QUEUED) {
@@ -493,6 +534,17 @@ impl Run<'_> {
             Err(Stop::Cancelled) => Err(Stop::Cancelled),
             Err(Stop::Error(error)) => Err(self.explain(error)),
         }
+    }
+
+    fn with_a_look_at_others<T>(&self, ask: impl FnOnce() -> T) -> Result<T, Stop> {
+        let server = self.server.clone();
+        let mut ours = unless_cancelled(self.cancel, move || server.processes())?;
+        ours.insert(std::process::id());
+        let every = self.chat.timing.conditions;
+        let (reply, load) = load::during(self.surroundings, &ours, every, ask);
+        let most = self.others.take().into_iter().chain(load);
+        self.others.replace(most.max_by_key(|load| load.percent));
+        Ok(reply)
     }
 
     fn look(&self) -> Result<Look, Stop> {

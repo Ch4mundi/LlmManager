@@ -23,6 +23,7 @@ use crate::parts::{Answer, Calculation, VerdictLabel};
 use crate::server::Place;
 use crate::state::AppState;
 use crate::status::RoomNow;
+use crate::tests_state::LastTest;
 
 #[component]
 pub fn Details(id: String) -> Element {
@@ -85,6 +86,7 @@ pub fn Details(id: String) -> Element {
                     if let Some(path) = model.location() {
                         Actions { path: path.to_owned() }
                     }
+                    LastTest { id: id.clone() }
                     if model.status == Status::Ready {
                         Memory { id: id.clone() }
                         Entries { id: id.clone() }

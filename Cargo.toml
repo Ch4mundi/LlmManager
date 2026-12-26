@@ -13,6 +13,8 @@ llm-core = { path = "crates/core" }
 # Pinned: 0.8 is alpha and breaks the desktop API we use.
 dioxus = { version = "=0.7.10", features = ["desktop"] }
 dioxus-ssr = "=0.7.10"
+# A timer of macOS that wakes the page. Was already part of the program.
+dispatch2 = { version = "0.3", default-features = false }
 fastrand = "2"
 # The functions of macOS that say how much memory is in use. Was already part of the program.
 libc = "0.2"

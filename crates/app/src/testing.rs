@@ -27,6 +27,7 @@ use llm_core::paths::Paths;
 use llm_core::registry::{Entry, Registry, Runner};
 use llm_core::settings::Settings;
 use llm_core::system::{Memory, Pressure, Sample, Swap, Usage};
+use llm_core::trial::{self, Around, Heat, Power, Surroundings};
 use llm_core::zsh_sync;
 use tokio::runtime::Runtime;
 
@@ -38,6 +39,7 @@ use crate::models::ModelsState;
 use crate::server::{Pace, ServerAccess, ServerState};
 use crate::state::AppState;
 use crate::status::MemoryState;
+use crate::tests_state::{TestAccess, TestsState};
 use crate::window::{Order, Window, WindowState};
 use crate::{App, AppProps};
 
@@ -50,6 +52,7 @@ pub struct Programs {
     pub ollama_port: u16,
     pub hugging_face: String,
     pub downloads: DownloadAccess,
+    pub tests: TestAccess,
     /// Never the one of this Mac, which would depend on the apps that are open
     pub memory: Memory,
 }
@@ -70,6 +73,17 @@ pub const ROOMY: Sample = Sample {
         wired: 3 * GB,
         compressed: GB / 2,
     }),
+};
+
+/// Nothing that makes a result hard to compare
+pub const QUIET: Around = Around {
+    power: Some(Power {
+        is_battery: false,
+        charge: None,
+    }),
+    is_low_power_mode: Some(false),
+    heat: Some(Heat::Normal),
+    is_downloading: Some(false),
 };
 
 impl Default for Programs {
@@ -93,6 +107,18 @@ impl Default for Programs {
                 },
                 calm: Duration::from_millis(300),
                 retry: Duration::from_millis(100),
+            },
+            tests: TestAccess {
+                timing: trial::Timing {
+                    poll: Duration::from_millis(5),
+                    sure: Duration::from_millis(30),
+                    conditions: Duration::from_millis(20),
+                    cool: Duration::ZERO,
+                    cooling: Duration::ZERO,
+                    ..trial::Timing::default()
+                },
+                calm: Duration::from_millis(300),
+                surroundings: Some(Surroundings::new(|| QUIET)),
             },
             memory: Memory::new(|| ROOMY),
         }
@@ -204,6 +230,7 @@ impl TestApp {
         .with_root_context(access)
         .with_root_context(hugging_face)
         .with_root_context(programs.downloads)
+        .with_root_context(programs.tests)
         .with_root_context(window);
         // The same as in the real window
         set_event_converter(Box::new(SerializedHtmlEventConverter));
@@ -239,6 +266,7 @@ impl TestApp {
     pub fn menu_bar(&self) -> Description {
         self.dom.in_scope(ScopeId::APP, || {
             menu_bar::describe(
+                consume_context(),
                 consume_context(),
                 consume_context(),
                 consume_context(),
@@ -342,6 +370,17 @@ impl TestApp {
         let _tokio = self.runtime.enter();
         self.dom
             .in_scope(ScopeId::APP, || action(consume_context()))
+    }
+
+    pub fn in_tests<T>(&self, action: impl FnOnce(TestsState) -> T) -> T {
+        let _tokio = self.runtime.enter();
+        self.dom
+            .in_scope(ScopeId::APP, || action(consume_context()))
+    }
+
+    pub fn change_tests(&mut self, action: impl FnOnce(TestsState)) -> String {
+        self.in_tests(action);
+        self.draw()
     }
 
     pub fn change_downloads(&mut self, action: impl FnOnce(DownloadsState)) -> String {
@@ -584,7 +623,7 @@ pub fn shows(html: &str, text: &str) -> bool {
 }
 
 /// Fields get their text from a script in the window. A page without one needs it in the HTML.
-pub fn with_values(html: &str) -> String {
+fn with_values(html: &str) -> String {
     let html = html.split("<textarea").enumerate().map(|(index, part)| {
         if index == 0 {
             return part.to_owned();
@@ -595,6 +634,22 @@ pub fn with_values(html: &str) -> String {
         format!("<textarea{tag}>{value}</textarea>{rest}")
     });
     html.collect::<String>().replace("initial_value=", "value=")
+}
+
+/// Writes what the app has drawn as a page with the real styles, once light and once dark.
+pub fn write_page(folder: &Path, name: &str, language: Language, html: &str) {
+    let html = with_values(html);
+    for (mode, media) in [("light", "not all"), ("dark", "all")] {
+        let css = crate::CSS
+            .replace("(prefers-color-scheme: dark)", media)
+            .replace("color-scheme: light dark", &format!("color-scheme: {mode}"));
+        let code = language.code();
+        let page = format!(
+            "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>{name}</title>\
+             <style>{css}</style></head><body><div id=\"main\">{html}</div></body></html>"
+        );
+        fs::write(folder.join(format!("{name}-{code}-{mode}.html")), page).unwrap();
+    }
 }
 
 /// The visible text with one space between the elements.

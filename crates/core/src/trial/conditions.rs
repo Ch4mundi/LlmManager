@@ -5,18 +5,25 @@
 
 use std::fmt;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use super::load::{Load, Meter, Work};
 use crate::mac;
 use crate::system::{MUCH_SWAP, Memory, Sample};
 
 /// Swap grows in steps, and less than this makes no difference.
 const MORE_SWAP: u64 = 250_000_000;
+
+/// Two cores that work all the time, in percent of one core. Not measured with a model, but chosen
+/// so that it says something: this Mac with an IDE and two browsers that nobody uses is at 70 to 150
+/// (December 2026), and a warning in every result would warn of nothing. A build, a backup or a
+/// video conference is above it.
+const MUCH_LOAD: u32 = 200;
 
 /// Where the power comes from
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,28 +100,52 @@ pub struct Around {
     pub is_downloading: Option<bool>,
 }
 
-/// Where [`Around`] comes from. A test of the code has its own values, like for [`Memory`].
+/// Where [`Around`] and [`Work`] come from. A test of the code has its own values, like for
+/// [`Memory`].
 #[derive(Clone)]
-pub struct Surroundings(Arc<dyn Fn() -> Around + Send + Sync>);
+pub struct Surroundings {
+    around: Arc<dyn Fn() -> Around + Send + Sync>,
+    work: Arc<dyn Fn() -> Work + Send + Sync>,
+}
 
 impl Surroundings {
     /// Only the owner of the downloads knows whether one is running. The function is called every
     /// few seconds on another thread.
     pub fn of_this_mac(is_downloading: impl Fn() -> Option<bool> + Send + Sync + 'static) -> Self {
-        Self::new(move || Around {
+        let meter = Mutex::new(Meter::new());
+        let around = move || Around {
             power: Power::read(),
             is_low_power_mode: Some(mac::is_low_power_mode()),
             heat: Heat::read(),
             is_downloading: is_downloading(),
+        };
+        Self::new(around).with_work(move || {
+            let mut meter = meter.lock().unwrap_or_else(PoisonError::into_inner);
+            meter.read()
         })
     }
 
+    /// Without [`Self::with_work`], nobody knows what other programs do.
     pub fn new(look: impl Fn() -> Around + Send + Sync + 'static) -> Self {
-        Self(Arc::new(look))
+        Self {
+            around: Arc::new(look),
+            work: Arc::new(Work::default),
+        }
+    }
+
+    pub fn with_work(self, look: impl Fn() -> Work + Send + Sync + 'static) -> Self {
+        Self {
+            work: Arc::new(look),
+            ..self
+        }
     }
 
     pub fn look(&self) -> Around {
-        (self.0)()
+        (self.around)()
+    }
+
+    pub(super) fn work(&self) -> Work {
+        (self.work)()
     }
 }
 
@@ -155,7 +186,7 @@ impl Moment {
 }
 
 /// The whole time of a test. Every new field needs to be one that an old result can be without.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Conditions {
     pub before: Moment,
@@ -170,10 +201,13 @@ pub struct Conditions {
     pub was_downloading: Option<bool>,
     /// Another program has used the model. LM Studio does not say it.
     pub had_other_request: Option<bool>,
+    /// What other programs did with the processor, in the question about the speed during which they
+    /// did the most. The questions with tools do not count, because nobody measures their speed.
+    pub others: Option<Load>,
 }
 
 /// Something that makes a result hard to compare with others
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Doubt {
     /// The memory was not enough.
     MoreSwap {
@@ -187,6 +221,8 @@ pub enum Doubt {
     LowPowerMode,
     OtherRequest,
     Download,
+    /// Other programs kept the processor busy.
+    Load(Load),
 }
 
 impl Conditions {
@@ -210,6 +246,10 @@ impl Conditions {
             was(self.was_low_power_mode, Doubt::LowPowerMode),
             was(self.had_other_request, Doubt::OtherRequest),
             was(self.was_downloading, Doubt::Download),
+            self.others
+                .clone()
+                .filter(|load| load.percent >= MUCH_LOAD)
+                .map(Doubt::Load),
         ]
         .into_iter()
         .flatten()
@@ -276,6 +316,7 @@ pub(super) fn watch<T>(
 mod tests {
     use std::sync::Mutex;
 
+    use super::super::load::Busiest;
     use super::*;
     use crate::system::Swap;
 
@@ -305,6 +346,8 @@ mod tests {
             "{around:?}"
         );
         assert_eq!(around.is_downloading, Some(true));
+        let work = Surroundings::of_this_mac(|| None).work();
+        assert!(work.all.is_some() && !work.processes.is_empty());
     }
 
     fn quiet() -> Around {
@@ -421,6 +464,27 @@ mod tests {
             ..Conditions::default()
         };
         assert_eq!(other.doubts(), [Doubt::OtherRequest]);
+    }
+
+    #[test]
+    fn a_normal_day_of_other_programs_is_no_doubt() {
+        let doubts = |percent| {
+            let load = Load {
+                percent,
+                busiest: Some(Busiest {
+                    name: "compiler".to_owned(),
+                    percent: percent / 2,
+                }),
+            };
+            let conditions = Conditions {
+                others: Some(load.clone()),
+                ..Conditions::default()
+            };
+            (conditions.doubts(), load)
+        };
+        assert_eq!(doubts(150).0, []);
+        let (much, load) = doubts(740);
+        assert_eq!(much, [Doubt::Load(load)]);
     }
 
     #[test]

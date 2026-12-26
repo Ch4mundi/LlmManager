@@ -24,6 +24,9 @@ use crate::window::Order;
 // The tests of llm-core use all of it.
 mod edit;
 #[allow(dead_code)]
+#[path = "../../../core/tests/support/fake_chat.rs"]
+pub mod fake_chat;
+#[allow(dead_code)]
 #[path = "../../../core/tests/support/fake_launchd.rs"]
 pub mod fake_launchd;
 #[allow(dead_code)]
@@ -32,15 +35,15 @@ pub mod fake_lm_studio;
 pub mod lm_studio;
 mod memory;
 mod menu_bar;
-mod window;
+pub mod window;
 
-const SMALL: &str = "lmstudio:unsloth/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf";
-const TIGHT: &str = "lmstudio:unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-Q4_K_XL.gguf";
+pub const SMALL: &str = "lmstudio:unsloth/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf";
+pub const TIGHT: &str = "lmstudio:unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-Q4_K_XL.gguf";
 const HUGE: &str = "lmstudio:unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-Q4_K_M.gguf";
 const NO_ENTRY: &str = "lmstudio:a/Mistral-7B-GGUF/Mistral-7B-Q8_0.gguf";
-const MLX: &str = "lmstudio:community/gemma-4-26B-A4B-it-QAT-MLX-4bit";
+pub const MLX: &str = "lmstudio:community/gemma-4-26B-A4B-it-QAT-MLX-4bit";
 
-const LANGUAGES: [(Language, &Texts); 2] = [(Language::German, &DE), (Language::English, &EN)];
+pub const LANGUAGES: [(Language, &Texts); 2] = [(Language::German, &DE), (Language::English, &EN)];
 
 fn with_fixed_limit(app: &mut TestApp) {
     let overview = Overview {
@@ -52,7 +55,7 @@ fn with_fixed_limit(app: &mut TestApp) {
 }
 
 /// The app without any server. The tests set what it has seen.
-fn start(home: &TestHome, language: Language) -> TestApp {
+pub fn start(home: &TestHome, language: Language) -> TestApp {
     let mut app = TestApp::start(&home.paths, language);
     app.settle();
     // From now on, only the test changes the state. A look on opening the window would find that
@@ -62,7 +65,7 @@ fn start(home: &TestHome, language: Language) -> TestApp {
     app
 }
 
-fn seen(state: State, key: &str) -> Option<Seen> {
+pub fn seen(state: State, key: &str) -> Option<Seen> {
     let pid = match state {
         State::Stopped | State::Crashed | State::Failed(_) | State::Other => None,
         _ => Some(4_000_001),
@@ -76,13 +79,13 @@ fn seen(state: State, key: &str) -> Option<Seen> {
     Some(Seen::new(Ok(status), None))
 }
 
-fn ready(alias: &str) -> State {
+pub fn ready(alias: &str) -> State {
     State::Ready {
         alias: alias.to_owned(),
     }
 }
 
-fn entry(home: &TestHome, key: &str) -> Entry {
+pub fn entry(home: &TestHome, key: &str) -> Entry {
     let registry = Registry::load(&home.paths).unwrap().unwrap();
     registry.get(key).unwrap().clone()
 }
@@ -120,7 +123,22 @@ struct Parts {
     list: String,
 }
 
+/// Without the button for a test and its hint, which have tests of their own
+fn without_test(html: &str) -> String {
+    let mut html = html.to_owned();
+    for (class, tag) in [("button test-button", "button"), ("hint about-test", "p")] {
+        let (start, end) = (format!("<{tag}"), format!("</{tag}>"));
+        while let Some(at) = html.find(&format!(r#"class="{class}""#)) {
+            let from = html[..at].rfind(&start).unwrap();
+            let to = at + html[at..].find(&end).unwrap() + end.len();
+            html.replace_range(from..to, "");
+        }
+    }
+    html
+}
+
 fn parts(html: &str) -> Parts {
+    let html = &without_test(html)[..];
     let (html, runs) = match html.split_once(r#"<div class="runs">"#) {
         Some((before, rest)) => {
             let (runs, after) = rest.split_once("</div>").unwrap();
@@ -477,7 +495,7 @@ impl Mac {
             .wait_for(|html| parts(html).sidebar.contains(expected))
     }
 
-    fn wait_for_question(&mut self) -> String {
+    pub fn wait_for_question(&mut self) -> String {
         let html = self.app.wait_for(|html| question(html).is_some());
         question(&html).unwrap()
     }

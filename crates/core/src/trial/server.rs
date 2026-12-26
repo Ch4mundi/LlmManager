@@ -4,6 +4,7 @@
 //! Only asks questions that change nothing. Everything here waits for a program, so [`super::Run`]
 //! calls it on another thread, which a cancellation does not have to wait for.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -229,6 +230,18 @@ impl Server {
             Some(version) => format!("{name} {version}"),
             None => name.to_owned(),
         })
+    }
+
+    /// Everything that works for the model. LM Studio does not say which of its processes do, so all
+    /// of them count.
+    pub fn processes(&self) -> HashSet<u32> {
+        match self {
+            Self::LlamaServer { pid } => HashSet::from([*pid]),
+            Self::LmStudio { .. } => {
+                let processes = lm_studio_processes().into_iter();
+                processes.map(|(pid, _)| pid).collect()
+            }
+        }
     }
 
     /// Without the weights for llama-server. LM Studio does not say in which of its processes a

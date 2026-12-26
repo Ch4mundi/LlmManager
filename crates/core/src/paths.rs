@@ -120,6 +120,16 @@ impl Paths {
         self.app_support.join("control.lock")
     }
 
+    /// The results of all tests, one line of JSON for each
+    pub fn test_results(&self) -> PathBuf {
+        self.app_support.join("test-results.jsonl")
+    }
+
+    /// Held for the moment in which a result is added or removed
+    pub fn test_results_lock(&self) -> PathBuf {
+        self.app_support.join("test-results.lock")
+    }
+
     /// Held while a model is tested, because two tests at once would measure each other
     pub fn trial_lock(&self) -> PathBuf {
         self.app_support.join("trial.lock")
@@ -153,6 +163,8 @@ mod tests {
             &paths.selected_file(),
             &paths.control_lock(),
             &paths.trial_lock(),
+            &paths.test_results(),
+            &paths.test_results_lock(),
             &paths.downloads_file(),
             &paths.downloads_lock(),
         ] {

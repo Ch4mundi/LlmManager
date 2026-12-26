@@ -14,6 +14,7 @@ mod state;
 mod status;
 #[cfg(test)]
 mod testing;
+mod tests_state;
 mod window;
 
 use std::path::PathBuf;
@@ -36,6 +37,7 @@ use crate::server::{Pace, ServerAccess, ServerState};
 use crate::shell::Shell;
 use crate::state::AppState;
 use crate::status::MemoryState;
+use crate::tests_state::{TestAccess, TestsState};
 use crate::window::{Window, WindowState};
 
 const APP_NAME: &str = "LlmManager";
@@ -103,6 +105,7 @@ fn main() {
         .with_context(access)
         .with_context(hugging_face)
         .with_context(DownloadAccess::default())
+        .with_context(TestAccess::default())
         .launch(Desktop);
 }
 
@@ -123,13 +126,17 @@ fn App(children: Element) -> Element {
     let access = use_context::<DownloadAccess>();
     let downloads =
         use_context_provider(|| DownloadsState::new(app, server, models, hugging_face, access));
+    let access = use_context::<TestAccess>();
+    let tests = use_context_provider(|| TestsState::new(app, server, models, downloads, access));
     let window = use_context::<Window>();
-    let window = use_context_provider(|| WindowState::new(window, app, server, models, downloads));
+    let window =
+        use_context_provider(|| WindowState::new(window, app, server, models, downloads, tests));
     window.use_followers();
     let visible = window.use_visible();
     server.use_watcher(visible, pace);
     memory.use_watcher(visible, pace);
     downloads.use_followers(visible);
+    tests.use_followers(visible);
     rsx! {
         Shell {}
         {children}

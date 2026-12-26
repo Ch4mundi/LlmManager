@@ -8,11 +8,14 @@ publish.workspace = true
 
 [dependencies]
 dioxus.workspace = true
+dispatch2.workspace = true
 llm-core.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
 dioxus-ssr.workspace = true
+# The questions and answers of simulated models
+serde_json.workspace = true
 # The checksums of the files that tests download
 sha2.workspace = true
 tempfile.workspace = true

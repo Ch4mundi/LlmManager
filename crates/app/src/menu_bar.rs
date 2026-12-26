@@ -12,6 +12,7 @@ use crate::models::{ListState, ModelsState};
 use crate::server::{Activity, End, Host, ServerState, View, Views};
 use crate::state::AppState;
 use crate::status::MemoryState;
+use crate::tests_state::TestsState;
 
 /// Next to the icon if something needs the user
 const ATTENTION: &str = "!";
@@ -77,6 +78,7 @@ pub fn describe(
     models: ModelsState,
     memory: MemoryState,
     downloads: DownloadsState,
+    tests: TestsState,
 ) -> Description {
     let texts = app.texts();
     let list = models.list.read();
@@ -106,6 +108,9 @@ pub fn describe(
     let download = downloads.in_menu.read();
     let download = download.as_ref().map(|line| line.text(texts));
     rows.extend(download.map(|text| Row::item(text, Action::Downloads)));
+    let test = tests.outside.read();
+    let test = test.as_ref().map(|line| line.text(texts));
+    rows.extend(test.map(|text| Row::item(text, Action::Test)));
 
     rows.push(Row::Separator);
     rows.extend(entries(

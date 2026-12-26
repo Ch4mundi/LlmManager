@@ -17,6 +17,8 @@ use crate::model::{ModelFile, Source, Status};
 use crate::registry::Registry;
 use crate::system::{Memory, Sample, Swap};
 
+mod whole;
+
 const SECOND: Duration = Duration::from_secs(1);
 const TIMING: Timing = Timing {
     first_token: Duration::from_secs(20),
@@ -111,7 +113,11 @@ impl Desk {
         let mac = Mac::new();
         let models = ["maker/gemma", "maker/gpt"].map(|key| FakeModel::new(key, "mlx", ""));
         let studio = FakeLmStudio::install(&mac.paths.home, models.into());
-        let timing = lm_studio::Timing::default();
+        let timing = lm_studio::Timing {
+            poll: Duration::from_millis(5),
+            memory: Duration::from_millis(20),
+            ..lm_studio::Timing::default()
+        };
         let lm_studio = LmStudio::new(studio.lms.clone(), studio.port, timing);
         let source = Memory::new(move || *sample.lock().unwrap());
         let server = mac.server.clone();
@@ -936,6 +942,77 @@ fn conditions_during_the_test_are_in_the_report() {
         (Some(GB), Some(2 * GB))
     );
     assert_eq!(conditions.after.heat, Some(Heat::Fair));
+}
+
+#[test]
+fn other_programs_count_during_the_questions_about_the_speed() {
+    let desk = Desk::new(Dialect::LlamaServer);
+    let server = desk.control.llama_status().unwrap().pid.unwrap();
+    let part = Arc::new(Mutex::new(None));
+    // A second passes between two looks. In it, the server and the app work for one second
+    // together, and others for as many as the part says.
+    let time: Arc<Mutex<Work>> = Arc::default();
+    let (current, looked_in) = (part.clone(), Arc::new(Mutex::new(Vec::new())));
+    let looks = looked_in.clone();
+    let work = move || {
+        let part = *current.lock().unwrap();
+        looks.lock().unwrap().push(part);
+        let mut work = time.lock().unwrap();
+        let others = if part == Some(Part::LongText) { 5 } else { 1 };
+        work.at += SECOND;
+        work.all = Some(work.all.unwrap_or_default() + SECOND * (others + 1));
+        let used = work.all.unwrap();
+        let process = |pid, name: &str, used| Process {
+            pid,
+            started: 7,
+            name: name.into(),
+            used,
+        };
+        work.processes = vec![
+            process(server, "llama-server", work.at / 2),
+            process(std::process::id(), "this app", work.at / 2),
+            process(1, "compiler", (used - work.at) / 2),
+        ];
+        work.clone()
+    };
+    let options = desk.options();
+    let options = Options {
+        surroundings: options.surroundings.with_work(work),
+        ..options
+    };
+    let progress = |now| *part.lock().unwrap() = Some(now);
+    let report = desk
+        .control
+        .try_model(
+            &desk.entry,
+            &desk.model,
+            &options,
+            &Cancel::default(),
+            &progress,
+        )
+        .unwrap()
+        .unwrap();
+    // The busiest question counts, not the last one.
+    let load = report.conditions.others.clone().unwrap();
+    let busiest = load.busiest.clone().unwrap();
+    assert_eq!((load.percent, busiest.percent), (500, 250));
+    assert_eq!(busiest.name, "compiler");
+    assert_eq!(report.doubts(), [Doubt::Load(load)]);
+    let mut looked_in = looked_in.lock().unwrap().clone();
+    looked_in.dedup();
+    let speed = [Part::ShortText, Part::LongText, Part::NextQuestion];
+    assert_eq!(looked_in, speed.map(Some));
+
+    // Only the name is stored, and older results have nothing of this.
+    let mut line = serde_json::to_value(&report).unwrap();
+    let expected = json!({"percent": 500, "busiest": {"name": "compiler", "percent": 250}});
+    assert_eq!(line["conditions"]["others"], expected);
+    line["conditions"].as_object_mut().unwrap().remove("others");
+    let older: Report = serde_json::from_value(line).unwrap();
+    assert_eq!(
+        (older.conditions.others.as_ref(), older.doubts()),
+        (None, vec![])
+    );
 }
 
 #[test]

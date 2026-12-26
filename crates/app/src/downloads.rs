@@ -391,6 +391,18 @@ impl DownloadsState {
         active.first().map(|download| download.name.clone())
     }
 
+    /// Tells on any thread whether something is being loaded or checked at this moment. `None` if a
+    /// second copy of the app has the downloads.
+    pub fn activity(self) -> impl Fn() -> Option<bool> + Send + Sync + 'static {
+        let news = self.engine().map(|engine| engine.watch());
+        move || {
+            let state = news.as_ref()?.borrow();
+            let is_busy =
+                |download: &Download| matches!(Kind::of(download), Kind::Loading | Kind::Checking);
+            Some(state.downloads.iter().any(is_busy))
+        }
+    }
+
     /// Whether the end of the app would interrupt a change of the model list
     pub fn is_writing(self) -> bool {
         (self.is_writing)()

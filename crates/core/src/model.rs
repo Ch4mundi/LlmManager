@@ -147,6 +147,11 @@ impl Model {
         self.size_bytes + self.shared.iter().map(|file| file.size_bytes).sum::<u64>()
     }
 
+    /// Without the helpers. Those can come and go, or pass to another model of the same folder.
+    pub fn file_bytes(&self) -> u64 {
+        self.files.iter().map(|file| file.size_bytes).sum()
+    }
+
     /// Whether this version of the app can start it. Ollama models are only listed.
     pub fn can_start(&self) -> bool {
         self.source == Source::LmStudio && self.status == Status::Ready

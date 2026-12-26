@@ -18,7 +18,7 @@ use crate::models::{ModelsState, Step};
 use crate::window::{Question, WindowState};
 
 /// What the window says above everything else: the text and the buttons
-fn message(html: &str) -> Option<String> {
+pub fn message(html: &str) -> Option<String> {
     let (_, rest) = html.split_once(r#"aria-labelledby="window-question""#)?;
     // The next box is the one for messages about the settings.
     let (part, _) = rest.split_once(r#"<div role="status""#)?;
@@ -456,9 +456,12 @@ fn quitting_waits_for_a_load_that_was_cancelled() {
     both.app.choose(Click::Quit);
     both.app.click(EN.cancel_and_quit);
     both.wait_for_sidebar("Stopped");
-    assert!(both.app.html().contains(EN.quits_soon));
-    both.app
-        .wait_until(|app| app.orders().ends_with(&[Order::Quit]));
+    // On a busy Mac, LM Studio may be done with the load by now, and the app has quit already.
+    let has_quit = |app: &TestApp| app.orders().ends_with(&[Order::Quit]);
+    if !has_quit(&both.app) {
+        assert!(both.app.html().contains(EN.quits_soon));
+        both.app.wait_until(has_quit);
+    }
     let world = both.studio.world();
     let journal = world.journal.lock().unwrap().clone();
     let name = "llm-manager/gemma-4-26b";

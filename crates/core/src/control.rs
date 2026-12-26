@@ -16,7 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::http::{self, Answer};
-use crate::llama_server::{self, LlamaServer, Stopped};
+use crate::llama_server::{self, LlamaServer, Running, Stopped};
 use crate::lm_studio::{self, Instance, LmStudio, Wanted};
 use crate::lm_studio_names;
 use crate::memory::Estimate;
@@ -458,6 +458,27 @@ enum Room {
     Asks(Vec<Occupant>),
 }
 
+/// A start, and what is needed to take it back
+pub(crate) struct Started {
+    pub outcome: Outcome,
+    /// `None` if nothing was started, also because the model was there already
+    pub undo: Option<Undo>,
+}
+
+pub(crate) enum Undo {
+    LlamaServer(Running),
+    LmStudio { identifier: String, key: String },
+}
+
+impl From<Outcome> for Started {
+    fn from(outcome: Outcome) -> Self {
+        Self {
+            outcome,
+            undo: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Control {
     paths: Paths,
@@ -574,7 +595,42 @@ impl Control {
         cancel: &Cancel,
         progress: &dyn Fn(Phase),
     ) -> Result<Outcome, Failure> {
-        self.start_or_restart(plan.into(), false, agreed, cancel, progress)
+        self.start_to_undo(plan.into(), agreed, cancel, progress)
+            .map(|started| started.outcome)
+    }
+
+    /// The same for a start that will be taken back.
+    pub(crate) fn start_to_undo(
+        &self,
+        plan: Plan,
+        agreed: &[Occupant],
+        cancel: &Cancel,
+        progress: &dyn Fn(Phase),
+    ) -> Result<Started, Failure> {
+        self.start_or_restart(plan, false, agreed, cancel, progress)
+    }
+
+    /// Stops the model of a start, and selects the one that was selected before. What somebody else
+    /// has started or stopped in the meantime stays as it is, and nothing is started again.
+    pub(crate) fn take_back(&self, undo: &Undo) -> Result<(), Failure> {
+        let _lock = loop {
+            match self.lock() {
+                // Most likely a second copy of the app. When it is done, the model may be gone.
+                Err(failure) if failure.reason == Reason::Busy => {
+                    thread::sleep(self.lm_studio.timing().poll);
+                }
+                result => break result?,
+            }
+        };
+        match undo {
+            Undo::LlamaServer(running) => self.llama.take_back(running),
+            Undo::LmStudio { identifier, key } => match self.lm_studio.find(identifier) {
+                Some(instance) if instance.key.as_ref() == Some(key) => {
+                    self.lm_studio.unload(&instance)
+                }
+                _ => Ok(()),
+            },
+        }
     }
 
     /// The same, but also if the model already runs: after a change of its settings.
@@ -586,6 +642,7 @@ impl Control {
         progress: &dyn Fn(Phase),
     ) -> Result<Outcome, Failure> {
         self.start_or_restart(plan.into(), true, agreed, cancel, progress)
+            .map(|started| started.outcome)
     }
 
     fn start_or_restart(
@@ -595,7 +652,7 @@ impl Control {
         agreed: &[Occupant],
         cancel: &Cancel,
         progress: &dyn Fn(Phase),
-    ) -> Result<Outcome, Failure> {
+    ) -> Result<Started, Failure> {
         let mut lock = self.lock()?;
         let entry = plan.entry;
         match &entry.runner {
@@ -623,31 +680,35 @@ impl Control {
         agreed: &[Occupant],
         cancel: &Cancel,
         progress: &dyn Fn(Phase),
-    ) -> Result<Outcome, Failure> {
+    ) -> Result<Started, Failure> {
         // Everything that can be checked comes first, while the old model is still running.
         let entry = plan.entry;
         let Some(llama) = self.llama.check(entry, again)? else {
-            return Ok(Outcome::Ready);
+            return Ok(Outcome::Ready.into());
         };
         let status = Status {
             llama: Ok(llama),
             others: self.others(),
         };
         if let Some(outcome) = self.not_agreed(&status, plan, agreed) {
-            return Ok(outcome);
+            return Ok(outcome.into());
         }
         if self.wait_for_late_load(lock, cancel, progress)? {
-            return Ok(Outcome::Cancelled);
+            return Ok(Outcome::Cancelled.into());
         }
         match self.unload_all(agreed, progress)? {
-            Room::Asks(occupants) => return Ok(Outcome::Asks(occupants)),
+            Room::Asks(occupants) => return Ok(Outcome::Asks(occupants).into()),
             Room::Made => self.wait_for_memory(),
             Room::WasThere => {}
         }
         if cancel.is_cancelled() {
-            return Ok(Outcome::Cancelled);
+            return Ok(Outcome::Cancelled.into());
         }
-        self.llama.start_checked(entry, cancel, progress)
+        let (outcome, running) = self.llama.start_checked(entry, cancel, progress)?;
+        Ok(Started {
+            outcome,
+            undo: running.map(Undo::LlamaServer),
+        })
     }
 
     fn start_lm_studio(
@@ -658,7 +719,7 @@ impl Control {
         agreed: &[Occupant],
         cancel: &Cancel,
         progress: &dyn Fn(Phase),
-    ) -> Result<Outcome, Failure> {
+    ) -> Result<Started, Failure> {
         self.lm_studio.check()?;
         let status = || {
             Ok::<_, Failure>(Status {
@@ -669,34 +730,34 @@ impl Control {
         // Asked before LM Studio opens, which takes a while, and again when it says what is loaded.
         let before = status()?;
         if let Some(outcome) = self.not_agreed(&before, plan, agreed) {
-            return Ok(outcome);
+            return Ok(outcome.into());
         }
         let has_just_started = before.others.lm_studio == lm_studio::State::Closed;
         if has_just_started {
             progress(Phase::StartingLmStudio);
             if !self.lm_studio.start_server(cancel)? {
-                return Ok(Outcome::Cancelled);
+                return Ok(Outcome::Cancelled.into());
             }
             // Not the memory again: LM Studio itself needs some of it, and a question that only
             // appears after LM Studio has opened would come too late.
             if let Some(outcome) = self.not_agreed(&status()?, plan.entry.into(), agreed) {
-                return Ok(outcome);
+                return Ok(outcome.into());
             }
         }
         let loaded = self.lm_studio.look_up(&wanted, has_just_started, cancel)?;
         let Some(loaded) = loaded else {
-            return Ok(Outcome::Cancelled);
+            return Ok(Outcome::Cancelled.into());
         };
         if loaded.iter().any(|instance| wanted.is(instance)) {
-            return Ok(Outcome::Ready);
+            return Ok(Outcome::Ready.into());
         }
         if self.wait_for_late_load(lock, cancel, progress)? {
-            return Ok(Outcome::Cancelled);
+            return Ok(Outcome::Cancelled.into());
         }
 
         let room = self.unload_all(agreed, progress)?;
         if let Room::Asks(occupants) = room {
-            return Ok(Outcome::Asks(occupants));
+            return Ok(Outcome::Asks(occupants).into());
         }
         // Not the state from above: `llm-start` may have been used in the meantime.
         let llama = self.llama.status_or_stopped()?;
@@ -704,14 +765,14 @@ impl Control {
         if llama_runs {
             progress(Phase::StoppingOther);
             if self.llama.end()? == Stopped::Replaced {
-                return Ok(Outcome::TakenOver);
+                return Ok(Outcome::TakenOver.into());
             }
         }
         if llama_runs || room == Room::Made {
             self.wait_for_memory();
         }
         if cancel.is_cancelled() {
-            return Ok(Outcome::Cancelled);
+            return Ok(Outcome::Cancelled.into());
         }
 
         let keeps_lock = lock.for_child().map_err(system)?;
@@ -719,7 +780,12 @@ impl Control {
         if loading.may_appear {
             self.watch_for_late_load(lock, wanted.identifier)?;
         }
-        loading.result
+        let outcome = loading.result?;
+        let undo = (outcome == Outcome::Ready).then(|| Undo::LmStudio {
+            identifier: wanted.identifier.to_owned(),
+            key: wanted.key.to_owned(),
+        });
+        Ok(Started { outcome, undo })
     }
 
     /// Stops what the window shows. Never stops another program, and nothing in LM Studio that

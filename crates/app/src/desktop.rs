@@ -2,18 +2,19 @@
 //! can be decided without them is in [`crate::window`], [`crate::menu_bar`] and
 //! [`crate::app_menu`], which tests can reach.
 
-use std::cell::Cell;
-use std::rc::Rc;
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use dioxus::core::spawn_forever;
 use dioxus::desktop::tao::event::{Event, WindowEvent};
 use dioxus::desktop::trayicon::{MouseButtonState, TrayIconEvent};
 use dioxus::desktop::{
-    DesktopContext, WindowCloseBehaviour, use_muda_event_handler, use_tray_icon_event_handler,
-    use_wry_event_handler,
+    DesktopContext, DesktopService, WindowCloseBehaviour, use_muda_event_handler,
+    use_tray_icon_event_handler, use_wry_event_handler,
 };
 use dioxus::prelude::*;
+use dispatch2::{DispatchQueue, DispatchTime};
 use tokio::time::sleep;
 
 use crate::App;
@@ -25,10 +26,19 @@ use crate::models::ModelsState;
 use crate::server::ServerState;
 use crate::state::AppState;
 use crate::status::MemoryState;
+use crate::tests_state::TestsState;
 use crate::window::{Order, Window, WindowState};
 
 /// How long macOS shows a window leaving its full screen
 const LEAVING_FULL_SCREEN: Duration = Duration::from_secs(1);
+
+/// How often the page is woken up even if nothing happens
+const WAKE_EVERY: Duration = Duration::from_secs(10);
+
+thread_local! {
+    /// The window for the timer in [`keep_page_awake`]
+    static WINDOW: RefCell<Weak<DesktopService>> = const { RefCell::new(Weak::new()) };
+}
 
 /// The app in its real window
 #[component]
@@ -84,6 +94,26 @@ fn wake_page(desktop: &DesktopContext) {
     }
 }
 
+/// Being woken up once is not always enough: on a busy Mac, the page can fall asleep again before it
+/// has confirmed the drawing. Then no task of the app runs, so nothing happens any more that would
+/// wake it the next time, and the menu would stand still until somebody opens it. So this timer
+/// belongs to macOS and not to Dioxus.
+fn keep_page_awake() {
+    let Ok(next) = DispatchTime::try_from(WAKE_EVERY) else {
+        return;
+    };
+    let timer = DispatchQueue::main().after(next, || {
+        // Without a window, the app is about to end.
+        if let Some(desktop) = WINDOW.with_borrow(Weak::upgrade) {
+            wake_page(&desktop);
+            keep_page_awake();
+        }
+    });
+    if timer.is_err() {
+        error!("no timer, so the menu can stand still while the window is closed");
+    }
+}
+
 /// Draws nothing in the window. Both menus always show what the window shows.
 #[component]
 fn Menus() -> Element {
@@ -92,12 +122,14 @@ fn Menus() -> Element {
     let models = use_context::<ModelsState>();
     let memory = use_context::<MemoryState>();
     let downloads = use_context::<DownloadsState>();
+    let tests = use_context::<TestsState>();
     let mut window = use_context::<WindowState>();
     let desktop = dioxus::desktop::use_window();
 
     // Only announce a change if there is one, so an open menu is left alone.
     let app_rows = use_memo(move || app_menu::describe(app.texts(), (window.is_open)()));
-    let in_bar = use_memo(move || menu_bar::describe(app, server, models, memory, downloads));
+    let in_bar =
+        use_memo(move || menu_bar::describe(app, server, models, memory, downloads, tests));
 
     let mut app_menu = use_hook(|| {
         // Until now there was the menu of Dioxus. If this one fails, it stays, and its "Quit" works.
@@ -117,6 +149,8 @@ fn Menus() -> Element {
         window.has_icon.set(icon.peek().is_some());
         // From now on, the handler below decides. Before, there was no way back to a hidden window.
         desktop.set_close_behavior(WindowCloseBehaviour::WindowHides);
+        WINDOW.set(Rc::downgrade(&desktop));
+        keep_page_awake();
     });
 
     use_shown(app_rows, move |rows| {
@@ -193,7 +227,10 @@ fn Menus() -> Element {
         Event::Reopen { .. } => window.open(),
         // macOS ends the app without asking it: "Quit" in the Dock, or the user logs out. The process
         // is over right after this. If the app has quit by itself, nothing is left to do here.
-        Event::LoopDestroyed => downloads.end(),
+        Event::LoopDestroyed => {
+            downloads.end();
+            tests.end();
+        }
         _ => {}
     });
     use_steps(window);

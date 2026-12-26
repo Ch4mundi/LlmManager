@@ -402,9 +402,12 @@ fn sync_port(world: &Arc<Mutex<World>>) {
 /// a test is closed most of the time.
 pub fn free_port() -> u16 {
     static NEXT: AtomicU16 = AtomicU16::new(0);
+    // Test runs that start together have ids next to each other, and need more than 100 ports each.
+    // This way, there are at least 1,500 between any nine of them.
+    let first = (std::process::id() * 37 % 200) as u16 * 100;
     loop {
         let offset = NEXT.fetch_add(1, Ordering::Relaxed);
-        let port = 20_000 + (std::process::id() as u16 % 200) * 100 + offset;
+        let port = 20_000 + first + offset;
         if TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok() {
             return port;
         }

@@ -182,7 +182,9 @@ enum Health {
 
 /// How waiting for a new server ended.
 enum Ended {
-    Ready,
+    Ready {
+        pid: u32,
+    },
     Cancelled,
     /// Somebody else started another server. Everything belongs to them now.
     TakenOver,
@@ -198,6 +200,12 @@ pub(crate) enum Stopped {
     Gone,
     /// It is gone, but somebody else has started a new one.
     Replaced,
+}
+
+/// A server that was just started, with what is needed to take the start back
+pub(crate) struct Running {
+    pid: u32,
+    selection: Selection,
 }
 
 #[derive(Debug, Clone)]
@@ -324,7 +332,10 @@ impl LlamaServer {
     ) -> Result<Outcome, Failure> {
         let _lock = control::lock(&self.paths)?;
         match self.check(entry, false)? {
-            Some(_) => self.start_checked(entry, cancel, progress),
+            Some(_) => {
+                let (outcome, _) = self.start_checked(entry, cancel, progress)?;
+                Ok(outcome)
+            }
             None => Ok(Outcome::Ready),
         }
     }
@@ -349,13 +360,14 @@ impl LlamaServer {
     /// Starts the model of `entry` and waits until it is ready. Whatever ran before is stopped.
     ///
     /// After an error or a cancellation nothing is left running, and `selected` has its former
-    /// value, unless somebody else has changed something in the meantime.
+    /// value, unless somebody else has changed something in the meantime. The second part of the
+    /// result is there if the model is ready.
     pub(crate) fn start_checked(
         &self,
         entry: &Entry,
         cancel: &Cancel,
         progress: &dyn Fn(Phase),
-    ) -> Result<Outcome, Failure> {
+    ) -> Result<(Outcome, Option<Running>), Failure> {
         let agent = self.agent()?;
         // Not the one of the check: making room for the model may have taken a while.
         let status = self.status()?;
@@ -368,12 +380,12 @@ impl LlamaServer {
         if status.pid.is_some() || status.state == State::Crashed {
             progress(Phase::StoppingOther);
             if self.end_process(&agent, status.state == State::Crashed)? == Stopped::Replaced {
-                return Ok(Outcome::TakenOver);
+                return Ok((Outcome::TakenOver, None));
             }
             self.wait_for_port()?;
         }
         if let Some(outcome) = self.wait_for_launchd(&agent, cancel, progress)? {
-            return Ok(outcome);
+            return Ok((outcome, None));
         }
 
         let selection = Selection::write(self.paths.selected_file(), &entry.key)
@@ -382,8 +394,10 @@ impl LlamaServer {
             .launch(&agent, entry, &selection, cancel, progress)
             .unwrap_or_else(Ended::Failed);
         let (result, crashed) = match ended {
-            Ended::Ready => return Ok(Outcome::Ready),
-            Ended::TakenOver => return Ok(Outcome::TakenOver),
+            Ended::Ready { pid } => {
+                return Ok((Outcome::Ready, Some(Running { pid, selection })));
+            }
+            Ended::TakenOver => return Ok((Outcome::TakenOver, None)),
             Ended::StoppedOutside => (Ok(Outcome::TakenOver), false),
             Ended::Cancelled => (Ok(Outcome::Cancelled), false),
             Ended::Failed(failure) => (Err(failure), false),
@@ -393,13 +407,37 @@ impl LlamaServer {
         progress(Phase::CleaningUp);
         if !selection.is_ours() {
             // The next server is already the one of somebody else.
-            return result.map(|_| Outcome::TakenOver);
+            return result.map(|_| (Outcome::TakenOver, None));
         }
         let stopped = self.end_process(&agent, crashed);
         let restored = selection.restore();
         stopped?;
         restored.map_err(|error| Reason::NotSelected(error.to_string()))?;
-        result
+        result.map(|outcome| (outcome, None))
+    }
+
+    /// Stops the server that a start has left running, and selects the model from before. Whatever
+    /// somebody else has started or selected in the meantime is left alone.
+    pub(crate) fn take_back(&self, running: &Running) -> Result<(), Failure> {
+        let selection = &running.selection;
+        if !selection.is_ours() {
+            return Ok(());
+        }
+        let agent = self.agent()?;
+        let service = self.service(&agent)?;
+        // After a crash, launchd itself has started the server again.
+        let has_crashed = service.has_crashed();
+        if service.pid.is_some_and(|pid| pid != running.pid) && !has_crashed {
+            return Ok(());
+        }
+        let stopped = self.end_process(&agent, service.pid.is_none() && has_crashed);
+        if let Ok(Stopped::Replaced) = stopped {
+            return Ok(());
+        }
+        let restored = selection.restore();
+        stopped?;
+        restored.map_err(|error| Reason::NotSelected(error.to_string()))?;
+        Ok(())
     }
 
     #[cfg(test)]
@@ -487,8 +525,9 @@ impl LlamaServer {
                 match self.alias()? {
                     Some(alias) if alias == entry.alias => {
                         // The answer is only worth something if the process is still the same.
-                        if self.service(agent)?.pid == pid {
-                            return Ok(Ended::Ready);
+                        let now = self.service(agent)?.pid;
+                        if let Some(pid) = now.filter(|_| now == pid) {
+                            return Ok(Ended::Ready { pid });
                         }
                     }
                     Some(alias) => {
@@ -1341,8 +1380,11 @@ pub(crate) mod tests {
             let failure = mac.start("small").unwrap_err();
             assert_eq!(failure.reason, Reason::OutOfMemory);
             // launchd has brought it back once, and it was stopped before the next crash.
-            assert_eq!(mac.fake.world().starts, 2, "{:?}", mac.calls());
-            assert_eq!(mac.calls().last().unwrap(), "kill SIGTERM");
+            // Not in one statement: the calls would wait for the world, which it still holds.
+            let starts = mac.fake.world().starts;
+            let calls = mac.calls();
+            assert_eq!(starts, 2, "{calls:?}");
+            assert_eq!(calls.last().unwrap(), "kill SIGTERM");
             mac.assert_clean();
         }
         let mac = Mac::new();

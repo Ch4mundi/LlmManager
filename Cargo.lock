@@ -2517,7 +2517,9 @@ version = "0.1.0"
 dependencies = [
  "dioxus",
  "dioxus-ssr",
+ "dispatch2",
  "llm-core",
+ "serde_json",
  "sha2 0.11.3",
  "tempfile",
  "tokio",

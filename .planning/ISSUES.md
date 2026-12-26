@@ -124,8 +124,45 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Impact:** Medium (a comparison of two single runs can name the wrong model as faster)
 - **Effort:** Medium
 - **Suggested phase:** 4 (04-02 records how busy other programs are; 04-03 must not call a model faster because of a single run)
+- **Since 04-02:** every result has the load of other programs. The first test with it was as fast as the best ones before (42 % of one core used by others), so the reason is still unknown
+
+### ISS-033: After a crash of the app during a test, its model stays loaded
+- **Discovered:** Phase 4 Plan 2 (2026-12-26)
+- **Type:** Robustness
+- **Description:** If the app is killed or the power fails during a test, the model that it has started goes on running, and `selected` stays on it. The app shows the model with its stop button at the next start, but nobody puts the last used model back. A note on the disk about the test would be enough to do it then
+- **Impact:** Low
+- **Effort:** Quick
+- **Suggested phase:** 5 or Future
+
+### ISS-034: LM Studio stays open after a test that had to open it
+- **Discovered:** Phase 4 Plan 2 (2026-12-26)
+- **Type:** UX
+- **Description:** The model is unloaded, but the app LM Studio itself goes on running, as after a normal start and stop. A test should leave nothing behind
+- **Impact:** Low
+- **Effort:** Quick
+- **Suggested phase:** Future
+
+### ISS-035: Two tests of the code depend on time
+- **Discovered:** Phase 4 Plan 2 (2026-12-26)
+- **Type:** Maintenance
+- **Description:** `a_restarted_app_knows_the_cancelled_load` fails sometimes if four test programs run at once, also before 04-02. `lm_studio_only_opens_for_a_start` failed once in a normal run (LM Studio did not count as closed) and not again in 300 runs alone and 10 full runs. Perhaps another test had got the same port. `quitting_waits_for_a_load_that_was_cancelled` looked the same and was a real bug (ISS-032), so these deserve a look too
+- **Impact:** Low
+- **Effort:** Quick
+- **Suggested phase:** 5
 
 ## Closed Enhancements
+
+### ISS-031: The menu bar could stand still with a hidden window
+- **Discovered:** Phase 4 Plan 2 (2026-12-26)
+- **Type:** Bug
+- **Description:** On a very busy Mac, the page of a hidden window could fall asleep before it had confirmed the last drawing. Then no task of the app ran any more until somebody opened the window
+- **Closed:** 2026-12-26 in 04-02. A timer of macOS wakes the page every 10 s
+
+### ISS-032: The app sometimes stayed open after "Cancel loading and quit"
+- **Discovered:** Phase 4 Plan 2 (2026-12-26)
+- **Type:** Bug
+- **Description:** Only for models in LM Studio, if the cancelled load was cleaned up just before the app decided to quit
+- **Closed:** 2026-12-26 in 04-02. The app looks again after such a load, before it decides
 
 ### ISS-016: The menu of the icon stood still in the finished app
 - **Discovered:** Phase 2 Plan 5 Task 3 (2026-12-24), as "Once, a click on Stop arrived although nothing was running"

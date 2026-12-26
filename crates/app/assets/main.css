@@ -1032,6 +1032,11 @@ fieldset .hint {
   margin-left: auto;
 }
 
+/* Always there for screen readers, but without a gap of its own */
+.test-note:empty {
+  margin-top: -8px;
+}
+
 .question {
   display: grid;
   gap: 10px;
@@ -1272,6 +1277,33 @@ fieldset .hint {
 .facts dd {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+/* The result of a test: the words, and below them the numbers */
+.last-test .in-numbers {
+  display: block;
+}
+
+.last-test .harm {
+  padding: 8px 10px;
+  border: 1px solid var(--too-big);
+  border-radius: 8px;
+  font-weight: 500;
+}
+
+.failed ul {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.failed li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 3px;
 }
 
 /* The name is above, so the address fits into one line. */

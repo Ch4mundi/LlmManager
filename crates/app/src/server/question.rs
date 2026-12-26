@@ -3,13 +3,14 @@
 //! answer twice.
 
 use dioxus::prelude::*;
-use llm_core::control::Occupant;
+use llm_core::control::{Occupant, Target};
 use llm_core::i18n::Language;
 use llm_core::lm_studio::Instance;
 
 use super::{Place, ServerState, Wish, focus, focus_on};
 use crate::state::AppState;
 use crate::status::Front;
+use crate::tests_state::{Next, TestWish, TestsState};
 
 /// What needs a yes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,6 +19,14 @@ pub enum Consent {
     Start(Wish, Vec<Occupant>),
     /// The user has clicked "Stop" for a model that the app has not loaded.
     Unload(Instance),
+    /// The same as for a start, for a model that is going to be tested
+    Test(Box<TestWish>, Vec<Occupant>),
+    /// The test of `tested` would have to end first. `name`: what starts or stops then
+    EndTest {
+        tested: String,
+        name: Option<String>,
+        next: Next,
+    },
 }
 
 /// Above the list of models, because it can appear a minute after the click, when the details of
@@ -25,8 +34,9 @@ pub enum Consent {
 #[component]
 pub fn ServerQuestion() -> Element {
     let state = use_context::<AppState>();
-    let (language, texts) = (state.language(), state.texts());
+    let language = state.language();
     let server = use_context::<ServerState>();
+    let tests = use_context::<TestsState>();
     let mut consent = server.consent;
     let mut place: Place = use_signal(|| None);
 
@@ -41,7 +51,7 @@ pub fn ServerQuestion() -> Element {
     rsx! {
         // Gets the keyboard focus when the question disappears.
         div { tabindex: "-1", onmounted: move |event| place.set(Some(event.data())),
-            if let Some(Asked { lines, question, yes }) = asked {
+            if let Some(Asked { lines, question, no, yes }) = asked {
                 div {
                     class: "notice question",
                     role: "group",
@@ -78,7 +88,7 @@ pub fn ServerQuestion() -> Element {
                                 focus(place);
                                 consent.set(None);
                             },
-                            {texts.cancel}
+                            {no}
                         }
                         button {
                             r#type: "button",
@@ -86,7 +96,7 @@ pub fn ServerQuestion() -> Element {
                             tabindex: "0",
                             onclick: move |_| {
                                 focus(place);
-                                server.agree();
+                                tests.agree();
                             },
                             {yes}
                         }
@@ -102,6 +112,8 @@ struct Asked {
     /// What is in the way, one sentence for each
     lines: Vec<String>,
     question: String,
+    /// The button that changes nothing
+    no: &'static str,
     /// The button that agrees
     yes: &'static str,
 }
@@ -112,32 +124,20 @@ fn describe(asked: &Consent, language: Language, port: u16) -> Asked {
         Consent::Unload(instance) => Asked {
             lines: Vec::new(),
             question: (texts.unload_foreign_question)(&with_size(instance, language)),
+            no: texts.cancel,
             yes: texts.unload,
         },
         Consent::Start(wish, occupants) => {
             let key = &wish.entry.key;
-            let unloads = |occupant: &&Occupant| matches!(occupant, Occupant::LmStudio(_));
-            let count = occupants.iter().filter(unloads).count();
-            let mut lines: Vec<&Occupant> = occupants.iter().collect();
-            lines.sort_by_key(|occupant| match occupant {
-                // The same subject as the model that is too big, which comes before all of them
-                Occupant::OtherApps(_) => 0,
-                Occupant::Ollama(_) | Occupant::OtherProgram | Occupant::Unclear(_) => 1,
-                // Next to the question, which says "it"
-                Occupant::LmStudio(_) => 2,
-            });
-            let too_big = wish.too_big.map(|limit| {
-                let need = language.estimate(wish.need);
-                (texts.too_big_question)(&need, &language.size(limit.bytes))
-            });
-            let lines = lines.into_iter().map(|o| sentence(o, language, port));
+            let count = loaded_in_lm_studio(occupants);
             Asked {
-                lines: too_big.into_iter().chain(lines).collect(),
+                lines: in_the_way(wish, occupants, language, port),
                 question: if count > 0 {
                     (texts.unload_question)(count, key)
                 } else {
                     (texts.start_anyway_question)(key)
                 },
+                no: texts.cancel,
                 yes: if count > 0 {
                     texts.unload_and_start
                 } else {
@@ -145,7 +145,80 @@ fn describe(asked: &Consent, language: Language, port: u16) -> Asked {
                 },
             }
         }
+        Consent::Test(wish, occupants) => {
+            let key = &wish.wish.entry.key;
+            let count = loaded_in_lm_studio(occupants);
+            let mut lines = in_the_way(&wish.wish, occupants, language, port);
+            let replaced = wish.replaces.iter();
+            lines.extend(replaced.map(|other| (texts.stopped_for_test)(other)));
+            if count > 0 {
+                lines.push(texts.not_loaded_again.to_owned());
+            }
+            Asked {
+                lines,
+                question: if count > 0 {
+                    (texts.unload_and_test_question)(count, key)
+                } else {
+                    (texts.test_anyway_question)(key)
+                },
+                no: texts.cancel,
+                yes: if count > 0 {
+                    texts.unload_and_test
+                } else {
+                    texts.test_anyway
+                },
+            }
+        }
+        Consent::EndTest { tested, name, next } => {
+            let name = name.as_deref().unwrap_or(texts.the_model);
+            let (question, yes) = match next {
+                Next::Start(_) => (
+                    (texts.end_test_and_start_question)(name),
+                    texts.end_test_and_start,
+                ),
+                // One question is enough for both.
+                Next::Stop(Target::LmStudio { instance, .. }) if !instance.is_own() => (
+                    (texts.unload_foreign_question)(&with_size(instance, language)),
+                    texts.end_test_and_stop,
+                ),
+                Next::Stop(_) => (
+                    (texts.end_test_and_stop_question)(name),
+                    texts.end_test_and_stop,
+                ),
+            };
+            Asked {
+                lines: vec![(texts.is_being_tested)(tested)],
+                question,
+                // "Cancel" next to "Cancel test" would be a riddle.
+                no: texts.keep_testing,
+                yes,
+            }
+        }
     }
+}
+
+/// Number of models that have to be unloaded there
+fn loaded_in_lm_studio(occupants: &[Occupant]) -> usize {
+    let unloads = |occupant: &&Occupant| matches!(occupant, Occupant::LmStudio(_));
+    occupants.iter().filter(unloads).count()
+}
+
+/// One sentence for everything that speaks against the start
+fn in_the_way(wish: &Wish, occupants: &[Occupant], language: Language, port: u16) -> Vec<String> {
+    let mut sorted: Vec<&Occupant> = occupants.iter().collect();
+    sorted.sort_by_key(|occupant| match occupant {
+        // The same subject as the model that is too big, which comes before all of them
+        Occupant::OtherApps(_) => 0,
+        Occupant::Ollama(_) | Occupant::OtherProgram | Occupant::Unclear(_) => 1,
+        // Next to the question, which says "it"
+        Occupant::LmStudio(_) => 2,
+    });
+    let too_big = wish.too_big.map(|limit| {
+        let need = language.estimate(wish.need);
+        (language.texts().too_big_question)(&need, &language.size(limit.bytes))
+    });
+    let sentences = sorted.into_iter().map(|o| sentence(o, language, port));
+    too_big.into_iter().chain(sentences).collect()
 }
 
 fn with_size(instance: &Instance, language: Language) -> String {

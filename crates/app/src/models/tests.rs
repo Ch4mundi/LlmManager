@@ -14,7 +14,7 @@ use llm_core::paths::Paths;
 use llm_core::scan::scan;
 
 use super::ModelsState;
-use crate::testing::{TestApp, TestHome, read, shows, text_of, with_values};
+use crate::testing::{TestApp, TestHome, read, shows, text_of, write_page};
 
 const GB: u64 = 1_000_000_000;
 const QWEN: &str = "lmstudio:unsloth/Qwen-GGUF/Qwen-Q4_K_M.gguf";
@@ -474,20 +474,7 @@ fn preview() {
     fs::copy(list, real.zsh_list()).unwrap();
 
     for language in Language::ALL {
-        let write = |name: &str, html: &str| {
-            let html = with_values(html);
-            for (mode, media) in [("light", "not all"), ("dark", "all")] {
-                let css = crate::CSS
-                    .replace("(prefers-color-scheme: dark)", media)
-                    .replace("color-scheme: light dark", &format!("color-scheme: {mode}"));
-                let code = language.code();
-                let page = format!(
-                    "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>{name}</title>\
-                     <style>{css}</style></head><body><div id=\"main\">{html}</div></body></html>"
-                );
-                fs::write(folder.join(format!("{name}-{code}-{mode}.html")), page).unwrap();
-            }
-        };
+        let write = |name: &str, html: &str| write_page(&folder, name, language, html);
 
         let mut app = TestApp::start(&real, language);
         write("01-searching", &app.html());

@@ -10,6 +10,7 @@ use llm_core::zsh_sync;
 use super::state::{ListState, ModelsState};
 use crate::server::{Activity, Elapsed, EndButton, Host, Place, ServerState, View, Wish, focus};
 use crate::state::AppState;
+use crate::tests_state::{TestNote, TestPanel, TestsState};
 
 #[component]
 pub fn Controls(id: String) -> Element {
@@ -17,7 +18,14 @@ pub fn Controls(id: String) -> Element {
     let (language, texts) = (state.language(), state.texts());
     let server = use_context::<ServerState>();
     let models = use_context::<ModelsState>();
+    let tests = use_context::<TestsState>();
     let mut place: Place = use_signal(|| None);
+    // Not the whole test, which changes with every step
+    let tested = use_memo(move || {
+        let test = server.test.read();
+        let test = test.as_ref()?;
+        Some((test.model_id.clone(), test.key.clone()))
+    });
 
     let overview = models.overview.read();
     let list = models.list.read();
@@ -65,8 +73,16 @@ pub fn Controls(id: String) -> Element {
         let state = look.as_ref().map(|look| &look.state);
         state == Some(&zsh_sync::State::Same)
     };
+    let tested = tested();
+    let is_tested = tested.as_ref().is_some_and(|(model, _)| *model == id);
+    // The test starts it, or has started it.
+    let is_test_of = |candidate: &&Candidate| {
+        let mut key = tested.iter().map(|(_, key)| key);
+        key.any(|key| *key == candidate.entry.key)
+    };
     let others: Vec<_> = candidates
         .iter()
+        .filter(|candidate| !is_test_of(candidate))
         .filter(|candidate| {
             !mine.iter().any(|view| candidate.is_running(view))
                 || can_restart && is_outdated(candidate)
@@ -98,6 +114,20 @@ pub fn Controls(id: String) -> Element {
         Format::Mlx => Some(texts.name_comes_later),
     };
     let needs_port = others.iter().any(|candidate| !candidate.is_lm_studio());
+
+    let can_test_now = |candidate: &Candidate| {
+        // Whoever has started it waits for it, and so does the test.
+        let mut own = mine.iter().filter(|view| candidate.is_running(view));
+        let is_loading = own.any(|view| view.activity == Activity::Loading);
+        tested.is_none() && can_start_now(candidate) && !is_loading
+    };
+    let minutes = tests.results.read().usual_seconds(model);
+    let minutes = minutes.map(|seconds| (seconds / 60.0).round().max(1.0) as u64);
+    let about_test = if mine.iter().any(|view| view.runs()) {
+        texts.test_takes_turns
+    } else {
+        texts.test_starts_model
+    };
 
     rsx! {
         div {
@@ -143,7 +173,11 @@ pub fn Controls(id: String) -> Element {
             if let Some(why) = cannot_start {
                 p { class: "hint", {why} }
             }
-            if !others.is_empty() {
+            if is_tested {
+                TestPanel { near: place }
+            }
+            TestNote { id: id.clone(), near: place }
+            if !others.is_empty() || !is_tested && !candidates.is_empty() {
                 div { class: "buttons",
                     for candidate in &others {
                         button {
@@ -179,6 +213,36 @@ pub fn Controls(id: String) -> Element {
                             }
                         }
                     }
+                    for candidate in candidates.iter().filter(|_| !is_tested) {
+                        button {
+                            key: "test {candidate.entry.key}",
+                            r#type: "button",
+                            class: "button test-button",
+                            tabindex: "0",
+                            disabled: !can_test_now(candidate),
+                            onclick: {
+                                let wish = Wish::new(
+                                    candidate.entry.clone(),
+                                    judged(&candidate.entry),
+                                );
+                                let model = model.clone();
+                                move |_| {
+                                    focus(place);
+                                    tests.start(tests.wish(wish.clone(), model.clone()));
+                                }
+                            },
+                            if entries > 1 {
+                                {(texts.test_key)(&candidate.entry.key)}
+                            } else {
+                                {texts.test}
+                            }
+                        }
+                    }
+                }
+                if let Some((_, key)) = tested.as_ref().filter(|_| !is_tested) {
+                    p { class: "hint about-test", {(texts.test_is_first)(key)} }
+                } else if candidates.iter().any(can_test_now) {
+                    p { class: "hint about-test", {(texts.test_takes)(minutes)} " " {about_test} }
                 }
                 if let Some(hint) = context_hint.filter(|_| !is_in_lm_studio) {
                     p { class: "hint", {hint} }

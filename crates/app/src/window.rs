@@ -17,6 +17,7 @@ use crate::menu::Action;
 use crate::models::ModelsState;
 use crate::server::{Action as Running, End, Place, ServerState, Views, focus, focus_on};
 use crate::state::{AppState, Screen, signal, value};
+use crate::tests_state::TestsState;
 
 /// Tells whether anybody can see the window. WebKit also counts a window that is completely
 /// covered as hidden. The focus is a second way out, so the app never stays blind.
@@ -59,6 +60,8 @@ pub enum Question {
     Unsaved,
     /// The app is starting the model with this key.
     Loading(String),
+    /// The model with this key is being tested.
+    Testing(String),
     /// This version of a model is being downloaded.
     Downloading(String),
     /// This model would go on running. `None` if it has no name.
@@ -69,6 +72,7 @@ pub enum Question {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Leaving {
     discards_changes: bool,
+    ends_test: bool,
     pauses_downloads: bool,
     /// What happens to the model that is starting
     start: Option<Start>,
@@ -106,6 +110,7 @@ pub struct WindowState {
     server: ServerState,
     models: ModelsState,
     downloads: DownloadsState,
+    tests: TestsState,
     pub is_open: Signal<bool>,
     /// What the page says: the window can also be in the Dock or behind another one.
     is_shown: Signal<bool>,
@@ -125,6 +130,7 @@ impl WindowState {
         server: ServerState,
         models: ModelsState,
         downloads: DownloadsState,
+        tests: TestsState,
     ) -> Self {
         Self {
             window: value(window),
@@ -132,6 +138,7 @@ impl WindowState {
             server,
             models,
             downloads,
+            tests,
             is_open: signal(true),
             is_shown: signal(true),
             has_icon: signal(false),
@@ -158,6 +165,11 @@ impl WindowState {
         use_memo(move || (self.is_open)() && is_shown()).into()
     }
 
+    /// The same for this moment. Nothing is drawn again when it changes.
+    pub fn is_seen(self) -> bool {
+        *self.is_open.peek() && *self.is_shown.peek()
+    }
+
     /// Goes on with quitting when something has ended, and opens the window when a start or stop
     /// needs an answer.
     pub fn use_followers(self) {
@@ -166,9 +178,11 @@ impl WindowState {
             let downloads = self.downloads;
             (downloads.active_name(), downloads.is_writing())
         });
+        // Not every step of it
+        let test = use_memo(move || self.is_tested());
         use_effect(move || {
             // Everything that `proceed` depends on. It must not be run again by its own changes.
-            let _ = (self.leaving.read(), self.server.action.read());
+            let _ = (self.leaving.read(), self.server.action.read(), test.read());
             let _ = (self.server.seen.read(), self.server.others.read());
             let _ = (self.models.editing.form.read(), self.question.read());
             let _ = (self.models.editing.is_busy(), downloads.read());
@@ -195,6 +209,13 @@ impl WindowState {
         // Not while the value is borrowed: an order can lead to the next event at once.
         let window = self.window.peek().clone();
         (window.0)(order);
+    }
+
+    /// Key of the model that is tested, and whether the test is about to end
+    fn is_tested(self) -> Option<(String, bool)> {
+        let test = self.server.test.read();
+        let test = test.as_ref()?;
+        Some((test.key.clone(), test.is_ending()))
     }
 
     fn views(self) -> Views {
@@ -347,6 +368,12 @@ impl WindowState {
             return Step::Ask(Question::Unsaved);
         }
 
+        let test = self.is_tested();
+        if let Some((key, false)) = &test
+            && !leaving.ends_test
+        {
+            return Step::Ask(Question::Testing(key.clone()));
+        }
         let starting = match self.server.action.read().as_ref() {
             None => None,
             Some(Running::Stop(_)) => return Step::Wait,
@@ -364,17 +391,18 @@ impl WindowState {
         {
             return Step::Ask(Question::Downloading(name));
         }
-        if starting.is_some() {
+        if starting.is_some() || test.is_some() {
             return Step::Wait;
         }
-        let has_acted = leaving.start.is_some() || leaving.has_stopped;
+        let has_acted = leaving.start.is_some() || leaving.has_stopped || leaving.ends_test;
         let is_unhappy =
             self.server.problem.peek().is_some() || self.server.consent.peek().is_some();
         if has_acted && is_unhappy {
             return Step::Stay;
         }
-        // Without the app, nobody would unload the model.
-        if self.server.control().late_load_left().is_some() {
+        // Without the app, nobody would unload the model. Afterwards, the app has to look again first,
+        // or it would ask what to do with a model that is gone.
+        if *self.is_waiting.peek() || self.server.may_show_late_load() {
             return Step::WaitForLateLoad;
         }
 
@@ -411,13 +439,15 @@ impl WindowState {
             Question::StaysInMenuBar => true,
             Question::Downloading(_) => downloading.as_ref() == Some(question),
             Question::Unsaved => self.models.editing.is_unsaved(),
+            Question::Testing(key) => self.is_tested() == Some((key.clone(), false)),
             Question::Loading(key) => is_starting(key),
             Question::Stays(_) => running.as_ref() == Some(question),
         };
         if is_valid {
             return;
         }
-        if matches!(question, Question::Loading(_)) && running.is_some() {
+        let was_busy = matches!(question, Question::Loading(_) | Question::Testing(_));
+        if was_busy && running.is_some() {
             return self.question.set(running);
         }
         // The next one of the queue
@@ -435,7 +465,16 @@ impl WindowState {
         info!("LM Studio may still finish a load that was cancelled");
         // Not `spawn`: this is no task of the component that happens to be active.
         spawn_forever(async move {
-            sleep(LATE_LOAD_POLL).await;
+            loop {
+                sleep(LATE_LOAD_POLL).await;
+                if self.leaving.peek().is_none() {
+                    break;
+                }
+                if self.server.control().late_load_left().is_none() {
+                    self.server.refresh().await;
+                    break;
+                }
+            }
             self.is_waiting.set(false);
             self.proceed();
         });
@@ -450,9 +489,7 @@ impl WindowState {
                 Some(End::Stop(target)) => {
                     self.is_from_menu.set(true);
                     self.server.stop(target);
-                    // The question whether to unload a model of somebody else is there at once.
-                    let asks = self.server.consent.peek().is_some();
-                    self.follow(asks, self.server.action.peek().is_some());
+                    self.follow_now();
                 }
                 Some(End::Cancel) => self.server.cancel(),
                 None => info!("nothing to stop"),
@@ -462,6 +499,12 @@ impl WindowState {
             Action::Downloads => {
                 self.go_to(Screen::Find);
                 self.open();
+            }
+            Action::Test => {
+                if let Some(id) = self.tests.model_id() {
+                    self.models.select(&id);
+                }
+                self.show_models();
             }
             Action::Settings => {
                 self.go_to(Screen::Settings);
@@ -485,6 +528,13 @@ impl WindowState {
         }
         self.is_from_menu.set(true);
         self.server.start(wish);
+        self.follow_now();
+    }
+
+    /// Some questions are there at once: whether to unload a model of somebody else, or to end a test.
+    fn follow_now(self) {
+        let asks = self.server.consent.peek().is_some();
+        self.follow(asks, self.server.action.peek().is_some());
     }
 }
 
@@ -530,6 +580,16 @@ fn message(
                     window.agree(|leaving| leaving.start = Some(Start::Cancel));
                 }),
                 (texts.quit_when_ready, WindowState::finish_start),
+            ],
+        ),
+        (Some(Question::Testing(key)), _) => (
+            (texts.quit_while_testing)(key),
+            vec![
+                stay,
+                (texts.end_test_and_quit, |window| {
+                    window.tests.cancel();
+                    window.agree(|leaving| leaving.ends_test = true);
+                }),
             ],
         ),
         (Some(Question::Downloading(name)), _) => (

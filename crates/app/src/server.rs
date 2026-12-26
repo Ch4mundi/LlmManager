@@ -29,12 +29,13 @@ use tokio::sync::mpsc::unbounded_channel;
 use tokio::task::{JoinError, spawn_blocking};
 use tokio::time::{sleep, timeout};
 
-use self::question::Consent;
-pub use self::question::ServerQuestion;
+pub use self::question::{Consent, ServerQuestion};
 pub use self::view::{Activity, End, Host, View, Views};
 use crate::models::ModelsState;
 use crate::state::{AppState, Screen, signal, value};
 use crate::status::Front;
+use crate::tests_state::{Next, Testing};
+use crate::window::WindowState;
 
 /// Which programs to use and how often to ask for their state. Tests put their own ones here.
 #[derive(Clone)]
@@ -156,6 +157,8 @@ pub enum Task {
     Unload,
     /// Saving the chosen context after a start that has worked
     Remember,
+    /// Making everything as it was before a test
+    AfterTest,
 }
 
 /// An error that stays visible until it is closed or something runs again.
@@ -172,6 +175,8 @@ pub struct ServerState {
     pub seen: Signal<Option<Seen>>,
     pub others: Signal<Option<Others>>,
     pub action: Signal<Option<Action>>,
+    /// A test uses the model for some minutes. Whatever would end it asks first.
+    pub test: Signal<Option<Testing>>,
     pub problem: Signal<Option<Problem>>,
     /// A start or stop that needs a yes
     pub consent: Signal<Option<Consent>>,
@@ -185,6 +190,8 @@ pub struct ServerState {
     wake: CopyValue<Rc<Notify>>,
     /// Somebody wants to know it now, for example with the mouse on the icon in the menu bar.
     is_wanted: CopyValue<bool>,
+    /// See [`Self::may_show_late_load`].
+    saw_late_load: CopyValue<bool>,
 }
 
 impl ServerState {
@@ -195,6 +202,7 @@ impl ServerState {
             seen: signal(None),
             others: signal(None),
             action: signal(None),
+            test: signal(None),
             problem: signal(None),
             consent: signal(None),
             outdated: signal(None),
@@ -202,6 +210,7 @@ impl ServerState {
             changes: signal(0),
             wake: value(Rc::new(Notify::new())),
             is_wanted: value(false),
+            saw_late_load: value(false),
         }
     }
 
@@ -230,6 +239,10 @@ impl ServerState {
 
     /// Whether the entry is loaded, or about to be.
     pub fn runs(self, entry: &Entry) -> bool {
+        let is_tested = |test: &Testing| test.key == entry.key;
+        if self.test.read().as_ref().is_some_and(is_tested) {
+            return true;
+        }
         let views = self.views(&self.models.list.read().entries());
         let mut all = std::iter::once(&views.main).chain(&views.rest);
         all.any(|view| {
@@ -434,10 +447,91 @@ impl ServerState {
         self.seen.set(Some(seen));
     }
 
+    /// Whether the app itself is starting, stopping or testing something
+    pub fn is_busy(self) -> bool {
+        self.action.peek().is_some() || self.test.peek().is_some()
+    }
+
     /// Starts the model, whatever is running now. Does nothing while something else is going on,
     /// so a double click starts it only once.
     pub fn start(self, wish: impl Into<Wish>) {
-        self.start_after(wish.into(), Vec::new());
+        let wish = wish.into();
+        if self.test.peek().is_some() {
+            return self.after_test(Next::Start(wish));
+        }
+        self.start_after(wish, Vec::new());
+    }
+
+    /// A test never ends without a yes. If it is about to end anyway, there is nothing to ask.
+    fn after_test(mut self, next: Next) {
+        let Some((tested, is_ending)) = ({
+            let test = self.test.peek();
+            test.as_ref()
+                .map(|test| (test.key.clone(), test.is_ending()))
+        }) else {
+            return;
+        };
+        if is_ending {
+            if let Some(test) = self.test.write().as_mut() {
+                test.next = Some(next);
+            }
+            return;
+        }
+        let name = match &next {
+            Next::Start(wish) => Some(wish.entry.key.clone()),
+            Next::Stop(target) => self.name_of(target),
+        };
+        self.consent
+            .set(Some(Consent::EndTest { tested, name, next }));
+    }
+
+    /// As the window calls what would be stopped
+    fn name_of(self, target: &Target) -> Option<String> {
+        let views = self.views(&self.models.list.peek().entries());
+        let end = Some(End::Stop(target.clone()));
+        let mut all = std::iter::once(views.main).chain(views.rest);
+        all.find(|view| view.end() == end)?.name
+    }
+
+    pub fn begin_test(mut self, test: Testing) {
+        *self.changes.write() += 1;
+        self.consent.set(None);
+        self.problem.set(None);
+        self.test.set(Some(test));
+    }
+
+    /// Call it after [`Self::refresh`]. Whatever has waited for the end of the test happens now.
+    pub fn end_test(mut self, consent: Option<Consent>, problem: Option<Problem>) {
+        // The question whether to end it makes no sense any more.
+        self.consent.set(consent);
+        // The app knows better why its own start failed than a look at the log.
+        if problem.is_some() {
+            self.problem.set(problem);
+        }
+        let test = self.test.write().take();
+        match test.and_then(|test| test.next) {
+            Some(Next::Start(wish)) => self.start(wish),
+            // The test may have stopped it already.
+            Some(Next::Stop(target)) if self.is_loaded(&target) => self.stop_now(agreed(target)),
+            Some(Next::Stop(_)) | None => {}
+        }
+    }
+
+    /// At the last look
+    fn is_loaded(self, target: &Target) -> bool {
+        match target {
+            Target::LlamaServer => {
+                let seen = self.seen.peek();
+                let status = seen.as_ref().and_then(|seen| seen.status.as_ref().ok());
+                status.is_some_and(|status| status.pid.is_some() || status.state == State::Crashed)
+            }
+            Target::LmStudio { instance, .. } => {
+                let others = self.others.peek();
+                let state = others.as_ref().map(|others| &others.lm_studio);
+                matches!(state, Some(lm_studio::State::Running { loaded, .. })
+                    if loaded.iter().any(|other| other.identifier == instance.identifier))
+            }
+        }
     }
 
     /// The user has said yes to the question.
@@ -447,6 +541,14 @@ impl ServerState {
         }
         let consent = self.consent.write().take();
         match consent {
+            Some(Consent::EndTest { next, .. }) => {
+                if let Some(test) = self.test.write().as_mut() {
+                    test.cancel();
+                    test.next = Some(next);
+                }
+            }
+            // See `TestsState::agree`.
+            Some(Consent::Test(..)) => {}
             Some(Consent::Start(wish, agreed)) => {
                 let wish = Wish {
                     too_big: None,
@@ -463,7 +565,7 @@ impl ServerState {
     }
 
     fn start_after(mut self, wish: Wish, agreed: Vec<Occupant>) {
-        if self.action.peek().is_some() {
+        if self.is_busy() {
             return;
         }
         let entry = wish.entry.clone();
@@ -559,7 +661,7 @@ impl ServerState {
                     })
                 }
             };
-            self.finish(control, problem).await;
+            self.finish(problem).await;
             self.consent.set(consent);
         });
     }
@@ -595,6 +697,9 @@ impl ServerState {
         if self.action.peek().is_some() {
             return;
         }
+        if self.test.peek().is_some() {
+            return self.after_test(Next::Stop(target));
+        }
         match target {
             Target::LmStudio { instance, .. } if !instance.is_own() => {
                 self.consent.set(Some(Consent::Unload(instance)));
@@ -604,7 +709,7 @@ impl ServerState {
     }
 
     fn stop_now(mut self, target: Target) {
-        if self.action.peek().is_some() {
+        if self.is_busy() {
             return;
         }
         self.begin(Action::Stop(target.clone()));
@@ -627,7 +732,7 @@ impl ServerState {
                 error!("stop failed: {failure}");
                 Problem { task, failure }
             });
-            self.finish(control, problem).await;
+            self.finish(problem).await;
         });
     }
 
@@ -646,16 +751,48 @@ impl ServerState {
 
     /// The new state is read before the action counts as finished, so the old one never appears
     /// in between.
-    async fn finish(mut self, control: Control, problem: Option<Problem>) {
-        let known = self.known_process();
-        let looked = spawn_blocking(move || Look::at(&control, known, true)).await;
-        *self.changes.write() += 1;
-        self.show(looked);
+    async fn finish(mut self, problem: Option<Problem>) {
+        self.refresh().await;
         // The app knows better why its own start failed than a look at the log.
         if problem.is_some() {
             self.problem.set(problem);
         }
         self.action.set(None);
+    }
+
+    /// Everything as it is now, after the app itself has changed something
+    pub async fn refresh(mut self) {
+        let control = self.control();
+        let known = self.known_process();
+        let looked = spawn_blocking(move || {
+            // Asked before the look: a load that ends during the look may still be in it.
+            let is_late = control.late_load_left().is_some();
+            (is_late, Look::at(&control, known, true))
+        });
+        let (is_late, looked) = match looked.await {
+            Ok((is_late, look)) => (is_late, Ok(look)),
+            Err(error) => (false, Err(error)),
+        };
+        self.saw_late_load.set(is_late);
+        *self.changes.write() += 1;
+        self.show(looked);
+    }
+
+    /// Whether what the window knows may include a model that LM Studio has loaded after a
+    /// cancellation, and that is being unloaded or already is. Only another [`Self::refresh`] can tell.
+    pub fn may_show_late_load(self) -> bool {
+        *self.saw_late_load.peek() || self.control().late_load_left().is_some()
+    }
+}
+
+/// The user has said yes, also if somebody else has loaded it.
+fn agreed(target: Target) -> Target {
+    match target {
+        Target::LlamaServer => Target::LlamaServer,
+        Target::LmStudio { instance, .. } => Target::LmStudio {
+            instance,
+            agreed: true,
+        },
     }
 }
 
@@ -768,12 +905,16 @@ pub fn EndButton(end: End, name: Option<String>, near: Place) -> Element {
 /// out by VoiceOver, which would never be quiet again.
 #[component]
 pub fn Elapsed(since: Instant) -> Element {
+    let window = use_context::<WindowState>();
     let mut seconds = use_signal(|| distance(since));
     // The time can change to the one of another process.
     let since = use_memo(use_reactive!(|since| since));
     use_future(move || async move {
         loop {
-            seconds.set(distance(*since.peek()));
+            // A test takes minutes. Without anybody who sees it, the page can go on sleeping.
+            if window.is_seen() {
+                seconds.set(distance(*since.peek()));
+            }
             sleep(Duration::from_secs(1)).await;
         }
     });
@@ -989,6 +1130,7 @@ fn problem_title(task: &Task, texts: &Texts) -> String {
         Task::Stop => texts.stop_failed.to_owned(),
         Task::Unload => texts.unload_failed.to_owned(),
         Task::Remember => texts.not_remembered.to_owned(),
+        Task::AfterTest => texts.test_left_something.to_owned(),
     }
 }
 

@@ -9,6 +9,7 @@ use crate::models::ModelsScreen;
 use crate::server::ServerStatus;
 use crate::state::{AppState, Screen};
 use crate::status::{MemoryNotice, MemoryStatus};
+use crate::tests_state::TestStatus;
 use crate::window::WindowMessage;
 
 #[component]
@@ -25,6 +26,7 @@ pub fn Shell() -> Element {
                 Navigation {}
                 div { class: "status",
                     DownloadStatus {}
+                    TestStatus {}
                     ServerStatus {}
                     MemoryStatus {}
                 }
@@ -41,7 +43,7 @@ pub fn Shell() -> Element {
                 match screen {
                     Screen::Models => rsx! { ModelsScreen {} },
                     Screen::Find => rsx! { FindScreen {} },
-                    Screen::Tests => rsx! { Later { about: texts.tests_about } },
+                    Screen::Tests => rsx! { TestsScreen {} },
                     Screen::Settings => rsx! { SettingsScreen {} },
                 }
             }
@@ -101,14 +103,23 @@ fn NoticeBar() -> Element {
     }
 }
 
-/// Stands in for a screen that a later plan adds.
+/// Leads to the button until there is a comparison. Whoever wants to test a model looks here first.
 #[component]
-fn Later(about: &'static str) -> Element {
-    let texts = use_context::<AppState>().texts();
+fn TestsScreen() -> Element {
+    let state = use_context::<AppState>();
+    let texts = state.texts();
+    let mut screen = state.screen;
 
     rsx! {
-        p { {about} }
-        p { class: "hint", {texts.later_phase} }
+        p { {texts.tests_about} }
+        p { {texts.tests_start_there} }
+        button {
+            r#type: "button",
+            class: "button",
+            tabindex: "0",
+            onclick: move |_| screen.set(Screen::Models),
+            {texts.open_models}
+        }
     }
 }
 
@@ -195,6 +206,16 @@ mod tests {
             assert!(shows(&german, other) && !shows(&german, own));
             assert!(shows(&english, own) && !shows(&english, other));
         }
+    }
+
+    #[test]
+    fn the_empty_tests_screen_leads_to_the_models() {
+        let home = TestHome::new();
+        let mut app = TestApp::start(&home.paths, Language::German);
+        let html = app.change(|mut state| state.screen.set(Screen::Tests));
+        assert!(shows(&html, DE.tests_start_there));
+        let html = app.click(DE.open_models);
+        assert!(html.contains(&format!("<h1>{}</h1>", DE.nav_models)));
     }
 
     #[test]

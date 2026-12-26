@@ -286,6 +286,15 @@ fn show(report: &Report) {
         "  A download was running: {}",
         yes(conditions.was_downloading)
     );
+    let others = conditions.others.as_ref();
+    println!(
+        "  Other programs used of a core, at most: {}",
+        maybe(others, |load| {
+            let busiest = load.busiest.as_ref();
+            let busiest = busiest.map(|one| format!(", {} {} %", one.name, one.percent));
+            format!("{} %{}", load.percent, busiest.unwrap_or_default())
+        })
+    );
     match &report.doubts()[..] {
         [] => println!("  Nothing speaks against a comparison."),
         doubts => println!("  Hard to compare because of {doubts:?}"),

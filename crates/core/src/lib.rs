@@ -28,6 +28,7 @@ mod ollama;
 pub mod overview;
 pub mod paths;
 pub mod registry;
+pub mod results;
 pub mod scan;
 pub mod settings;
 pub mod system;

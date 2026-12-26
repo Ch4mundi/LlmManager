@@ -1,4 +1,4 @@
-//! Questions to macOS about its memory and its heat, and a request not to fall asleep.
+//! Questions to macOS about its memory, its processor and its heat, and a request not to fall asleep.
 //!
 //! The only place with `unsafe` code of its own. The window asks every two seconds, and starting
 //! `sysctl` and `vm_stat` each time would cost about a thousand times more than these calls. They
@@ -13,11 +13,14 @@ use std::mem::{self, MaybeUninit};
 use std::path::PathBuf;
 use std::ptr;
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use objc2::rc::autoreleasepool;
 use objc2_foundation::{
     NSActivityOptions, NSProcessInfo, NSProcessInfoThermalState as ThermalState, NSString,
 };
+
+use crate::hugging_face::Date;
 
 /// Pages of memory by what they are used for. Every page is counted once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +39,24 @@ pub struct Pages {
     pub wired: u64,
     /// Used by what is already compressed
     pub compressor: u64,
+}
+
+/// The day at this time, in seconds since 1970, in the time zone of this Mac
+pub fn local_date(seconds: u64) -> Option<Date> {
+    let time = libc::time_t::try_from(seconds).ok()?;
+    let mut parts = MaybeUninit::<libc::tm>::zeroed();
+    // SAFETY: Both pointers are valid during the call. It writes `parts` as a whole, or returns null.
+    let parts = unsafe {
+        if libc::localtime_r(&raw const time, parts.as_mut_ptr()).is_null() {
+            return None;
+        }
+        parts.assume_init()
+    };
+    Some(Date {
+        year: u16::try_from(parts.tm_year + 1900).ok()?,
+        month: u8::try_from(parts.tm_mon + 1).ok()?,
+        day: u8::try_from(parts.tm_mday).ok()?,
+    })
 }
 
 /// What one process uses, in bytes
@@ -105,8 +126,7 @@ fn parse_swap(bytes: &[u8]) -> Option<(u64, u64)> {
     (available.checked_add(used) == Some(total)).then_some((total, used))
 }
 
-/// The same counters as in `vm_stat`
-pub fn pages() -> Option<Pages> {
+fn host() -> libc::mach_port_t {
     // Every question for the port gives the process one more right to it, so it is asked once.
     static HOST: LazyLock<libc::mach_port_t> = LazyLock::new(|| {
         #[allow(deprecated, reason = "one call is no reason for another crate")]
@@ -115,13 +135,18 @@ pub fn pages() -> Option<Pages> {
             libc::mach_host_self()
         }
     });
+    *HOST
+}
+
+/// The same counters as in `vm_stat`
+pub fn pages() -> Option<Pages> {
     let mut counters = MaybeUninit::<libc::vm_statistics64>::zeroed();
     let mut count = libc::HOST_VM_INFO64_COUNT;
     // SAFETY: `count` is the size of `counters` in the unit that the kernel expects, and it
     // writes at most that much.
     let result = unsafe {
         libc::host_statistics64(
-            *HOST,
+            host(),
             libc::HOST_VM_INFO64,
             counters.as_mut_ptr().cast(),
             &raw mut count,
@@ -143,8 +168,83 @@ pub fn pages() -> Option<Pages> {
     })
 }
 
+/// How long all cores together have worked, in steps of 10 ms: for programs, for the ones with a low
+/// priority, and for macOS itself. Every counter starts again at zero after 2^32 steps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ticks([u32; 3]);
+
+impl Ticks {
+    pub fn since(self, before: Self) -> Duration {
+        let steps = self.0.into_iter().zip(before.0);
+        let steps = steps.map(|(now, before)| u64::from(now.wrapping_sub(before)));
+        Duration::from_millis(steps.sum::<u64>() * 10)
+    }
+}
+
+/// Everything that runs on this Mac, also what belongs to others, and the kernel
+pub fn ticks() -> Option<Ticks> {
+    let mut load = libc::host_cpu_load_info { cpu_ticks: [0; 4] };
+    let mut count = libc::HOST_CPU_LOAD_INFO_COUNT;
+    // SAFETY: `count` is the size of `load` in the unit that the kernel expects, and it writes at
+    // most that much.
+    let result = unsafe {
+        libc::host_statistics64(
+            host(),
+            libc::HOST_CPU_LOAD_INFO,
+            (&raw mut load).cast(),
+            &raw mut count,
+        )
+    };
+    let states = [
+        libc::CPU_STATE_USER,
+        libc::CPU_STATE_NICE,
+        libc::CPU_STATE_SYSTEM,
+    ];
+    (result == libc::KERN_SUCCESS)
+        .then(|| Ticks(states.map(|state| load.cpu_ticks[state as usize])))
+}
+
+/// How long a process has worked since its start
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessorTime {
+    pub used: Duration,
+    /// When the process has started, in a unit of the kernel. Tells it from a later one with the
+    /// same number.
+    pub started: u64,
+}
+
+/// `None` if there is no such process, or if it belongs to somebody else.
+#[allow(deprecated, reason = "one call is no reason for another crate")]
+pub fn processor_time(pid: u32) -> Option<ProcessorTime> {
+    // How many nanoseconds the unit of the kernel has, as a fraction
+    static UNIT: LazyLock<(u128, u128)> = LazyLock::new(|| {
+        let mut unit = libc::mach_timebase_info { numer: 0, denom: 0 };
+        // SAFETY: the kernel only writes the two numbers.
+        let result = unsafe { libc::mach_timebase_info(&raw mut unit) };
+        match unit.denom {
+            1.. if result == libc::KERN_SUCCESS => (unit.numer.into(), unit.denom.into()),
+            _ => (1, 1),
+        }
+    });
+    let info = usage(pid)?;
+    let used = u128::from(info.ri_user_time) + u128::from(info.ri_system_time);
+    let (numer, denom) = *UNIT;
+    let nanoseconds = u64::try_from(used * numer / denom).ok()?;
+    Some(ProcessorTime {
+        used: Duration::from_nanos(nanoseconds),
+        started: info.ri_proc_start_abstime,
+    })
+}
+
 /// `None` if there is no such process, or if it belongs to somebody else.
 pub fn process(pid: u32) -> Option<ProcessMemory> {
+    usage(pid).map(|info| ProcessMemory {
+        footprint: info.ri_phys_footprint,
+        resident: info.ri_resident_size,
+    })
+}
+
+fn usage(pid: u32) -> Option<libc::rusage_info_v4> {
     let pid = libc::c_int::try_from(pid).ok()?;
     let mut info = MaybeUninit::<libc::rusage_info_v4>::zeroed();
     // SAFETY: the kernel writes one `rusage_info_v4`, as this flavor says. The odd type of the
@@ -155,15 +255,16 @@ pub fn process(pid: u32) -> Option<ProcessMemory> {
         return None;
     }
     // SAFETY: only has numbers, for which zeros are valid.
-    let info = unsafe { info.assume_init() };
-    Some(ProcessMemory {
-        footprint: info.ri_phys_footprint,
-        resident: info.ri_resident_size,
-    })
+    Some(unsafe { info.assume_init() })
 }
 
 /// All processes with their programs. Processes of others have no path.
 pub fn programs() -> Vec<(u32, PathBuf)> {
+    let pids = pids().into_iter();
+    pids.filter_map(|pid| Some((pid, program(pid)?))).collect()
+}
+
+pub fn pids() -> Vec<u32> {
     // SAFETY: without a buffer, the call only says how many processes there are.
     let count = unsafe { libc::proc_listallpids(ptr::null_mut(), 0) };
     // Some more, because new ones can start in between.
@@ -173,11 +274,12 @@ pub fn programs() -> Vec<(u32, PathBuf)> {
     let count = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
     pids.truncate(usize::try_from(count).unwrap_or(0));
     pids.into_iter()
-        .filter_map(|pid| Some((u32::try_from(pid).ok()?, program(pid)?)))
+        .filter_map(|pid| u32::try_from(pid).ok())
         .collect()
 }
 
-fn program(pid: libc::c_int) -> Option<PathBuf> {
+pub fn program(pid: u32) -> Option<PathBuf> {
+    let pid = libc::c_int::try_from(pid).ok()?;
     let mut buffer = [0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     let size = u32::try_from(buffer.len()).ok()?;
     // SAFETY: the kernel writes at most `size` bytes into `buffer`.
@@ -226,6 +328,14 @@ mod tests {
     use std::process::Command;
 
     use super::*;
+
+    #[test]
+    fn dates_are_those_of_the_calendar() {
+        // Noon in London, so it is the same day almost everywhere.
+        let date = local_date(1_766_664_000).unwrap();
+        assert_eq!((date.year, date.month, date.day), (2025, 12, 25));
+        assert_eq!(local_date(u64::MAX), None);
+    }
 
     #[test]
     fn the_mac_may_sleep_again_afterwards() {
@@ -312,6 +422,40 @@ mod tests {
         // The rest belongs to the firmware and is not counted.
         assert!(all * size <= ram, "{pages:?}");
         assert!(all * size > ram / 10 * 8, "{pages:?}");
+    }
+
+    #[test]
+    fn work_is_seen_in_the_time_of_the_process_and_of_all_cores() {
+        let own = std::process::id();
+        let (all, before) = (ticks().unwrap(), processor_time(own).unwrap());
+        let start = std::time::Instant::now();
+        // Other tests may work at the same time, so there is no upper limit.
+        let work = Duration::from_millis(200);
+        while processor_time(own).unwrap().used - before.used < work {
+            assert!(start.elapsed() < Duration::from_secs(60));
+        }
+        let after = processor_time(own).unwrap();
+        assert_eq!(after.started, before.started);
+        // The unit is right: one thread cannot work for longer than the time that has passed.
+        let cores = std::thread::available_parallelism().unwrap().get() as u32;
+        let most = start.elapsed() * cores;
+        assert!(after.used - before.used <= most, "{after:?}");
+        let all = ticks().unwrap().since(all);
+        assert!(
+            all >= work / 2 && all <= most + Duration::from_millis(100),
+            "{all:?}"
+        );
+
+        assert_eq!(processor_time(u32::MAX), None);
+        assert!(pids().contains(&own));
+    }
+
+    #[test]
+    fn counters_of_the_processor_start_again_at_zero() {
+        let before = Ticks([u32::MAX - 1, 10, 7]);
+        let after = Ticks([3, 15, 7]);
+        assert_eq!(after.since(before), Duration::from_millis(100));
+        assert_eq!(after.since(after), Duration::ZERO);
     }
 
     #[test]

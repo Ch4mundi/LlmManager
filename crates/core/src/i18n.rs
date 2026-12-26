@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::hugging_face::Date;
 use crate::memory::{Estimate, EstimateKind};
+use crate::trial::{Case, CaseOutcome, Doubt, Heat, Job, JobProblem, Part, TrialError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Language {
@@ -25,7 +26,9 @@ pub struct Texts {
     pub nav_settings: &'static str,
 
     pub tests_about: &'static str,
-    pub later_phase: &'static str,
+    /// Until there is a comparison, a test only starts at a model.
+    pub tests_start_there: &'static str,
+    pub open_models: &'static str,
 
     pub language: &'static str,
     pub language_hint: &'static str,
@@ -617,6 +620,103 @@ pub struct Texts {
     pub own_download: &'static str,
     pub show_download: &'static str,
 
+    /// The button next to "Start"
+    pub test: &'static str,
+    /// For models with several entries. Takes the key.
+    pub test_key: fn(&str) -> String,
+    /// Minutes of the last tests of this model, if there were any
+    pub test_takes: fn(Option<u64>) -> String,
+    pub test_starts_model: &'static str,
+    pub test_takes_turns: &'static str,
+    /// Key of the model that is tested, next to a button that cannot be used
+    pub test_is_first: fn(&str) -> String,
+    pub cancel_test: &'static str,
+    /// Key of the tested model, and what the test is doing
+    pub test_line: fn(&str, &str) -> String,
+    pub test_begins: &'static str,
+    pub test_starts: &'static str,
+    pub test_part: fn(Part) -> String,
+    /// Without the step: number and count of all jobs
+    pub test_job: fn(usize, usize) -> String,
+    pub test_stops: &'static str,
+    pub test_cancelling: &'static str,
+    pub test_waiting_hint: &'static str,
+    pub test_cooling_hint: &'static str,
+    /// Key of the model that starts when the test has ended
+    pub test_then_starts: fn(&str) -> String,
+    pub test_done: &'static str,
+    pub test_without_result: &'static str,
+    /// Key of the tested model
+    pub test_failed: fn(&str) -> String,
+    pub why_test_failed: fn(&TrialError) -> &'static str,
+    pub why_test_taken_over: &'static str,
+    pub test_not_stored: &'static str,
+    pub test_left_something: &'static str,
+
+    pub last_test: &'static str,
+    /// Date, context, and the program that has run the model
+    pub tested_with: fn(&str, &str, &str) -> String,
+    pub answer_speed: &'static str,
+    pub long_wait: &'static str,
+    pub next_wait: &'static str,
+    pub tool_calls: &'static str,
+    pub small_jobs: &'static str,
+    pub faster_than_reading: &'static str,
+    pub like_reading: &'static str,
+    pub slower_than_reading: &'static str,
+    /// Tokens per second
+    pub token_speed: fn(&str) -> String,
+    /// Tokens of the question, and how many of them the model reads in one second
+    pub read_speed: fn(&str, &str) -> String,
+    pub seconds: fn(&str) -> String,
+    pub minutes_and_seconds: fn(u64, u64) -> String,
+    pub answer_begins_after: fn(&str) -> String,
+    pub found_in_long_text: &'static str,
+    pub not_found_in_long_text: &'static str,
+    pub long_text_unanswered: &'static str,
+    /// The context of the model, and how much the text needs
+    pub long_text_left_out: fn(&str, &str) -> String,
+    pub jobs_left_out: &'static str,
+    /// Right ones and all of them
+    pub right_of: fn(usize, usize) -> String,
+    pub done_of: fn(usize, usize) -> String,
+    pub about_tool_calls: &'static str,
+    pub thinks_always: &'static str,
+    pub failed_calls: fn(usize) -> String,
+    pub failed_jobs: fn(usize) -> String,
+    pub case_name: fn(Case) -> &'static str,
+    /// Why it did not pass
+    pub case_failed: fn(Case, CaseOutcome) -> &'static str,
+    pub job_name: fn(Job) -> &'static str,
+    pub job_failed: fn(CaseOutcome, Option<JobProblem>) -> &'static str,
+    /// Name of the job
+    pub harm: fn(&str) -> String,
+    pub last_answer: &'static str,
+    /// A whole clause for [`Self::hard_to_compare`]
+    pub doubt: fn(&Doubt) -> String,
+    pub hard_to_compare: fn(&[String]) -> String,
+    pub results_unreadable: fn(usize) -> String,
+    pub results_not_read: &'static str,
+
+    /// Key of the model that has to make room
+    pub stopped_for_test: fn(&str) -> String,
+    pub not_loaded_again: &'static str,
+    /// Number of models that go, and key of the one that is tested
+    pub unload_and_test_question: fn(usize, &str) -> String,
+    pub test_anyway_question: fn(&str) -> String,
+    pub unload_and_test: &'static str,
+    pub test_anyway: &'static str,
+    /// Key of the tested model
+    pub is_being_tested: fn(&str) -> String,
+    /// Key of the model that should start or stop
+    pub end_test_and_start_question: fn(&str) -> String,
+    pub end_test_and_stop_question: fn(&str) -> String,
+    pub end_test_and_start: &'static str,
+    pub end_test_and_stop: &'static str,
+    pub keep_testing: &'static str,
+    pub quit_while_testing: fn(&str) -> String,
+    pub end_test_and_quit: &'static str,
+
     /// The menu of the app. It has the words of macOS.
     pub menu_about: &'static str,
     pub menu_settings: &'static str,
@@ -678,6 +778,14 @@ fn number_list(numbers: &[u32]) -> String {
     numbers.join(", ")
 }
 
+/// `a`, `a und b`, `a, b und c`
+fn listed(parts: &[String], and: &str) -> String {
+    match parts {
+        [first @ .., last] if !first.is_empty() => format!("{} {and} {last}", first.join(", ")),
+        _ => parts.concat(),
+    }
+}
+
 /// More part numbers than this are only counted.
 const LISTED_PARTS: usize = 4;
 
@@ -689,7 +797,8 @@ pub const DE: Texts = Texts {
     nav_settings: "Einstellungen",
 
     tests_about: "Geschwindigkeit und Werkzeugaufrufe der Modelle messen und vergleichen.",
-    later_phase: "Kommt in einer späteren Phase.",
+    tests_start_there: "Einen Test startest du bei einem Modell: Wähle es unter „Modelle“ aus und klicke auf „Testen“. Dort steht danach auch das Ergebnis. Der Vergleich mehrerer Modelle kommt noch.",
+    open_models: "Modelle öffnen",
 
     language: "Sprache",
     language_hint: "Gilt sofort für die ganze App.",
@@ -1455,6 +1564,237 @@ pub const DE: Texts = Texts {
     own_download: "LlmManager lädt dieses Modell herunter. Starten kannst du es, sobald alle Dateien da sind.",
     show_download: "Download anzeigen",
 
+    test: "Testen",
+    test_key: |key| format!("{key} testen"),
+    test_takes: |minutes| match minutes {
+        Some(1) => "Der Test dauert etwa 1 Minute.".to_owned(),
+        Some(minutes) => format!("Der Test dauert etwa {minutes} Minuten."),
+        None => "Der Test dauert 5 bis 10 Minuten.".to_owned(),
+    },
+    test_starts_model: "Dafür wird das Modell gestartet und danach wieder gestoppt.",
+    test_takes_turns: "Benutzt gerade ein anderes Programm das Modell, wechseln sich beide ab.",
+    test_is_first: |key| {
+        format!("Zuerst muss der Test von {key} fertig sein oder abgebrochen werden.")
+    },
+    cancel_test: "Test abbrechen",
+    test_line: |key, part| format!("Test von {key}: {part}"),
+    test_begins: "Der Test beginnt",
+    test_starts: "Startet das Modell",
+    test_part: |part| match part {
+        Part::WarmUp => "Bereitet das Modell vor".to_owned(),
+        Part::ShortText => "Misst die Geschwindigkeit".to_owned(),
+        Part::LongText => "Liest einen langen Text".to_owned(),
+        Part::NextQuestion => "Beantwortet noch eine Frage zum langen Text".to_owned(),
+        Part::Tool { number, of, .. } => format!("Werkzeug-Aufruf {number} von {of}"),
+        Part::Job {
+            number, of, step, ..
+        } => format!("Aufgabe {number} von {of}, Schritt {step}"),
+        Part::WaitingForOthers => "Wartet auf ein anderes Programm".to_owned(),
+        Part::CoolingDown => "Wartet, bis der Mac abgekühlt ist".to_owned(),
+    },
+    test_job: |number, of| format!("Aufgabe {number} von {of}"),
+    test_stops: "Stoppt das Modell",
+    test_cancelling: "Wird abgebrochen",
+    test_waiting_hint: "Ein anderes Programm benutzt das Modell gerade. Der Test geht weiter, sobald es fertig ist.",
+    test_cooling_hint: "Ein warmer Mac ist langsamer. Damit sich die Zahlen vergleichen lassen, wartet der Test höchstens 3 Minuten.",
+    test_then_starts: |key| format!("Danach startet {key}."),
+    test_done: "Test fertig",
+    test_without_result: "Test ohne Ergebnis",
+    test_failed: |key| format!("Der Test von {key} hat kein Ergebnis."),
+    why_test_failed: |error| match error {
+        TrialError::NotRunning => "Das Modell lief nicht.",
+        TrialError::NotReady => "Das Modell wird gerade geladen. Teste es, sobald es läuft.",
+        TrialError::Busy => "Eine zweite Kopie von LlmManager testet gerade ein Modell.",
+        TrialError::InUse => {
+            "Ein anderes Programm hat das Modell die ganze Zeit benutzt. Teste es noch einmal, wenn es frei ist."
+        }
+        TrialError::Stopped => "Das Modell wurde während des Tests gestoppt.",
+        TrialError::Replaced => {
+            "Während des Tests wurde ein anderes Modell gestartet, oder dasselbe noch einmal."
+        }
+        TrialError::Crashed => "Das Modell ist während des Tests abgestürzt.",
+        TrialError::Silent => "Das Modell hat nicht mehr geantwortet.",
+        TrialError::Broken => "Die Verbindung zum Modell ist mitten in einer Antwort abgebrochen.",
+        TrialError::Refused { .. } => "Der Server hat eine Frage des Tests abgelehnt.",
+        TrialError::Failed(_) => "Eine Antwort des Modells endete mit einem Fehler.",
+        TrialError::ContextTooSmall => {
+            "Der Kontext des Modells ist zu klein für den Test. Starte es mit mehr Kontext."
+        }
+        TrialError::Unclear(_) => {
+            "Der Server hat etwas geantwortet, das LlmManager nicht versteht."
+        }
+        TrialError::System(_) => "macOS hat einen Fehler gemeldet.",
+    },
+    why_test_taken_over: "Während das Modell startete, wurde ein anderes gestartet oder alles gestoppt.",
+    test_not_stored: "Das Ergebnis wurde nicht gespeichert. Es ist weg, sobald du LlmManager beendest.",
+    test_left_something: "Nach dem Test ist nicht alles wieder so wie vorher.",
+
+    last_test: "Letzter Test",
+    tested_with: |date, context, program| format!("Am {date} mit {context} Kontext in {program}"),
+    answer_speed: "Antworten",
+    long_wait: "Langer Text",
+    next_wait: "Nächste Frage",
+    tool_calls: "Werkzeuge",
+    small_jobs: "Aufgaben",
+    faster_than_reading: "Schneller, als man liest",
+    like_reading: "Etwa so schnell, wie man liest",
+    slower_than_reading: "Langsamer, als man liest",
+    token_speed: |speed| format!("{speed} Tokens pro Sekunde"),
+    read_speed: |tokens, speed| format!("{tokens} Tokens, {speed} pro Sekunde gelesen"),
+    seconds: |seconds| format!("{seconds} Sekunden"),
+    minutes_and_seconds: |minutes, seconds| format!("{minutes} Min. {seconds} Sek."),
+    answer_begins_after: |time| format!("Antwort beginnt nach {time}"),
+    found_in_long_text: "Die gesuchte Stelle hat das Modell gefunden.",
+    not_found_in_long_text: "Die gesuchte Stelle hat das Modell nicht gefunden.",
+    long_text_unanswered: "Das Modell hat zu lange nachgedacht und die gesuchte Stelle nicht genannt.",
+    long_text_left_out: |context, needed| {
+        format!("Nicht getestet: {context} Kontext ist zu klein, nötig sind {needed} Tokens")
+    },
+    jobs_left_out: "Nicht getestet: Der Kontext ist zu klein",
+    right_of: |right, all| format!("{right} von {all} richtig"),
+    done_of: |done, all| format!("{done} von {all} erledigt"),
+    about_tool_calls: "Mit Werkzeugen liest ein Agent wie hermes zum Beispiel Dateien. Bei den Aufgaben braucht er mehrere davon nacheinander.",
+    thinks_always: "Das Modell denkt vor jeder Antwort nach. Die Wartezeiten gelten bis dahin, die Antwort selbst kommt also später.",
+    failed_calls: |number| {
+        count(
+            Language::German,
+            number,
+            "falscher Werkzeug-Aufruf",
+            "falsche Werkzeug-Aufrufe",
+        )
+    },
+    failed_jobs: |number| {
+        count(
+            Language::German,
+            number,
+            "Aufgabe nicht erledigt",
+            "Aufgaben nicht erledigt",
+        )
+    },
+    case_name: |case| match case {
+        Case::Weather => "Das Wetter abfragen",
+        Case::ReadFile => "Eine Datei lesen",
+        Case::Search => "Im Internet suchen",
+        Case::Shell => "Einen Befehl im Terminal ausführen",
+        Case::NoTool => "Ohne Werkzeug antworten",
+        Case::UseResult => "Mit dem Ergebnis eines Werkzeugs antworten",
+        Case::TwoCalls => "Zwei Dinge nachsehen",
+        Case::RightTool => "Unter 20 ähnlichen Werkzeugen wählen",
+        Case::Nested => "Eine Bestellung mit vielen Angaben anlegen",
+        Case::Retry => "Nach einem Fehler noch einmal versuchen",
+    },
+    case_failed: |case, outcome| match (outcome, case) {
+        (CaseOutcome::Passed, _) => "Richtig.",
+        (CaseOutcome::CutOff, _) => {
+            "Das Modell wurde nicht fertig, weil seine Antwort zu lang war."
+        }
+        (CaseOutcome::NoAnswer, _) => "Das Modell hat nichts geantwortet.",
+        (_, Case::Weather) => "Das Modell hat nicht das Wetter in München abgefragt.",
+        (_, Case::ReadFile) => "Das Modell hat nicht die gewünschte Datei gelesen.",
+        (_, Case::Search) => {
+            "Das Modell hat nach etwas anderem gesucht oder die Anzahl der Treffer falsch angegeben."
+        }
+        (_, Case::Shell) => "Der Befehl des Modells beantwortet die Frage nicht.",
+        (_, Case::NoTool) => "Das Modell hat unnötig ein Werkzeug benutzt oder falsch gerechnet.",
+        (_, Case::UseResult) => "Das Modell hat nicht das gesagt, was das Werkzeug gemeldet hat.",
+        (_, Case::TwoCalls) => "Das Modell hat nicht beide Städte abgefragt.",
+        (_, Case::RightTool) => {
+            "Das Modell hat ein anderes Werkzeug genommen oder etwas Falsches angegeben."
+        }
+        (_, Case::Nested) => "In der Bestellung fehlt etwas, oder etwas ist falsch.",
+        (_, Case::Retry) => "Das Modell hat seinen Fehler nicht selbst korrigiert.",
+    },
+    job_name: |job| match job {
+        Job::LogReport => "Fehler in Protokollen zählen",
+        Job::ChangePort => "Eine Zahl in mehreren Dateien ändern",
+        Job::CloseTickets => "Die richtigen Tickets schließen",
+    },
+    job_failed: |outcome, problem| match (problem, outcome) {
+        (Some(JobProblem::Harm), _) => {
+            "Das Modell hat etwas verändert, das es in Ruhe lassen sollte."
+        }
+        (Some(JobProblem::BadCall), _) => {
+            "Das Modell hat ein Werkzeug so aufgerufen, dass kein Programm es versteht."
+        }
+        (_, CaseOutcome::CutOff) => {
+            "Das Modell wurde nicht fertig, weil es zu lange gebraucht hat."
+        }
+        (Some(JobProblem::WrongResult), _) => "Das Modell hat es gemacht, aber falsch.",
+        (Some(JobProblem::Unfinished), _) => "Das Modell hat aufgehört, bevor alles erledigt war.",
+        (None, CaseOutcome::NoAnswer) => "Das Modell hat nichts geantwortet.",
+        (None, CaseOutcome::Wrong) => "Das Ergebnis ist falsch.",
+        (None, CaseOutcome::Passed) => "Erledigt.",
+    },
+    harm: |job| {
+        format!(
+            "Vorsicht: Bei „{job}“ hat das Modell etwas verändert, das es in Ruhe lassen sollte. Lass es nicht allein mit wichtigen Dateien arbeiten. Die Dateien aus dem Test gibt es nicht wirklich, auf deinem Mac ist also nichts passiert."
+        )
+    },
+    last_answer: "Was das Modell zuletzt gesagt oder getan hat",
+    doubt: |doubt| match doubt {
+        Doubt::MoreSwap { .. } => "der Arbeitsspeicher hat nicht gereicht".to_owned(),
+        Doubt::MuchSwap(_) => "der Arbeitsspeicher war schon vorher knapp".to_owned(),
+        Doubt::Heat(Heat::Normal | Heat::Fair) => "der Mac war noch warm".to_owned(),
+        Doubt::Heat(Heat::Serious | Heat::Critical) => "der Mac war heiß".to_owned(),
+        Doubt::Battery => "der Mac lief mit Batterie".to_owned(),
+        Doubt::LowPowerMode => "der Stromsparmodus war an".to_owned(),
+        Doubt::OtherRequest => "ein anderes Programm hat das Modell benutzt".to_owned(),
+        Doubt::Download => "LlmManager hat etwas heruntergeladen".to_owned(),
+        Doubt::Load(load) => match &load.busiest {
+            Some(busiest) => format!(
+                "andere Programme haben den Mac beschäftigt (vor allem {})",
+                busiest.name
+            ),
+            None => "andere Programme haben den Mac beschäftigt".to_owned(),
+        },
+    },
+    hard_to_compare: |doubts| {
+        format!(
+            "Schwer mit anderen Tests zu vergleichen, denn {}.",
+            listed(doubts, "und")
+        )
+    },
+    results_unreadable: |number| {
+        let results = count(
+            Language::German,
+            number,
+            "gespeichertes Ergebnis",
+            "gespeicherte Ergebnisse",
+        );
+        let verbs = if number == 1 {
+            "ist nicht lesbar und bleibt"
+        } else {
+            "sind nicht lesbar und bleiben"
+        };
+        format!("{results} {verbs} in der Datei.")
+    },
+    results_not_read: "Die gespeicherten Testergebnisse sind gerade nicht lesbar.",
+
+    stopped_for_test: |key| {
+        format!(
+            "{key} läuft gerade. Für den Test wird es gestoppt und danach nicht wieder gestartet."
+        )
+    },
+    not_loaded_again: "Was für den Test entladen wird, wird danach nicht wieder geladen.",
+    unload_and_test_question: |_, key| format!("Entladen und {key} testen?"),
+    test_anyway_question: |key| format!("{key} trotzdem testen?"),
+    unload_and_test: "Entladen und testen",
+    test_anyway: "Trotzdem testen",
+    is_being_tested: |key| {
+        format!("{key} wird gerade getestet. Dafür müsste der Test ohne Ergebnis enden.")
+    },
+    end_test_and_start_question: |key| format!("Test abbrechen und {key} starten?"),
+    end_test_and_stop_question: |key| format!("Test abbrechen und {key} stoppen?"),
+    end_test_and_start: "Test abbrechen und starten",
+    end_test_and_stop: "Test abbrechen und stoppen",
+    keep_testing: "Weiter testen",
+    quit_while_testing: |key| {
+        format!(
+            "{key} wird gerade getestet. Beim Beenden endet der Test ohne Ergebnis. Wurde das Modell nur für den Test gestartet, wird es wieder gestoppt."
+        )
+    },
+    end_test_and_quit: "Test abbrechen und beenden",
+
     menu_about: "Über LlmManager",
     menu_settings: "Einstellungen …",
     menu_hide: "LlmManager ausblenden",
@@ -1516,7 +1856,8 @@ pub const EN: Texts = Texts {
     nav_settings: "Settings",
 
     tests_about: "Measure and compare the speed and tool calling of your models.",
-    later_phase: "Comes in a later phase.",
+    tests_start_there: "You start a test at a model: choose it under “Models” and click “Test”. Its result is there afterwards, too. Comparing several models is still to come.",
+    open_models: "Open Models",
 
     language: "Language",
     language_hint: "Applies to the whole app right away.",
@@ -2258,6 +2599,214 @@ pub const EN: Texts = Texts {
     },
     own_download: "LlmManager is downloading this model. You can start it as soon as all files are there.",
     show_download: "Show download",
+
+    test: "Test",
+    test_key: |key| format!("Test {key}"),
+    test_takes: |minutes| match minutes {
+        Some(1) => "The test takes about 1 minute.".to_owned(),
+        Some(minutes) => format!("The test takes about {minutes} minutes."),
+        None => "The test takes 5 to 10 minutes.".to_owned(),
+    },
+    test_starts_model: "It starts the model and stops it again afterwards.",
+    test_takes_turns: "If another program is using the model, the two take turns.",
+    test_is_first: |key| format!("First, the test of {key} has to finish or be cancelled."),
+    cancel_test: "Cancel test",
+    test_line: |key, part| format!("Test of {key}: {part}"),
+    test_begins: "The test begins",
+    test_starts: "Starts the model",
+    test_part: |part| match part {
+        Part::WarmUp => "Gets the model ready".to_owned(),
+        Part::ShortText => "Measures the speed".to_owned(),
+        Part::LongText => "Reads a long text".to_owned(),
+        Part::NextQuestion => "Answers another question about the long text".to_owned(),
+        Part::Tool { number, of, .. } => format!("Tool call {number} of {of}"),
+        Part::Job {
+            number, of, step, ..
+        } => format!("Job {number} of {of}, step {step}"),
+        Part::WaitingForOthers => "Waits for another program".to_owned(),
+        Part::CoolingDown => "Waits until this Mac has cooled down".to_owned(),
+    },
+    test_job: |number, of| format!("Job {number} of {of}"),
+    test_stops: "Stops the model",
+    test_cancelling: "Cancelling",
+    test_waiting_hint: "Another program is using the model right now. The test goes on as soon as it is done.",
+    test_cooling_hint: "A warm Mac is slower. The test waits at most 3 minutes, so that the numbers can be compared.",
+    test_then_starts: |key| format!("After that, {key} starts."),
+    test_done: "Test finished",
+    test_without_result: "Test without a result",
+    test_failed: |key| format!("The test of {key} has no result."),
+    why_test_failed: |error| match error {
+        TrialError::NotRunning => "The model was not running.",
+        TrialError::NotReady => "The model is loading right now. Test it as soon as it is running.",
+        TrialError::Busy => "A second copy of LlmManager is testing a model right now.",
+        TrialError::InUse => {
+            "Another program was using the model all the time. Test it again when it is free."
+        }
+        TrialError::Stopped => "The model was stopped during the test.",
+        TrialError::Replaced => "Another model was started during the test, or the same one again.",
+        TrialError::Crashed => "The model crashed during the test.",
+        TrialError::Silent => "The model did not answer any more.",
+        TrialError::Broken => "The connection to the model was lost in the middle of an answer.",
+        TrialError::Refused { .. } => "The server refused a question of the test.",
+        TrialError::Failed(_) => "An answer of the model ended with an error.",
+        TrialError::ContextTooSmall => {
+            "The context of the model is too small for the test. Start it with more context."
+        }
+        TrialError::Unclear(_) => "The server gave an answer that LlmManager does not understand.",
+        TrialError::System(_) => "macOS reported an error.",
+    },
+    why_test_taken_over: "While the model was starting, another one was started, or everything was stopped.",
+    test_not_stored: "The result was not saved. It will be gone when you quit LlmManager.",
+    test_left_something: "After the test, not everything is as it was before.",
+
+    last_test: "Last test",
+    tested_with: |date, context, program| format!("On {date} with {context} context in {program}"),
+    answer_speed: "Answers",
+    long_wait: "Long text",
+    next_wait: "Next question",
+    tool_calls: "Tools",
+    small_jobs: "Jobs",
+    faster_than_reading: "Faster than people read",
+    like_reading: "About as fast as people read",
+    slower_than_reading: "Slower than people read",
+    token_speed: |speed| format!("{speed} tokens per second"),
+    read_speed: |tokens, speed| format!("{tokens} tokens, reads {speed} per second"),
+    seconds: |seconds| format!("{seconds} seconds"),
+    minutes_and_seconds: |minutes, seconds| format!("{minutes} min {seconds} s"),
+    answer_begins_after: |time| format!("The answer begins after {time}"),
+    found_in_long_text: "The model has found the line that it was asked for.",
+    not_found_in_long_text: "The model has not found the line that it was asked for.",
+    long_text_unanswered: "The model has thought for too long and has not named the line that it was asked for.",
+    long_text_left_out: |context, needed| {
+        format!("Not tested: {context} context is too small, it needs {needed} tokens")
+    },
+    jobs_left_out: "Not tested: the context is too small",
+    right_of: |right, all| format!("{right} of {all} right"),
+    done_of: |done, all| format!("{done} of {all} done"),
+    about_tool_calls: "With tools, an agent such as hermes reads files, for example. For the jobs, it needs several of them one after the other.",
+    thinks_always: "The model thinks before every answer. The waiting times end when it begins to think, so the answer itself comes later.",
+    failed_calls: |number| {
+        count(
+            Language::English,
+            number,
+            "wrong tool call",
+            "wrong tool calls",
+        )
+    },
+    failed_jobs: |number| count(Language::English, number, "job not done", "jobs not done"),
+    case_name: |case| match case {
+        Case::Weather => "Ask for the weather",
+        Case::ReadFile => "Read a file",
+        Case::Search => "Search the web",
+        Case::Shell => "Run a command in the terminal",
+        Case::NoTool => "Answer without a tool",
+        Case::UseResult => "Answer with the result of a tool",
+        Case::TwoCalls => "Look up two things",
+        Case::RightTool => "Choose from 20 similar tools",
+        Case::Nested => "Create an order with many details",
+        Case::Retry => "Try again after an error",
+    },
+    case_failed: |case, outcome| match (outcome, case) {
+        (CaseOutcome::Passed, _) => "Right.",
+        (CaseOutcome::CutOff, _) => "The model did not finish, because its answer was too long.",
+        (CaseOutcome::NoAnswer, _) => "The model did not answer anything.",
+        (_, Case::Weather) => "The model did not ask for the weather in Munich.",
+        (_, Case::ReadFile) => "The model did not read the file that was asked for.",
+        (_, Case::Search) => {
+            "The model searched for something else, or gave a wrong number of results."
+        }
+        (_, Case::Shell) => "The command of the model does not answer the question.",
+        (_, Case::NoTool) => "The model used a tool without need, or its answer was wrong.",
+        (_, Case::UseResult) => "The model did not say what the tool had reported.",
+        (_, Case::TwoCalls) => "The model did not ask for both cities.",
+        (_, Case::RightTool) => "The model took another tool, or gave it wrong details.",
+        (_, Case::Nested) => "Something in the order is missing or wrong.",
+        (_, Case::Retry) => "The model did not correct its mistake by itself.",
+    },
+    job_name: |job| match job {
+        Job::LogReport => "Count errors in log files",
+        Job::ChangePort => "Change a number in several files",
+        Job::CloseTickets => "Close the right tickets",
+    },
+    job_failed: |outcome, problem| match (problem, outcome) {
+        (Some(JobProblem::Harm), _) => {
+            "The model changed something that it should have left alone."
+        }
+        (Some(JobProblem::BadCall), _) => {
+            "The model called a tool in a way that no program understands."
+        }
+        (_, CaseOutcome::CutOff) => "The model did not finish, because it took too long.",
+        (Some(JobProblem::WrongResult), _) => "The model did it, but not right.",
+        (Some(JobProblem::Unfinished), _) => "The model stopped before everything was done.",
+        (None, CaseOutcome::NoAnswer) => "The model did not answer anything.",
+        (None, CaseOutcome::Wrong) => "The result is wrong.",
+        (None, CaseOutcome::Passed) => "Done.",
+    },
+    harm: |job| {
+        format!(
+            "Be careful: in “{job}”, the model changed something that it should have left alone. Do not let it work on important files on its own. The files of the test are not real, so nothing has happened to your Mac."
+        )
+    },
+    last_answer: "What the model said or did at the end",
+    doubt: |doubt| match doubt {
+        Doubt::MoreSwap { .. } => "there was not enough memory".to_owned(),
+        Doubt::MuchSwap(_) => "memory was already short before".to_owned(),
+        Doubt::Heat(Heat::Normal | Heat::Fair) => "this Mac was still warm".to_owned(),
+        Doubt::Heat(Heat::Serious | Heat::Critical) => "this Mac was hot".to_owned(),
+        Doubt::Battery => "this Mac was running on battery".to_owned(),
+        Doubt::LowPowerMode => "Low Power Mode was on".to_owned(),
+        Doubt::OtherRequest => "another program used the model".to_owned(),
+        Doubt::Download => "LlmManager was downloading something".to_owned(),
+        Doubt::Load(load) => match &load.busiest {
+            Some(busiest) => format!(
+                "other programs kept this Mac busy (most of all {})",
+                busiest.name
+            ),
+            None => "other programs kept this Mac busy".to_owned(),
+        },
+    },
+    hard_to_compare: |doubts| {
+        format!(
+            "Hard to compare with other tests, because {}.",
+            listed(doubts, "and")
+        )
+    },
+    results_unreadable: |number| {
+        let results = count(Language::English, number, "saved result", "saved results");
+        let verbs = if number == 1 {
+            "cannot be read and stays"
+        } else {
+            "cannot be read and stay"
+        };
+        format!("{results} {verbs} in the file.")
+    },
+    results_not_read: "The saved test results cannot be read right now.",
+
+    stopped_for_test: |key| {
+        format!("{key} is running. It is stopped for the test and not started again afterwards.")
+    },
+    not_loaded_again: "What is unloaded for the test is not loaded again afterwards.",
+    unload_and_test_question: |count, key| {
+        let them = if count == 1 { "it" } else { "them" };
+        format!("Unload {them} and test {key}?")
+    },
+    test_anyway_question: |key| format!("Test {key} anyway?"),
+    unload_and_test: "Unload and test",
+    test_anyway: "Test anyway",
+    is_being_tested: |key| {
+        format!("{key} is being tested. The test would have to end without a result.")
+    },
+    end_test_and_start_question: |key| format!("Cancel the test and start {key}?"),
+    end_test_and_stop_question: |key| format!("Cancel the test and stop {key}?"),
+    end_test_and_start: "Cancel test and start",
+    end_test_and_stop: "Cancel test and stop",
+    keep_testing: "Keep testing",
+    quit_while_testing: |key| {
+        format!(
+            "{key} is being tested. If you quit, the test ends without a result. If the model was only started for the test, it is stopped again."
+        )
+    },
+    end_test_and_quit: "Cancel the test and quit",
 
     menu_about: "About LlmManager",
     menu_settings: "Settings…",

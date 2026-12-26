@@ -18,6 +18,8 @@ pub enum Action {
     Show,
     /// Opens the list of downloads.
     Downloads,
+    /// Opens the details of the model that is tested, or that was.
+    Test,
     Settings,
     Close,
     Quit,
@@ -26,11 +28,12 @@ pub enum Action {
 
 impl Action {
     /// All but [`Self::Start`]
-    const FIXED: [(&str, Self); 8] = [
+    const FIXED: [(&str, Self); 9] = [
         ("end", Self::End),
         ("open", Self::Open),
         ("show", Self::Show),
         ("downloads", Self::Downloads),
+        ("test", Self::Test),
         ("settings", Self::Settings),
         ("close", Self::Close),
         ("quit", Self::Quit),
