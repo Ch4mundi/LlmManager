@@ -22,7 +22,7 @@ const MOMENTS: [Part; 3] = [
 ];
 
 /// Everything that a test must leave as it was
-fn files(desk: &Desk) -> Vec<(String, Option<Vec<u8>>)> {
+pub(super) fn files(desk: &Desk) -> Vec<(String, Option<Vec<u8>>)> {
     let paths = &desk.mac.paths;
     let files = [
         paths.selected_file(),
@@ -42,7 +42,11 @@ fn files(desk: &Desk) -> Vec<(String, Option<Vec<u8>>)> {
 impl Desk {
     /// Nothing runs, and `big` was used last.
     fn idle(dialect: Dialect) -> Self {
-        let desk = Self::new(dialect);
+        Self::new(dialect).at_rest()
+    }
+
+    pub(super) fn at_rest(self) -> Self {
+        let desk = self;
         desk.mac.fake.outside(|world| {
             world.llm_stop();
             world.run = Started::Loads(2);
@@ -66,11 +70,11 @@ impl Desk {
         desk
     }
 
-    fn select(&self, key: &str) {
+    pub(super) fn select(&self, key: &str) {
         fs::write(self.mac.paths.selected_file(), format!("{key}\n")).unwrap();
     }
 
-    fn selected(&self) -> Option<String> {
+    pub(super) fn selected(&self) -> Option<String> {
         fs::read_to_string(self.mac.paths.selected_file()).ok()
     }
 
@@ -109,7 +113,7 @@ impl Desk {
     }
 
     /// The models in memory, in both programs
-    fn loaded(&self) -> Vec<String> {
+    pub(super) fn loaded(&self) -> Vec<String> {
         let has_server = self.mac.fake.world().pid.is_some();
         // Without a server, it can also be the one that did not start.
         let in_llama = self.mac.running().filter(|_| has_server);
@@ -119,7 +123,7 @@ impl Desk {
     }
 
     /// Nothing runs or comes back, and nobody can see that there was a test.
-    fn assert_as_before(&self, before: &[(String, Option<Vec<u8>>)]) {
+    pub(super) fn assert_as_before(&self, before: &[(String, Option<Vec<u8>>)]) {
         assert_eq!(files(self), before);
         assert_eq!(self.loaded(), [""; 0]);
         assert_eq!(self.mac.fake.world().restarts_left(), None);

@@ -440,6 +440,13 @@ impl LlamaServer {
         Ok(())
     }
 
+    /// Leaves the server of a start running, but selects the model from before the start, if nobody
+    /// else has selected one.
+    pub(crate) fn keep(&self, running: &Running) -> Result<(), Failure> {
+        let restored = running.selection.restore();
+        Ok(restored.map_err(|error| Reason::NotSelected(error.to_string()))?)
+    }
+
     #[cfg(test)]
     pub fn stop(&self) -> Result<(), Failure> {
         let _lock = control::lock(&self.paths)?;

@@ -43,20 +43,33 @@ pub struct Pages {
 
 /// The day at this time, in seconds since 1970, in the time zone of this Mac
 pub fn local_date(seconds: u64) -> Option<Date> {
-    let time = libc::time_t::try_from(seconds).ok()?;
-    let mut parts = MaybeUninit::<libc::tm>::zeroed();
-    // SAFETY: Both pointers are valid during the call. It writes `parts` as a whole, or returns null.
-    let parts = unsafe {
-        if libc::localtime_r(&raw const time, parts.as_mut_ptr()).is_null() {
-            return None;
-        }
-        parts.assume_init()
-    };
+    let parts = local_parts(seconds)?;
     Some(Date {
         year: u16::try_from(parts.tm_year + 1900).ok()?,
         month: u8::try_from(parts.tm_mon + 1).ok()?,
         day: u8::try_from(parts.tm_mday).ok()?,
     })
+}
+
+/// What the clock of this Mac showed at this time, as hour and minute
+pub fn local_time(seconds: u64) -> Option<(u8, u8)> {
+    let parts = local_parts(seconds)?;
+    Some((
+        u8::try_from(parts.tm_hour).ok()?,
+        u8::try_from(parts.tm_min).ok()?,
+    ))
+}
+
+fn local_parts(seconds: u64) -> Option<libc::tm> {
+    let time = libc::time_t::try_from(seconds).ok()?;
+    let mut parts = MaybeUninit::<libc::tm>::zeroed();
+    // SAFETY: Both pointers are valid during the call. It writes `parts` as a whole, or returns null.
+    unsafe {
+        if libc::localtime_r(&raw const time, parts.as_mut_ptr()).is_null() {
+            return None;
+        }
+        Some(parts.assume_init())
+    }
 }
 
 /// What one process uses, in bytes
@@ -335,6 +348,10 @@ mod tests {
         let date = local_date(1_766_664_000).unwrap();
         assert_eq!((date.year, date.month, date.day), (2025, 12, 25));
         assert_eq!(local_date(u64::MAX), None);
+        // Some time zones are off by half an hour.
+        let minute = |seconds: u64| local_time(1_766_664_000 + seconds).unwrap().1;
+        assert_eq!(minute(300), (minute(0) + 5) % 60);
+        assert_eq!(local_time(u64::MAX), None);
     }
 
     #[test]

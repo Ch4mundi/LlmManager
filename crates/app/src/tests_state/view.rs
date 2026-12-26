@@ -6,12 +6,12 @@ use llm_core::control::Phase;
 use llm_core::i18n::{Language, Texts};
 use llm_core::trial::{
     CaseOutcome, CaseResult, JobProblem, JobResult, LongText, Part, Program, Progress, Report,
-    Speed, TrialError,
+    Rest, Speed, TrialError,
 };
 
-use super::{Ended, How, Next, Stage, Testing, TestsState};
+use super::{Ended, How, Next, Pause, Place, Stage, Testing, TestsState};
 use crate::models::ModelsState;
-use crate::server::{Elapsed, Place, ServerState, focus};
+use crate::server::{Elapsed, Place as Focus, ServerState, focus};
 use crate::state::{AppState, Screen};
 
 /// People read about 4 words per second, and that is 5 to 10 tokens, depending on the language.
@@ -19,7 +19,7 @@ const READING: std::ops::Range<f64> = 5.0..10.0;
 
 /// In the details of the model that is being tested
 #[component]
-pub fn TestPanel(near: Place) -> Element {
+pub fn TestPanel(near: Focus) -> Element {
     let texts = use_context::<AppState>().texts();
     let tests = use_context::<TestsState>();
     let test = use_context::<ServerState>().test;
@@ -27,28 +27,49 @@ pub fn TestPanel(near: Place) -> Element {
     let Some(testing) = test.as_ref() else {
         return rsx! {};
     };
-    let next = match &testing.next {
-        Some(Next::Start(wish)) => Some((texts.test_then_starts)(&wish.entry.key)),
-        Some(Next::Stop(_)) | None => None,
-    };
+    if let Some(former) = tests.starting_former() {
+        return rsx! {
+            p { class: "hint", {format!("{former}: {}", texts.starts_former)} }
+        };
+    }
+    let position = testing.position();
 
     rsx! {
         div { class: "running",
-            span { class: "running-word", {what_it_does(testing, texts)} }
-            Elapsed { since: testing.since }
-            if !testing.is_ending() {
-                button {
-                    r#type: "button",
-                    class: "button",
-                    tabindex: "0",
-                    onclick: move |_| {
-                        focus(near);
-                        tests.cancel();
-                    },
-                    {texts.cancel_test}
+            span { class: "running-word",
+                if let Some((number, of)) = position {
+                    {(texts.test_of)(number, of)}
+                    ": "
                 }
+                {what_it_does(testing, texts)}
+            }
+            Elapsed { since: testing.since }
+            // Two buttons are too wide for the same line.
+            if position.is_none() {
+                CancelButtons { near }
             }
         }
+        if position.is_some() {
+            CancelButtons { near }
+        }
+        Waiting {}
+    }
+}
+
+/// Why nothing happens at the moment, and what happens afterwards
+#[component]
+pub fn Waiting() -> Element {
+    let texts = use_context::<AppState>().texts();
+    let test = use_context::<ServerState>().test;
+    let test = test.read();
+    let Some(testing) = test.as_ref() else {
+        return rsx! {};
+    };
+    let next = match testing.next() {
+        Some(Next::Start(wish)) => Some((texts.test_then_starts)(&wish.entry.key)),
+        Some(Next::Stop(_)) | None => None,
+    };
+    rsx! {
         if let Some(why) = why_it_waits(testing, texts) {
             p { class: "hint", {why} }
         }
@@ -58,18 +79,64 @@ pub fn TestPanel(near: Place) -> Element {
     }
 }
 
-/// With the step of a job, which is too much for the sidebar
-fn what_it_does(testing: &Testing, texts: &Texts) -> String {
-    match testing.now {
-        Some(Progress::Testing(part)) if !testing.is_cancelled() => (texts.test_part)(part),
-        _ => Stage::of(testing).text(texts),
+/// Ends the test that is running, or all of them if there are several
+#[component]
+pub fn CancelButtons(near: Focus) -> Element {
+    let texts = use_context::<AppState>().texts();
+    let tests = use_context::<TestsState>();
+    let test = use_context::<ServerState>().test;
+    let test = test.read();
+    let Some(testing) = test.as_ref().filter(|testing| !testing.is_ending()) else {
+        return rsx! {};
+    };
+    let has_more = testing.position().is_some_and(|(number, of)| number < of);
+    let is_testing = !testing.is_cancelled() && testing.now != Some(Progress::Stopping);
+
+    rsx! {
+        div { class: "buttons",
+            if has_more && is_testing {
+                button {
+                    r#type: "button",
+                    class: "button",
+                    tabindex: "0",
+                    onclick: move |_| {
+                        focus(near);
+                        tests.cancel_one();
+                    },
+                    {texts.cancel_this_test}
+                }
+            }
+            button {
+                r#type: "button",
+                class: "button",
+                tabindex: "0",
+                onclick: move |_| {
+                    focus(near);
+                    tests.cancel();
+                },
+                if has_more { {texts.cancel_all_tests} } else { {texts.cancel_test} }
+            }
+        }
     }
 }
 
-/// Why nothing happens at the moment
+/// With the step of a job, which is too much for the sidebar
+pub fn what_it_does(testing: &Testing, texts: &Texts) -> String {
+    match (Stage::of(testing), testing.now) {
+        (Stage::Part(_), Some(Progress::Testing(part))) => (texts.test_part)(part),
+        (stage, _) => stage.text(texts),
+    }
+}
+
 fn why_it_waits(testing: &Testing, texts: &Texts) -> Option<&'static str> {
     if testing.is_cancelled() {
         return None;
+    }
+    match testing.in_queue.as_ref().and_then(|queue| queue.pause) {
+        Some(Pause::Rests(Rest::Memory)) => return Some(texts.memory_rest_hint),
+        Some(Pause::Rests(Rest::Heat)) => return Some(texts.heat_rest_hint),
+        Some(Pause::StartsFormer) => return None,
+        None => {}
     }
     match testing.now? {
         Progress::Testing(Part::CoolingDown) => Some(texts.test_cooling_hint),
@@ -82,7 +149,7 @@ fn why_it_waits(testing: &Testing, texts: &Texts) -> Option<&'static str> {
 
 /// In the details too: how the last test of this model has ended
 #[component]
-pub fn TestNote(id: String, near: Place) -> Element {
+pub fn TestNote(id: String, near: Focus) -> Element {
     let texts = use_context::<AppState>().texts();
     let tests = use_context::<TestsState>();
     let ended = tests.ended.read();
@@ -103,7 +170,7 @@ pub fn TestNote(id: String, near: Place) -> Element {
 }
 
 #[component]
-fn TestProblem(ended: Ended, near: Place) -> Element {
+fn TestProblem(ended: Ended, near: Focus) -> Element {
     let texts = use_context::<AppState>().texts();
     let tests = use_context::<TestsState>();
     let (title, why, detail) = match &ended.how {
@@ -152,7 +219,7 @@ fn TestProblem(ended: Ended, near: Place) -> Element {
 }
 
 /// What a program has said, if there is more than the text already says
-fn technical(error: &TrialError) -> Option<String> {
+pub fn technical(error: &TrialError) -> Option<String> {
     let says_more = matches!(
         error,
         TrialError::Refused { .. }
@@ -173,11 +240,11 @@ pub fn TestStatus() -> Element {
     let test = use_context::<ServerState>().test;
     // Not the whole test, which changes with every step
     let since = use_memo(move || test.read().as_ref().map(|testing| testing.since));
-    let mut screen = state.screen;
+    let (mut screen, mut is_comparing) = (state.screen, tests.is_comparing);
     let line = tests.outside.read().clone();
-    let color = |stage| match stage {
-        Stage::Done => "on",
-        Stage::WithoutResult => "bad",
+    let color = |stage: Stage| match stage {
+        Stage::Done | Stage::AllDone { .. } if stage.is_good() => "on",
+        Stage::WithoutResult | Stage::AllDone { .. } => "bad",
         _ => "working",
     };
 
@@ -191,21 +258,37 @@ pub fn TestStatus() -> Element {
         if let Some(line) = line {
             section { class: "server test", aria_label: texts.nav_tests,
                 h2 { aria_hidden: "true", {texts.nav_tests} }
+                if let Some((number, of)) = line.position {
+                    p { class: "server-name", {(texts.test_of)(number, of)} }
+                }
                 p { class: "server-state {color(line.stage)}", {line.stage.text(texts)} }
-                p { class: "server-name", {line.key.clone()} }
+                // Several finished tests have no name of their own.
+                if !line.key.is_empty() {
+                    p { class: "server-name", {line.key.clone()} }
+                }
                 if let Some(since) = since() {
                     Elapsed { since }
                 }
-                if !tests.shows_details_of(&line.model_id) {
+                if !tests.is_open(&line.place) {
                     button {
                         r#type: "button",
                         class: "button",
                         tabindex: "0",
                         // "Show" alone says too little without the lines around it.
-                        aria_label: format!("{}: {}", texts.show, line.key),
-                        onclick: move |_| {
-                            models.select(&line.model_id);
-                            screen.set(Screen::Models);
+                        aria_label: if line.key.is_empty() {
+                            format!("{}: {}", texts.show, texts.nav_tests)
+                        } else {
+                            format!("{}: {}", texts.show, line.key)
+                        },
+                        onclick: move |_| match &line.place {
+                            Place::Model(id) => {
+                                models.select(id);
+                                screen.set(Screen::Models);
+                            }
+                            Place::TestsScreen => {
+                                is_comparing.set(false);
+                                screen.set(Screen::Tests);
+                            }
                         },
                         {texts.show}
                     }
@@ -237,17 +320,30 @@ pub fn LastTest(id: String) -> Element {
         section { class: "part last-test",
             h3 { {texts.last_test} }
             if let Some(report) = report {
-                Result { report }
+                TestResult { report }
             }
-            if results.unreadable > 0 {
-                p { class: "hint", {(texts.results_unreadable)(results.unreadable)} }
-            }
-            if let Some(error) = not_read.as_ref() {
-                p { class: "hint", {texts.results_not_read} }
-                details {
-                    summary { tabindex: "0", {texts.technical_details} }
-                    p { class: "technical", lang: "en", {error.clone()} }
-                }
+            NotRead {}
+        }
+    }
+}
+
+/// Results that are in the file, but not in the window
+#[component]
+pub fn NotRead() -> Element {
+    let texts = use_context::<AppState>().texts();
+    let tests = use_context::<TestsState>();
+    let unreadable = tests.results.read().unreadable;
+    let not_read = tests.not_read.read();
+
+    rsx! {
+        if unreadable > 0 {
+            p { class: "hint", {(texts.results_unreadable)(unreadable)} }
+        }
+        if let Some(error) = not_read.as_ref() {
+            p { class: "hint", {texts.results_not_read} }
+            details {
+                summary { tabindex: "0", {texts.technical_details} }
+                p { class: "technical", lang: "en", {error.clone()} }
             }
         }
     }
@@ -261,7 +357,7 @@ struct Row {
 }
 
 #[component]
-fn Result(report: Report) -> Element {
+pub fn TestResult(report: Report) -> Element {
     let state = use_context::<AppState>();
     let (language, texts) = (state.language(), state.texts());
     let doubts: Vec<String> = report.doubts().iter().map(texts.doubt).collect();
@@ -355,12 +451,16 @@ fn Failed(name: &'static str, why: &'static str, answer: Option<String>) -> Elem
     }
 }
 
-fn tested_with(report: &Report, language: Language) -> String {
-    let texts = language.texts();
-    let program = match report.subject.program {
+pub fn program_name(program: Program) -> &'static str {
+    match program {
         Program::LlamaServer => "llama.cpp",
         Program::LmStudio => "LM Studio",
-    };
+    }
+}
+
+fn tested_with(report: &Report, language: Language) -> String {
+    let texts = language.texts();
+    let program = program_name(report.subject.program);
     let date = report.date();
     let date = date.map_or_else(|| texts.unknown.to_owned(), |date| language.date(date));
     (texts.tested_with)(&date, &language.context(report.subject.context), program)
@@ -444,7 +544,7 @@ fn wait(speed: &Speed, language: Language) -> String {
 }
 
 /// `0,8 Sekunden`, `42 Sekunden`, `2 Min. 5 Sek.`
-fn time(seconds: f64, language: Language) -> String {
+pub fn time(seconds: f64, language: Language) -> String {
     let texts = language.texts();
     if seconds < 9.95 {
         return (texts.seconds)(&language.decimal(seconds, 1));
@@ -456,7 +556,7 @@ fn time(seconds: f64, language: Language) -> String {
     (texts.minutes_and_seconds)(whole / 60, whole % 60)
 }
 
-fn speed_text(speed: f64, language: Language) -> String {
+pub fn speed_text(speed: f64, language: Language) -> String {
     if speed < 99.95 {
         language.decimal(speed, 1)
     } else {

@@ -40,6 +40,9 @@ pub enum Ending {
     Asks(Vec<Occupant>),
     /// Somebody else started or stopped something while the model was starting.
     TakenOver,
+    /// Only in a queue: somebody else has started a model since the queue began, so this one was not
+    /// started at all.
+    Occupied,
     NotStarted(Failure),
     Failed(TrialError),
 }
@@ -83,6 +86,19 @@ impl Control {
             Err(error) => return Ending::Failed(error).into(),
         };
         let _awake = mac::stay_awake("a model is being tested");
+        self.test_locked(plan, model, agreed, options, cancel, progress)
+    }
+
+    /// The same for whoever has the lock of all tests already.
+    pub(super) fn test_locked(
+        &self,
+        plan: Plan,
+        model: &Model,
+        agreed: &[Occupant],
+        options: &Options,
+        cancel: &Cancel,
+        progress: &dyn Fn(Progress),
+    ) -> Tested {
         let undo = match Server::find(self, plan.entry) {
             Ok(_) => None,
             // Somebody has just started it, and waits for it.
@@ -103,7 +119,12 @@ impl Control {
         };
         let testing = |part| progress(Progress::Testing(part));
         let ending = match self.try_locked(plan.entry, model, options, cancel, &testing) {
-            Ok(report) => {
+            Ok(mut report) => {
+                // A model that ran before can be older than the last change of the entry.
+                let subject = &mut report.subject;
+                if undo.is_some() && subject.context != plan.entry.context {
+                    subject.asked_context = Some(plan.entry.context);
+                }
                 // Before the model is stopped, which can take a while or fail.
                 let not_stored = results::add(self.paths(), &report).err();
                 Ending::Done {

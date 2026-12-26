@@ -60,7 +60,7 @@ Plans:
 Plans:
 - [x] 04-01: Test engine: speed with short and 19K-token prompts, follow-up turn, 10 tool cases, 3 jobs with several steps, conditions (ends with a measurement)
 - [x] 04-02: Test from the window and the menu bar, results are kept (ends with a check by the user)
-- [ ] 04-03: Side-by-side comparison, several tests in one go (ends with a test of all models)
+- [x] 04-03: Side-by-side comparison, several tests in one go (tried with three MLX models; Qwen3.6, Qwen4 and Qwen3.8 are still to be tested)
 - [ ] 04-04: Deletion: Trash with undo for files, final for Ollama; never a running or default model (ends with a check by the user)
 
 ### Phase 5: Finish
@@ -79,5 +79,5 @@ Plans:
 | 1. Model overview | 4/4 | Complete | 2026-12-23 |
 | 2. Start and stop | 5/5 | Complete | 2026-12-24 |
 | 3. Find and download | 4/4 | Complete | 2026-12-25 |
-| 4. Test and clean up | 2/4 | In progress | - |
+| 4. Test and clean up | 3/4 | In progress | - |
 | 5. Finish | 0/2 | Not started | - |

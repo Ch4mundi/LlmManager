@@ -9,6 +9,7 @@ use crate::models::ModelsScreen;
 use crate::server::ServerStatus;
 use crate::state::{AppState, Screen};
 use crate::status::{MemoryNotice, MemoryStatus};
+use crate::tests::TestsScreen;
 use crate::tests_state::TestStatus;
 use crate::window::WindowMessage;
 
@@ -17,8 +18,8 @@ pub fn Shell() -> Element {
     let state = use_context::<AppState>();
     let texts = state.texts();
     let screen = (state.screen)();
-    // These two have their own header.
-    let is_fixed = matches!(screen, Screen::Models | Screen::Find);
+    // The others have their own header.
+    let is_fixed = screen != Screen::Settings;
 
     rsx! {
         div { class: "app", lang: state.language().code(),
@@ -99,26 +100,6 @@ fn NoticeBar() -> Element {
                     }
                 }
             }
-        }
-    }
-}
-
-/// Leads to the button until there is a comparison. Whoever wants to test a model looks here first.
-#[component]
-fn TestsScreen() -> Element {
-    let state = use_context::<AppState>();
-    let texts = state.texts();
-    let mut screen = state.screen;
-
-    rsx! {
-        p { {texts.tests_about} }
-        p { {texts.tests_start_there} }
-        button {
-            r#type: "button",
-            class: "button",
-            tabindex: "0",
-            onclick: move |_| screen.set(Screen::Models),
-            {texts.open_models}
         }
     }
 }
@@ -212,8 +193,9 @@ mod tests {
     fn the_empty_tests_screen_leads_to_the_models() {
         let home = TestHome::new();
         let mut app = TestApp::start(&home.paths, Language::German);
+        app.settle();
         let html = app.change(|mut state| state.screen.set(Screen::Tests));
-        assert!(shows(&html, DE.tests_start_there));
+        assert!(shows(&html, DE.nothing_to_test));
         let html = app.click(DE.open_models);
         assert!(html.contains(&format!("<h1>{}</h1>", DE.nav_models)));
     }

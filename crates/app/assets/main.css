@@ -1698,3 +1698,438 @@ details .files {
 .about-version .actions {
   margin-top: 0;
 }
+
+/* Tests screen: the header and the buttons for the chosen models stay, all between them scrolls. */
+
+.toolbar .choose-all {
+  margin-left: auto;
+}
+
+.toolbar label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.button[aria-pressed="true"] {
+  border-color: var(--focus);
+  background: var(--selected);
+  color: var(--selected-text);
+}
+
+.tests {
+  border-top: 1px solid var(--border);
+}
+
+.tests-more {
+  display: grid;
+  gap: 6px;
+  padding: 12px 20px;
+}
+
+/* Always there for screen readers, but without a gap of its own */
+.tests-more:empty {
+  padding: 0;
+}
+
+.results {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-variant-numeric: tabular-nums;
+}
+
+.results th,
+.results td {
+  padding: 8px 6px;
+  font-weight: 400;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.results thead th {
+  width: 86px;
+  padding: 6px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
+.results thead th:nth-child(2) {
+  width: auto;
+}
+
+.results thead th:last-child {
+  width: 132px;
+  padding-right: 20px;
+}
+
+.results .choose,
+.results thead .choose {
+  width: 42px;
+  padding-left: 20px;
+}
+
+.results td:last-child:not(.behind) {
+  padding-right: 20px;
+}
+
+.results thead button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-weight: 600;
+  text-align: left;
+}
+
+.results thead button:hover,
+.result-name:hover {
+  text-decoration: underline;
+}
+
+/* Which column sorts the table. Screen readers get it from the column itself. */
+.results [aria-sort="ascending"] button::after {
+  content: " ↑";
+}
+
+.results [aria-sort="descending"] button::after {
+  content: " ↓";
+}
+
+.results .unit {
+  display: block;
+  font-size: 11px;
+}
+
+.results tbody {
+  border-bottom: 1px solid var(--line);
+}
+
+.results tbody.open {
+  background: var(--sidebar);
+}
+
+.results input,
+.untested input {
+  margin: 3px 0 0;
+  accent-color: var(--focus);
+}
+
+/* A long name goes on below its first letter, not below the triangle. */
+.result-name {
+  padding: 0 0 0 12px;
+  border: 0;
+  text-indent: -12px;
+  background: none;
+  font-weight: 500;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+/* The triangle of a macOS list that can be opened */
+.result-name::before {
+  display: inline-block;
+  width: 12px;
+  text-indent: 0;
+  color: var(--text-soft);
+  font-size: 9px;
+  content: "▶";
+}
+
+.result-name[aria-expanded="true"]::before {
+  content: "▼";
+}
+
+.about {
+  color: var(--text-soft);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.results .about span {
+  white-space: nowrap;
+}
+
+.results .about,
+.results .tag {
+  margin-left: 12px;
+}
+
+.careful {
+  display: block;
+  color: var(--too-big);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.results .behind {
+  padding: 4px 20px 18px 60px;
+}
+
+.behind .last-test,
+.behind .older,
+.older li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+
+.behind .hint {
+  font-size: 12px;
+}
+
+.older ul,
+.untested ul,
+.turns {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.older li {
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+
+.older ul {
+  margin-top: 8px;
+}
+
+.older-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+
+.older-row .hint {
+  flex: 1;
+}
+
+.untested .section-title {
+  margin: 0;
+}
+
+.tests-intro {
+  padding: 10px 20px 4px;
+}
+
+.untested li {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--line);
+}
+
+.untested .new-name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.untested strong {
+  font-weight: 500;
+}
+
+.untested .verdict {
+  margin-top: 2px;
+}
+
+.tests-foot {
+  display: grid;
+  flex: none;
+  gap: 4px;
+  padding: 10px 20px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--sidebar);
+}
+
+.tests-foot-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.tests-foot-row > .buttons {
+  margin-left: auto;
+}
+
+.fixed .tests-foot p {
+  max-width: none;
+  font-size: 12px;
+}
+
+.number-chosen {
+  font-weight: 600;
+}
+
+/* What several tests in one go are doing, and how they have ended */
+.queue {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  margin: 12px 20px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--sidebar);
+}
+
+.queue h2 {
+  min-width: 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.queue .hint {
+  font-size: 12px;
+}
+
+.turns li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 150px;
+  gap: 2px 14px;
+  padding: 5px 0;
+  border-top: 1px solid var(--border);
+}
+
+.turn-name {
+  overflow-wrap: anywhere;
+}
+
+.turns .why {
+  display: grid;
+  grid-column: 1 / -1;
+  gap: 4px;
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
+.turns .why:empty {
+  display: none;
+}
+
+.tests > .notice.question {
+  display: grid;
+}
+
+.tests > .notice.question ul {
+  margin-bottom: 8px;
+}
+
+/* Up to four models next to each other */
+.comparison {
+  border-top: 1px solid var(--border);
+}
+
+.comparison:focus-visible {
+  outline-offset: -2px;
+}
+
+.comparison table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-variant-numeric: tabular-nums;
+}
+
+.comparison th,
+.comparison td {
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--line);
+  font-weight: 400;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.comparison tr > :first-child {
+  padding-left: 20px;
+}
+
+.comparison tr > :last-child {
+  padding-right: 20px;
+}
+
+.comparison thead th:first-child {
+  width: 168px;
+}
+
+/* The words next to the values name the models by their letters, so these stay visible. */
+.comparison .letters th {
+  position: sticky;
+  top: 0;
+  padding-top: 8px;
+  border-bottom: 0;
+  background: var(--background);
+}
+
+.comparison .names th {
+  padding-top: 0;
+  padding-bottom: 10px;
+}
+
+.comparison th[scope="row"] {
+  color: var(--text-soft);
+}
+
+.comparison .group th {
+  padding-top: 14px;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.comparison .tag {
+  display: inline-block;
+  margin-top: 2px;
+  white-space: normal;
+}
+
+.letter {
+  display: inline-block;
+  min-width: 20px;
+  border-radius: 4px;
+  background: var(--selected);
+  color: var(--selected-text);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.side-name {
+  font-weight: 600;
+}
+
+.same,
+.word {
+  display: block;
+  font-size: 12px;
+}
+
+.same {
+  color: var(--text);
+}
+
+.comparison .is-better,
+.comparison .is-harmful {
+  font-weight: 600;
+}
+
+.is-better {
+  color: var(--fits);
+}
+
+.is-left-out {
+  color: var(--text-soft);
+}
+
+.is-wrong {
+  color: var(--tight);
+}
+
+.is-harmful {
+  color: var(--too-big);
+}

@@ -446,10 +446,19 @@ pub struct Mac {
 
 impl Mac {
     pub fn new(language: Language) -> Self {
-        Self::with_hugging_face(language, Programs::default().hugging_face)
+        Self::with_programs(language, Programs::default())
     }
 
     pub fn with_hugging_face(language: Language, hugging_face: String) -> Self {
+        let programs = Programs {
+            hugging_face,
+            ..Programs::default()
+        };
+        Self::with_programs(language, programs)
+    }
+
+    /// Only llama-server is replaced in `programs`.
+    pub fn with_programs(language: Language, programs: Programs) -> Self {
         let home = home_with_entries();
         let paths = &home.paths;
         let fake = FakeLaunchd::install(
@@ -476,8 +485,7 @@ impl Mac {
         let programs = Programs {
             launchctl: fake.launchctl.clone(),
             llama_port: fake.port,
-            hugging_face,
-            ..Programs::default()
+            ..programs
         };
         let mut app = TestApp::with_programs(paths, language, programs, interval);
         app.settle();

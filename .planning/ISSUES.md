@@ -52,6 +52,7 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Quick
 - **Measured in 02-04:** one prompt of 19,000 tokens changed the memory of the server by 0.2 GB only. Not measured: a long conversation with many turns, for example through opencode
 - **Suggested phase:** 4 (speed and tool test)
+- **Since 04-03:** still open. It needs a conversation of ten turns with Qwen4, and Qwen4 has not been loaded since
 
 ### ISS-017: Critical memory is easy to miss with a hidden window
 - **Discovered:** Phase 2 Plan 5 Task 1 (2026-12-24)
@@ -76,14 +77,6 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Impact:** Low (none on this Mac)
 - **Effort:** Quick
 - **Suggested phase:** Future
-
-### ISS-020: The recommendation only looks at the size
-- **Discovered:** Phase 3 Plan 1 Task 2 (2026-12-24)
-- **Type:** UX
-- **Description:** The largest version that needs at most 95 % of the limit is recommended. This can be an older type that is not better than a smaller one (Q4_0, Q4_1). Options: ignore these types if there are others, or prefer "Fits" for small models. Real tests in phase 4 will show what matters
-- **Impact:** Low (works as planned, this would enhance)
-- **Effort:** Quick
-- **Suggested phase:** 4 (after the tests)
 
 ### ISS-022: Some versions of unusual repositories are not offered
 - **Discovered:** Phase 3 Plan 1 Task 1 (2026-12-24)
@@ -125,6 +118,7 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Medium
 - **Suggested phase:** 4 (04-02 records how busy other programs are; 04-03 must not call a model faster because of a single run)
 - **Since 04-02:** every result has the load of other programs. The first test with it was as fast as the best ones before (42 % of one core used by others), so the reason is still unknown
+- **Since 04-03:** the comparison needs a third, or two results each that do not overlap. A run of Qwen3-VL-8B on 2026-12-26 was within about 3 % of the best run of the day before, with 0.8 GB more swap
 
 ### ISS-033: After a crash of the app during a test, its model stays loaded
 - **Discovered:** Phase 4 Plan 2 (2026-12-26)
@@ -142,15 +136,41 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Quick
 - **Suggested phase:** Future
 
-### ISS-035: Two tests of the code depend on time
+### ISS-035: Three tests of the code depend on time
 - **Discovered:** Phase 4 Plan 2 (2026-12-26)
 - **Type:** Maintenance
 - **Description:** `a_restarted_app_knows_the_cancelled_load` fails sometimes if four test programs run at once, also before 04-02. `lm_studio_only_opens_for_a_start` failed once in a normal run (LM Studio did not count as closed) and not again in 300 runs alone and 10 full runs. Perhaps another test had got the same port. `quitting_waits_for_a_load_that_was_cancelled` looked the same and was a real bug (ISS-032), so these deserve a look too
 - **Impact:** Low
 - **Effort:** Quick
 - **Suggested phase:** 5
+- **Since 04-03:** `a_check_that_nobody_waits_for_ends` fails too if four test programs run at once, also before 04-03. It should wait for the first request before the next step
+
+### ISS-036: With large models, swap often keeps the speeds out of the comparison
+- **Discovered:** Phase 4 Plan 3, test by the user (2026-12-26)
+- **Type:** Accuracy
+- **Description:** From 0.25 GB more swap on, the speeds of a result are shown but not compared. Two of the first four real results are left out because of it: Gemma 4 26B (3.6 GB more, and other programs were busy) and Qwen3-VL-8B (0.8 GB more, although it was as fast as the day before). Qwen3.6 and Qwen4 need about 20 GB and push other programs out in any case, so their comparison may say nothing about the speed. Perhaps the limit has to be higher, or only swap during the answers counts
+- **Impact:** Medium (the comparison is meant for exactly these models)
+- **Effort:** Quick
+- **Suggested phase:** 4, with the results of Qwen3.6 and Qwen4
+
+### ISS-037: Small things on the Tests page
+- **Discovered:** Phase 4 Plan 3 (2026-12-26)
+- **Type:** UX
+- **Description:** (1) The summary after several tests could have a "Compare" button. (2) If the model from before could not be started again, the summary could name it. (3) If the model from before crashes and is started again by macOS during the queue, the app takes this for somebody else. (4) If macOS ends the app while the model from before starts again, the app waits 8 s at most. (5) In English, the small line under the name of a model needs three lines at 860 px. (6) The stored results do not say whether they come from one queue
+- **Impact:** Low (works correctly, this would enhance)
+- **Effort:** Quick
+- **Suggested phase:** 5
 
 ## Closed Enhancements
+
+### ISS-020: The recommendation only looks at the size
+- **Discovered:** Phase 3 Plan 1 Task 2 (2026-12-24)
+- **Type:** UX
+- **Description:** The largest version that needs at most 95 % of the limit is recommended. This can be an older type that is not better than a smaller one (Q4_0, Q4_1). Options: ignore these types if there are others, or prefer "Fits" for small models. Real tests in phase 4 will show what matters
+- **Impact:** Low (works as planned, this would enhance)
+- **Effort:** Quick
+- **Suggested phase:** 4 (after the tests)
+- **Closed:** 2026-12-26 in 04-03, stays as it is. The recommendation only compares versions of the same model, where the larger one is the more exact one, and no result shows a larger version doing worse. The older types do not get a rule of their own without a measurement
 
 ### ISS-031: The menu bar could stand still with a hidden window
 - **Discovered:** Phase 4 Plan 2 (2026-12-26)

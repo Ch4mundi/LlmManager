@@ -1,7 +1,7 @@
 //! The buttons that start, switch and stop a model, at the top of its details.
 
 use dioxus::prelude::*;
-use llm_core::memory::{Judgement, Verdict, default_context};
+use llm_core::memory::{Estimate, Judgement, Setup, Verdict, default_context};
 use llm_core::model::{Format, Model, Source, Status};
 use llm_core::overview::{Overview, StartList, judge};
 use llm_core::registry::{Entry, Runner};
@@ -283,6 +283,60 @@ impl ModelsState {
         Some(Wish::new(entry, judgement))
     }
 
+    /// All models that can be tested, as far as one knows without starting them. Reads the list and the
+    /// models, so whoever shows them is drawn again when something changes.
+    pub fn testable(self) -> Vec<Testable> {
+        let overview = self.overview.read();
+        let list = self.list.read();
+        let (Some(overview), ListState::Open(start_list)) = (&*overview, &*list) else {
+            return Vec::new();
+        };
+        let models = overview.scan.models.iter();
+        let can_start =
+            |model: &&Model| model.status == Status::Ready && model.source != Source::Ollama;
+        models
+            .filter(can_start)
+            .flat_map(|model| {
+                let candidates = candidates(start_list, model, None).into_iter();
+                candidates.map(move |Candidate { entry }| {
+                    let judgement = judged(&entry, model, start_list, overview);
+                    Testable {
+                        verdict: judgement.verdict,
+                        wish: Wish::new(entry, judgement),
+                        model: model.clone(),
+                    }
+                })
+            })
+            .collect()
+    }
+
+    /// What a model needs with settings that may not be in the list any more
+    pub fn need(self, model: &Model, flags: &[String], context: u64) -> Estimate {
+        let overview = self.overview.read();
+        let limit = overview.as_ref().and_then(Overview::limit);
+        Setup::from_flags(flags).judge(model, context, limit).need
+    }
+
+    /// The same with the context of an earlier test. Only LM Studio takes one that is not in the
+    /// list.
+    pub fn testable_with(self, testable: &Testable, context: u64) -> Testable {
+        let overview = self.overview.read();
+        let list = self.list.read();
+        let (Some(overview), ListState::Open(start_list)) = (&*overview, &*list) else {
+            return testable.clone();
+        };
+        let entry = Entry {
+            context,
+            ..testable.wish.entry.clone()
+        };
+        let judgement = judged(&entry, &testable.model, start_list, overview);
+        Testable {
+            verdict: judgement.verdict,
+            wish: Wish::new(entry, judgement),
+            model: testable.model.clone(),
+        }
+    }
+
     /// The start of an entry as it is in the list, for a menu that has no details to choose
     /// something. `None` as long as nobody knows whether it is too big.
     pub fn wish(self, key: &str) -> Option<Wish> {
@@ -303,6 +357,14 @@ impl ModelsState {
             None => entry.clone().into(),
         })
     }
+}
+
+/// A model with the settings of one entry that can be tested
+#[derive(Debug, Clone, PartialEq)]
+pub struct Testable {
+    pub model: Model,
+    pub wish: Wish,
+    pub verdict: Verdict,
 }
 
 /// A button that starts the model

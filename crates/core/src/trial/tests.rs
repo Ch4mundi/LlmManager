@@ -17,6 +17,7 @@ use crate::model::{ModelFile, Source, Status};
 use crate::registry::Registry;
 use crate::system::{Memory, Sample, Swap};
 
+mod queue;
 mod whole;
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -30,6 +31,7 @@ const TIMING: Timing = Timing {
     conditions: Duration::from_millis(5),
     cool: Duration::ZERO,
     cooling: Duration::ZERO,
+    between: Duration::ZERO,
 };
 const BOTH: [Dialect; 2] = [Dialect::LlamaServer, Dialect::LmStudio];
 const GB: u64 = 1_000_000_000;

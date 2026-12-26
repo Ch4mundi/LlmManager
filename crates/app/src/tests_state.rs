@@ -3,6 +3,7 @@
 //! Nothing here belongs to a component. A test goes on while another screen is open, while the window
 //! is closed and while the screen is locked. The page only draws what is in the signals.
 
+mod queue;
 #[cfg(test)]
 pub mod tests;
 mod view;
@@ -15,17 +16,29 @@ use std::time::{Duration, Instant};
 
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
+use llm_core::compare::Order;
 use llm_core::control::{Cancel, Occupant, Plan, Target};
 use llm_core::i18n::Texts;
 use llm_core::model::Model;
-use llm_core::results::Results;
+use llm_core::registry::Entry;
+use llm_core::results::{self, Results};
 use llm_core::trial;
-use llm_core::trial::{Ending, Options, Part, Progress, Report, Surroundings, Tested, TrialError};
+use llm_core::trial::{
+    Ending, Options, Part, Progress, QueueCancel, Report, Rest, Surroundings, Tested, TrialError,
+};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::task::spawn_blocking;
 use tokio::time::timeout_at;
 
-pub use self::view::{LastTest, TestNote, TestPanel, TestStatus};
+use self::queue::Queue;
+#[cfg(test)]
+pub use self::queue::Running;
+use self::queue::is_own;
+pub use self::queue::{Before, Turn};
+pub use self::view::{
+    CancelButtons, LastTest, NotRead, TestNote, TestPanel, TestResult, TestStatus, Waiting,
+    program_name, speed_text, technical, time, what_it_does,
+};
 use crate::downloads::DownloadsState;
 use crate::models::ModelsState;
 use crate::server::{Consent, Host, Problem, ServerState, Task, View, Wish};
@@ -72,7 +85,7 @@ pub enum Next {
     Stop(Target),
 }
 
-/// A test that is going on
+/// A test that is going on, or several of them in one go
 #[derive(Debug, Clone)]
 pub struct Testing {
     pub model_id: String,
@@ -81,36 +94,110 @@ pub struct Testing {
     pub now: Option<Progress>,
     pub since: Instant,
     /// Happens as soon as the test has ended.
-    pub next: Option<Next>,
+    next: Option<Next>,
     cancel: Cancel,
+    /// Only for the tests that were started on the Tests screen, also if it is a single one
+    pub in_queue: Option<InQueue>,
     /// Nothing is left to do, not even to stop the model.
     is_over: Arc<AtomicBool>,
 }
 
+/// The place of a test among several ones
+#[derive(Debug, Clone)]
+pub struct InQueue {
+    /// Starts at 0
+    pub number: usize,
+    pub of: usize,
+    /// What happens between the tests
+    pub pause: Option<Pause>,
+    cancel: QueueCancel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pause {
+    /// The next test does not begin yet.
+    Rests(Rest),
+    /// All tests are over. The model that ran before starts again.
+    StartsFormer,
+}
+
 impl Testing {
-    fn new(wish: &TestWish) -> Self {
+    fn new(model: &Model, entry: &Entry) -> Self {
         Self {
-            model_id: wish.model.id.clone(),
-            key: wish.wish.entry.key.clone(),
+            model_id: model.id.clone(),
+            key: entry.key.clone(),
             now: None,
             since: Instant::now(),
             next: None,
             cancel: Cancel::default(),
+            in_queue: None,
             is_over: Arc::default(),
         }
     }
 
+    /// Also cancels all tests that come after it.
     pub fn cancel(&self) {
-        self.cancel.cancel();
+        match &self.in_queue {
+            Some(queue) => queue.cancel.cancel_all(),
+            None => self.cancel.cancel(),
+        }
+    }
+
+    /// The next one goes on.
+    fn cancel_one(&self) {
+        match &self.in_queue {
+            Some(queue) => queue.cancel.cancel_one(queue.number),
+            None => self.cancel.cancel(),
+        }
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.cancel.is_cancelled()
+        match &self.in_queue {
+            Some(queue) => queue.cancel.is_one_cancelled(queue.number),
+            None => self.cancel.is_cancelled(),
+        }
     }
 
-    /// Nobody can lose a result any more: it was cancelled, or everything is measured.
+    /// Nobody can lose a result any more: everything is cancelled or measured.
     pub fn is_ending(&self) -> bool {
-        self.is_cancelled() || self.now == Some(Progress::Stopping)
+        let is_last = match &self.in_queue {
+            Some(queue) if queue.cancel.is_cancelled() => return true,
+            Some(queue) if queue.pause == Some(Pause::StartsFormer) => return true,
+            Some(queue) => queue.number + 1 >= queue.of,
+            None => true,
+        };
+        is_last && (self.is_cancelled() || self.now == Some(Progress::Stopping))
+    }
+
+    /// Does something else afterwards. The model from before would only be in its way.
+    pub fn then(&mut self, next: Next) {
+        match &self.in_queue {
+            Some(queue) => queue.cancel.give_way(),
+            None if !self.is_ending() => self.cancel.cancel(),
+            None => {}
+        }
+        self.next = Some(next);
+    }
+
+    pub fn next(&self) -> Option<&Next> {
+        self.next.as_ref()
+    }
+
+    pub fn into_next(self) -> Option<Next> {
+        self.next
+    }
+
+    /// For a question that would end it. `None` for several tests: until the answer comes, another
+    /// one can have its turn.
+    pub fn name(&self) -> Option<String> {
+        let is_one = self.position().is_none();
+        is_one.then(|| self.key.clone())
+    }
+
+    /// `2 of 5`, only if there is more than one
+    pub fn position(&self) -> Option<(usize, usize)> {
+        let queue = self.in_queue.as_ref()?;
+        (queue.of > 1).then_some((queue.number + 1, queue.of))
     }
 }
 
@@ -134,23 +221,45 @@ pub enum How {
     Failed(TrialError),
 }
 
+/// The model from before, but only while it starts again
+fn former_of(testing: &Testing, queue: Option<&Queue>) -> Option<String> {
+    let starts = testing.in_queue.as_ref()?.pause == Some(Pause::StartsFormer);
+    queue.filter(|_| starts)?.former_key()
+}
+
 /// What a test is doing, as far as it is shown outside of the details
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
     Begins,
+    /// Between two tests
+    Rests(Rest),
     Starts,
     /// Without the step of a job
     Part(Part),
     Stops,
     Cancelling,
+    /// After several tests
+    StartsFormer,
     Done,
     WithoutResult,
+    /// All of them have ended. Some have a result.
+    AllDone {
+        with_result: usize,
+        of: usize,
+    },
 }
 
 impl Stage {
     fn of(testing: &Testing) -> Self {
+        let pause = testing.in_queue.as_ref().and_then(|queue| queue.pause);
+        if pause == Some(Pause::StartsFormer) {
+            return Self::StartsFormer;
+        }
         if testing.is_cancelled() {
             return Self::Cancelling;
+        }
+        if let Some(Pause::Rests(why)) = pause {
+            return Self::Rests(why);
         }
         match testing.now {
             None => Self::Begins,
@@ -171,6 +280,10 @@ impl Stage {
     pub fn text(self, texts: &Texts) -> String {
         match self {
             Self::Begins => texts.test_begins,
+            Self::Rests(Rest::Memory) => texts.waits_for_memory,
+            Self::Rests(Rest::Heat) => texts.waits_for_cool_mac,
+            Self::StartsFormer => texts.starts_former,
+            Self::AllDone { with_result, of } => return (texts.tests_done)(with_result, of),
             Self::Starts => texts.test_starts,
             Self::Part(Part::Job { number, of, .. }) => return (texts.test_job)(number, of),
             Self::Part(part) => return (texts.test_part)(part),
@@ -186,6 +299,14 @@ impl Stage {
         matches!(self, Self::Done | Self::WithoutResult)
     }
 
+    /// Nothing went wrong.
+    pub fn is_good(self) -> bool {
+        match self {
+            Self::AllDone { with_result, of } => with_result == of,
+            stage => stage == Self::Done,
+        }
+    }
+
     /// Only a number has changed.
     fn is_same_kind(self, other: Self) -> bool {
         match (self, other) {
@@ -198,24 +319,40 @@ impl Stage {
 /// What the sidebar and the menu bar show of a test
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Line {
-    pub model_id: String,
+    /// Where the line leads
+    pub place: Place,
     pub key: String,
     pub stage: Stage,
+    /// See [`Testing::position`].
+    pub position: Option<(usize, usize)>,
+}
+
+/// Where there is more about a test
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Place {
+    /// The details of the model with this id
+    Model(String),
+    TestsScreen,
 }
 
 impl Line {
-    /// `Test von qwen3.6: Werkzeug-Aufruf 4 von 10`
+    /// `Test von qwen3.6: Werkzeug-Aufruf 4 von 10`, or `Test 2 von 5, qwen3.6: …`
     pub fn text(&self, texts: &Texts) -> String {
         let stage = self.stage.text(texts);
-        if self.stage.has_ended() {
-            format!("{stage}: {}", self.key)
-        } else {
-            (texts.test_line)(&self.key, &stage)
+        match (self.stage, self.position) {
+            (Stage::AllDone { .. }, _) => stage,
+            (Stage::StartsFormer, _) => format!("{}: {stage}", self.key),
+            (_, Some((number, of))) => {
+                (texts.test_line_of)(&(texts.test_of)(number, of), &self.key, &stage)
+            }
+            (now, None) if now.has_ended() => format!("{stage}: {}", self.key),
+            (_, None) => (texts.test_line)(&self.key, &stage),
         }
     }
 
     fn is_same_kind(&self, other: &Self) -> bool {
-        self.model_id == other.model_id && self.stage.is_same_kind(other.stage)
+        let same = |line: &Self| (line.place.clone(), line.key.clone(), line.position);
+        same(self) == same(other) && self.stage.is_same_kind(other.stage)
     }
 }
 
@@ -232,6 +369,19 @@ pub struct TestsState {
     /// Results that are only in memory
     unsaved: CopyValue<Vec<Report>>,
     pub ended: Signal<Option<Ended>>,
+    /// The tests of the last queue, also while it runs
+    pub queue: Signal<Option<Queue>>,
+    /// What has to be answered before a queue begins
+    pub before: Signal<Option<Before>>,
+    /// Between a click and the question, or the first start
+    pub is_preparing: Signal<bool>,
+    /// How the last removal of a result has ended, with the message of the system if it has not worked
+    pub removed: Signal<Option<Result<(), String>>>,
+    /// What is chosen on the Tests screen, so it is still there after a look at another one
+    pub order: Signal<Order>,
+    pub chosen: Signal<Vec<String>>,
+    pub opened: Signal<Option<String>>,
+    pub is_comparing: Signal<bool>,
     /// Changes less often than the test, see [`TestAccess::calm`].
     pub outside: Signal<Option<Line>>,
     outside_changed: CopyValue<Instant>,
@@ -256,6 +406,14 @@ impl TestsState {
             not_read: signal(None),
             unsaved: value(Vec::new()),
             ended: signal(None),
+            queue: signal(None),
+            before: signal(None),
+            is_preparing: signal(false),
+            removed: signal(None),
+            order: signal(Order::default()),
+            chosen: signal(Vec::new()),
+            opened: signal(None),
+            is_comparing: signal(false),
             outside: signal(None),
             outside_changed: value(Instant::now()),
         };
@@ -276,6 +434,23 @@ impl TestsState {
                 self.show_outside();
             }
         });
+        self.use_queue_seen(visible);
+    }
+
+    /// Whether the page that this line leads to is open
+    pub fn is_open(self, place: &Place) -> bool {
+        match place {
+            Place::Model(id) => self.shows_details_of(id),
+            Place::TestsScreen => (self.app.screen)() == Screen::Tests && !(self.is_comparing)(),
+        }
+    }
+
+    /// The model that ran before the tests, while it starts again
+    pub fn starting_former(self) -> Option<String> {
+        former_of(
+            self.server.test.read().as_ref()?,
+            self.queue.read().as_ref(),
+        )
     }
 
     /// Whether the details of this model are open
@@ -284,11 +459,9 @@ impl TestsState {
             && self.models.selected_id().as_deref() == Some(model_id)
     }
 
-    /// The model that is tested, or that was
-    pub fn model_id(self) -> Option<String> {
-        let testing = self.server.test.peek();
-        let testing = testing.as_ref().map(|testing| testing.model_id.clone());
-        testing.or_else(|| Some(self.ended.peek().as_ref()?.model_id.clone()))
+    /// Where there is more about the test that is running, or about the last one
+    pub fn place(self) -> Option<Place> {
+        Some(self.line()?.place)
     }
 
     /// Also names the models that would have to make room now.
@@ -299,12 +472,6 @@ impl TestsState {
         let is_it = |view: &View| match &view.host {
             Host::LmStudio(_) => view.model_name.as_ref() == Some(&entry.model_name()),
             _ => view.entry.as_ref().is_some_and(|own| own.key == entry.key),
-        };
-        // Those of others are asked for anyway.
-        let is_own = |view: &View| match &view.host {
-            Host::LlamaServer => true,
-            Host::LmStudio(instance) => instance.as_ref().is_some_and(|i| i.is_own()),
-            Host::Ollama(_) => false,
         };
         let all = std::iter::once(&views.main).chain(&views.rest);
         let running: Vec<&View> = all.filter(|view| view.runs()).collect();
@@ -341,6 +508,7 @@ impl TestsState {
         self.start_after(wish, agreed);
     }
 
+    /// Ends the test, and all that would come after it.
     pub fn cancel(self) {
         let mut test = self.server.test;
         if let Some(testing) = test.write().as_mut() {
@@ -350,13 +518,25 @@ impl TestsState {
         self.show_outside();
     }
 
+    /// Ends the test of this model. The next one has its turn then.
+    pub fn cancel_one(self) {
+        let mut test = self.server.test;
+        if let Some(testing) = test.write().as_mut() {
+            info!("only the test of {} is cancelled", testing.key);
+            testing.cancel_one();
+        }
+        self.show_outside();
+    }
+
     fn start_after(mut self, wish: TestWish, agreed: Vec<Occupant>) {
         if self.server.is_busy() {
             return;
         }
-        let testing = Testing::new(&wish);
+        let testing = Testing::new(&wish.model, &wish.wish.entry);
         let (cancel, is_over) = (testing.cancel.clone(), Arc::clone(&testing.is_over));
         self.ended.set(None);
+        self.queue.set(None);
+        self.before.set(None);
         self.server.begin_test(testing);
         self.show_outside();
         let control = self.server.control();
@@ -383,7 +563,7 @@ impl TestsState {
                 tested
             });
             // Ends together with the test, because the sender is gone then.
-            self.follow(news).await;
+            self.follow(news, |now| self.note(now)).await;
             let tested = test.await.unwrap_or_else(|error| Tested {
                 ending: Ending::Failed(TrialError::System(error.to_string())),
                 left: None,
@@ -401,8 +581,8 @@ impl TestsState {
         }
     }
 
-    async fn follow(self, mut news: UnboundedReceiver<Progress>) {
-        let mut test = self.server.test;
+    /// Takes all news until there are no more, and shows them outside, but not too often.
+    async fn follow<T>(self, mut news: UnboundedReceiver<T>, take: impl Fn(T)) {
         // When the line outside may show the last number
         let mut due: Option<Instant> = None;
         loop {
@@ -420,12 +600,17 @@ impl TestsState {
             let Some(new) = new else {
                 return;
             };
-            let before = test.write().as_mut().and_then(|test| test.now.replace(new));
-            let has_started = |now| matches!(now, Some(Progress::Starting(_)));
-            if has_started(before) && !has_started(Some(new)) {
-                self.server.look_now();
-            }
+            take(new);
             due = self.show_outside();
+        }
+    }
+
+    fn note(self, now: Progress) {
+        let mut test = self.server.test;
+        let before = test.write().as_mut().and_then(|test| test.now.replace(now));
+        let has_started = |now| matches!(now, Some(Progress::Starting(_)));
+        if has_started(before) && !has_started(Some(now)) {
+            self.server.look_now();
         }
     }
 
@@ -454,7 +639,8 @@ impl TestsState {
                 consent = Some(Consent::Test(Box::new(wish.clone()), occupants));
                 None
             }
-            Ending::TakenOver => {
+            // The second one only exists in a queue.
+            Ending::TakenOver | Ending::Occupied => {
                 info!("test of {key} ended by someone else");
                 Some(How::TakenOver)
             }
@@ -489,6 +675,28 @@ impl TestsState {
         self.show_outside();
     }
 
+    /// Forgets one result. The user has been asked before.
+    pub fn remove(mut self, report: Report) {
+        self.removed.set(None);
+        // Not `spawn`: the task would end together with the row of the result.
+        spawn_forever(async move {
+            let name = report.subject.key.clone();
+            self.unsaved.write().retain(|other| *other != report);
+            let paths = self.server.paths();
+            let removed = spawn_blocking(move || results::remove(&paths, &report)).await;
+            let removed = match removed {
+                Ok(removed) => removed.map_err(|error| error.to_string()),
+                Err(error) => Err(error.to_string()),
+            };
+            match &removed {
+                Ok(_) => info!("a result of {name} is removed"),
+                Err(error) => error!("a result of {name} cannot be removed: {error}"),
+            }
+            self.read_results().await;
+            self.removed.set(Some(removed.map(|_| ())));
+        });
+    }
+
     async fn read_results(mut self) {
         let paths = self.server.paths();
         let read = spawn_blocking(move || Results::load(&paths)).await;
@@ -516,21 +724,30 @@ impl TestsState {
 
     fn line(self) -> Option<Line> {
         if let Some(testing) = self.server.test.peek().as_ref() {
+            let former = former_of(testing, self.queue.peek().as_ref());
             return Some(Line {
-                model_id: testing.model_id.clone(),
-                key: testing.key.clone(),
+                place: match testing.in_queue {
+                    Some(_) => Place::TestsScreen,
+                    None => Place::Model(testing.model_id.clone()),
+                },
+                position: testing.position().filter(|_| former.is_none()),
+                key: former.unwrap_or_else(|| testing.key.clone()),
                 stage: Stage::of(testing),
             });
+        }
+        if let Some(queue) = self.queue.peek().as_ref() {
+            return queue.line();
         }
         let ended = self.ended.peek();
         let ended = ended.as_ref().filter(|ended| !ended.is_seen)?;
         Some(Line {
-            model_id: ended.model_id.clone(),
+            place: Place::Model(ended.model_id.clone()),
             key: ended.key.clone(),
             stage: match ended.how {
                 How::Done { .. } => Stage::Done,
                 How::TakenOver | How::Failed(_) => Stage::WithoutResult,
             },
+            position: None,
         })
     }
 

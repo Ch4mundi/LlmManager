@@ -14,6 +14,7 @@ mod state;
 mod status;
 #[cfg(test)]
 mod testing;
+mod tests;
 mod tests_state;
 mod window;
 

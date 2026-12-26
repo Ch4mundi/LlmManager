@@ -21,9 +21,10 @@ pub enum Consent {
     Unload(Instance),
     /// The same as for a start, for a model that is going to be tested
     Test(Box<TestWish>, Vec<Occupant>),
-    /// The test of `tested` would have to end first. `name`: what starts or stops then
+    /// The test of `tested` would have to end first, or several of them for `None`. `name`: what
+    /// starts or stops then
     EndTest {
-        tested: String,
+        tested: Option<String>,
         name: Option<String>,
         next: Next,
     },
@@ -171,23 +172,34 @@ fn describe(asked: &Consent, language: Language, port: u16) -> Asked {
         }
         Consent::EndTest { tested, name, next } => {
             let name = name.as_deref().unwrap_or(texts.the_model);
+            let is_one = tested.is_some();
+            let stop = if is_one {
+                texts.end_test_and_stop
+            } else {
+                texts.end_queue_and_stop
+            };
             let (question, yes) = match next {
-                Next::Start(_) => (
+                Next::Start(_) if is_one => (
                     (texts.end_test_and_start_question)(name),
                     texts.end_test_and_start,
                 ),
+                Next::Start(_) => (
+                    (texts.end_queue_and_start_question)(name),
+                    texts.end_queue_and_start,
+                ),
                 // One question is enough for both.
-                Next::Stop(Target::LmStudio { instance, .. }) if !instance.is_own() => (
-                    (texts.unload_foreign_question)(&with_size(instance, language)),
-                    texts.end_test_and_stop,
-                ),
-                Next::Stop(_) => (
-                    (texts.end_test_and_stop_question)(name),
-                    texts.end_test_and_stop,
-                ),
+                Next::Stop(Target::LmStudio { instance, .. }) if !instance.is_own() => {
+                    let foreign = with_size(instance, language);
+                    ((texts.unload_foreign_question)(&foreign), stop)
+                }
+                Next::Stop(_) if is_one => ((texts.end_test_and_stop_question)(name), stop),
+                Next::Stop(_) => ((texts.end_queue_and_stop_question)(name), stop),
             };
             Asked {
-                lines: vec![(texts.is_being_tested)(tested)],
+                lines: vec![match tested {
+                    Some(tested) => (texts.is_being_tested)(tested),
+                    None => texts.queue_is_running.to_owned(),
+                }],
                 question,
                 // "Cancel" next to "Cancel test" would be a riddle.
                 no: texts.keep_testing,
@@ -234,7 +246,7 @@ fn sized(name: &str, bytes: Option<u64>, language: Language) -> String {
     }
 }
 
-fn sentence(occupant: &Occupant, language: Language, port: u16) -> String {
+pub fn sentence(occupant: &Occupant, language: Language, port: u16) -> String {
     let texts = language.texts();
     match occupant {
         Occupant::LmStudio(instance) => {

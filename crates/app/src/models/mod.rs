@@ -26,6 +26,7 @@ use self::details::Details;
 pub use self::edit::Step;
 pub use self::edit::carry_out;
 use self::list::ModelList;
+pub use self::start::Testable;
 use self::state::ListProblem;
 pub use self::state::{ListState, ModelsState};
 use self::sync::SyncNotice;

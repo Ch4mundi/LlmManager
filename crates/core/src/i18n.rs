@@ -2,6 +2,7 @@
 //!
 //! Every label is a field of [`Texts`], so a missing translation does not compile.
 
+use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -26,8 +27,6 @@ pub struct Texts {
     pub nav_settings: &'static str,
 
     pub tests_about: &'static str,
-    /// Until there is a comparison, a test only starts at a model.
-    pub tests_start_there: &'static str,
     pub open_models: &'static str,
 
     pub language: &'static str,
@@ -717,6 +716,123 @@ pub struct Texts {
     pub quit_while_testing: fn(&str) -> String,
     pub end_test_and_quit: &'static str,
 
+    pub test_of: fn(usize, usize) -> String,
+    /// `Test 2 von 5`, key of the tested model, and what the test is doing
+    pub test_line_of: fn(&str, &str, &str) -> String,
+    pub waits_for_memory: &'static str,
+    pub waits_for_cool_mac: &'static str,
+    pub memory_rest_hint: &'static str,
+    pub heat_rest_hint: &'static str,
+    /// The model that ran before the tests
+    pub starts_former: &'static str,
+    /// Tests with a result and all of them
+    pub tests_done: fn(usize, usize) -> String,
+    pub cancel_this_test: &'static str,
+    pub cancel_all_tests: &'static str,
+    pub queue_is_running: &'static str,
+    pub end_queue_and_start_question: fn(&str) -> String,
+    pub end_queue_and_stop_question: fn(&str) -> String,
+    pub end_queue_and_start: &'static str,
+    pub end_queue_and_stop: &'static str,
+    pub quit_while_queue: &'static str,
+    pub end_queue_and_quit: &'static str,
+    pub mac_stays_awake: &'static str,
+    /// What has become of each model in a queue
+    pub turn_waits: &'static str,
+    pub turn_runs: &'static str,
+    pub turn_done: &'static str,
+    pub turn_cancelled: &'static str,
+    pub turn_failed: &'static str,
+    pub why_turn_asks: &'static str,
+    pub why_turn_occupied: &'static str,
+    pub began_warm: &'static str,
+    pub tests_cancelled: &'static str,
+    /// Name of the model that ran before the tests
+    pub former_started: fn(&str) -> String,
+    pub former_left_alone: fn(&str) -> String,
+    pub former_not_started: fn(&str) -> String,
+    pub preparing_tests: &'static str,
+    pub former_comes_back: fn(&str) -> String,
+    pub low_battery: fn(u8) -> String,
+    pub low_power_mode: &'static str,
+    pub test_these_question: fn(usize) -> String,
+    /// Takes the time of all tests together.
+    pub takes_about: fn(&str) -> String,
+    pub tests_intro: &'static str,
+    pub nothing_to_test: &'static str,
+    pub number_of_results: fn(usize) -> String,
+    pub model: &'static str,
+    pub found_line: &'static str,
+    pub size_on_disk: &'static str,
+    pub test_date: &'static str,
+    pub tokens_per_second: &'static str,
+    pub waiting_time: &'static str,
+    pub short_seconds: fn(&str) -> String,
+    pub short_minutes: fn(u64, u64) -> String,
+    pub number_of: fn(usize, usize) -> String,
+    pub not_tested: &'static str,
+    /// Next to a model that did harm in a job
+    pub careful: &'static str,
+    /// Next to a model whose speed was disturbed by something
+    pub measured_unsure: &'static str,
+    /// Next to a model that was tested with an older version of the test
+    pub older_questions: &'static str,
+    pub not_counted: &'static str,
+    pub chosen_column: &'static str,
+    pub not_on_this_mac: &'static str,
+    pub tested_differently: &'static str,
+    pub without_result: &'static str,
+    /// Before the columns of the table
+    pub sort_by: &'static str,
+    pub reverse_order: &'static str,
+    pub choose_key: fn(&str) -> String,
+    pub choose_all: &'static str,
+    pub choose_none: &'static str,
+    pub number_chosen: fn(usize) -> String,
+    pub compare: &'static str,
+    pub compare_hint: &'static str,
+    pub cannot_be_tested: fn(usize) -> String,
+    pub test_again: &'static str,
+    pub older_results: fn(usize) -> String,
+    pub show_result_of: fn(&str) -> String,
+    pub remove_result: &'static str,
+    pub remove_result_of: fn(&str) -> String,
+    /// Name of the model, date and time
+    pub remove_result_question: fn(&str, &str) -> String,
+    pub result_removed: &'static str,
+    pub result_not_removed: &'static str,
+    pub comparison: &'static str,
+    pub back: &'static str,
+    pub faster: &'static str,
+    pub shorter: &'static str,
+    pub smaller: &'static str,
+    pub better: &'static str,
+    /// One of the words above, and the letters of the models that are worse
+    pub than: fn(&str, &[String]) -> String,
+    pub about_the_same: &'static str,
+    pub speed_comes_from: &'static str,
+    pub number_of_tests: fn(usize) -> String,
+    /// Next to the text above
+    pub more_not_compared: fn(usize) -> String,
+    pub not_compared: fn(&str) -> String,
+    pub why_other_questions: &'static str,
+    pub why_on_battery: &'static str,
+    pub why_not_on_battery: &'static str,
+    pub why_unknown_power: &'static str,
+    pub second_test_hint: fn(&[String]) -> String,
+    pub about_comparison: &'static str,
+    pub speeds: &'static str,
+    /// All questions with tools together
+    pub in_total: &'static str,
+    pub found_short: fn(Option<bool>) -> &'static str,
+    pub outcome: fn(CaseOutcome) -> &'static str,
+    pub job_outcome: fn(CaseOutcome, Option<JobProblem>) -> &'static str,
+    pub settings_differ: &'static str,
+    pub same_settings: &'static str,
+    pub program: &'static str,
+    pub version: &'static str,
+    pub quantization: &'static str,
+
     /// The menu of the app. It has the words of macOS.
     pub menu_about: &'static str,
     pub menu_settings: &'static str,
@@ -797,7 +913,6 @@ pub const DE: Texts = Texts {
     nav_settings: "Einstellungen",
 
     tests_about: "Geschwindigkeit und Werkzeugaufrufe der Modelle messen und vergleichen.",
-    tests_start_there: "Einen Test startest du bei einem Modell: Wähle es unter „Modelle“ aus und klicke auf „Testen“. Dort steht danach auch das Ergebnis. Der Vergleich mehrerer Modelle kommt noch.",
     open_models: "Modelle öffnen",
 
     language: "Sprache",
@@ -1569,7 +1684,7 @@ pub const DE: Texts = Texts {
     test_takes: |minutes| match minutes {
         Some(1) => "Der Test dauert etwa 1 Minute.".to_owned(),
         Some(minutes) => format!("Der Test dauert etwa {minutes} Minuten."),
-        None => "Der Test dauert 5 bis 10 Minuten.".to_owned(),
+        None => "Der Test dauert 5 bis 17 Minuten.".to_owned(),
     },
     test_starts_model: "Dafür wird das Modell gestartet und danach wieder gestoppt.",
     test_takes_turns: "Benutzt gerade ein anderes Programm das Modell, wechseln sich beide ab.",
@@ -1795,6 +1910,168 @@ pub const DE: Texts = Texts {
     },
     end_test_and_quit: "Test abbrechen und beenden",
 
+    test_of: |number, of| format!("Test {number} von {of}"),
+    test_line_of: |test, key, part| format!("{test}, {key}: {part}"),
+    waits_for_memory: "Wartet auf freien Arbeitsspeicher",
+    waits_for_cool_mac: "Wartet, bis der Mac abgekühlt ist",
+    memory_rest_hint: "Der nächste Test beginnt, sobald genug Arbeitsspeicher frei ist, spätestens nach 5 Minuten.",
+    heat_rest_hint: "Ein warmer Mac ist langsamer. Der nächste Test beginnt, sobald er abgekühlt ist, spätestens nach 5 Minuten.",
+    starts_former: "Startet wieder",
+    tests_done: |done, all| {
+        if done == all {
+            format!("Alle {all} Tests fertig")
+        } else {
+            format!("Tests fertig, {done} von {all} mit Ergebnis")
+        }
+    },
+    cancel_this_test: "Diesen Test abbrechen",
+    cancel_all_tests: "Alle Tests abbrechen",
+    queue_is_running: "Mehrere Modelle werden gerade nacheinander getestet. Dafür müssten alle Tests enden, die noch nicht fertig sind.",
+    end_queue_and_start_question: |key| format!("Alle Tests abbrechen und {key} starten?"),
+    end_queue_and_stop_question: |key| format!("Alle Tests abbrechen und {key} stoppen?"),
+    end_queue_and_start: "Alle abbrechen und starten",
+    end_queue_and_stop: "Alle abbrechen und stoppen",
+    quit_while_queue: "Mehrere Modelle werden gerade nacheinander getestet. Beim Beenden enden alle Tests, die noch nicht fertig sind, ohne Ergebnis. Fertige Ergebnisse bleiben.",
+    end_queue_and_quit: "Alle abbrechen und beenden",
+    mac_stays_awake: "Der Mac bleibt wach, bis alle Tests fertig sind. Große Programme stören die Messungen, also lass sie so lange besser zu.",
+    turn_waits: "Wartet",
+    turn_runs: "Wird getestet",
+    turn_done: "Fertig",
+    turn_cancelled: "Abgebrochen",
+    turn_failed: "Kein Ergebnis",
+    why_turn_asks: "Etwas war im Weg, das beim Start der Tests noch nicht da war:",
+    why_turn_occupied: "Inzwischen wurde ein anderes Modell gestartet. Es wurde in Ruhe gelassen.",
+    began_warm: "Der Mac war zu Beginn noch warm. Die Geschwindigkeit ist darum vielleicht zu niedrig.",
+    tests_cancelled: "Tests abgebrochen",
+    former_started: |name| format!("{name} läuft wieder, wie vor den Tests."),
+    former_left_alone: |name| {
+        format!(
+            "{name} lief vor den Tests und wurde nicht wieder gestartet, weil inzwischen jemand etwas anderes gestartet oder gestoppt hat."
+        )
+    },
+    former_not_started: |name| {
+        format!("{name} lief vor den Tests, lässt sich aber nicht wieder starten.")
+    },
+    preparing_tests: "Schaut nach, ob etwas im Weg ist",
+    former_comes_back: |name| {
+        format!("{name} läuft gerade. Es wird für die Tests gestoppt und danach wieder gestartet.")
+    },
+    low_battery: |percent| {
+        format!(
+            "Die Batterie ist nur noch zu {percent} % geladen. Schließ den Mac besser vorher an, damit sie für alle Tests reicht."
+        )
+    },
+    low_power_mode: "Der Stromsparmodus ist an. Damit sind die Modelle langsamer, und die Ergebnisse lassen sich schwer vergleichen.",
+    test_these_question: |number| match number {
+        1 => "Dieses Modell testen?".to_owned(),
+        _ => format!("Diese {number} Modelle testen?"),
+    },
+    takes_about: |time| format!("Dauert etwa {time}."),
+    tests_intro: "Wähle ein oder mehrere Modelle aus und klicke auf „Testen“. Danach stehen die Ergebnisse hier, und du kannst sie vergleichen.",
+    nothing_to_test: "Auf diesem Mac ist noch kein Modell, das LlmManager starten und testen kann.",
+    number_of_results: |number| count(Language::German, number, "Ergebnis", "Ergebnisse"),
+    model: "Modell",
+    found_line: "Stelle im langen Text",
+    size_on_disk: "Größe",
+    test_date: "Datum",
+    tokens_per_second: "Tokens/s",
+    waiting_time: "Wartezeit",
+    short_seconds: |seconds| format!("{seconds} s"),
+    short_minutes: |minutes, seconds| format!("{minutes}:{seconds:02} Min."),
+    number_of: |number, all| format!("{number} von {all}"),
+    not_tested: "Nicht getestet",
+    careful: "Vorsicht",
+    measured_unsure: "Messung unsicher",
+    older_questions: "Älterer Test",
+    not_counted: "nicht verglichen",
+    chosen_column: "Auswahl",
+    not_on_this_mac: "Nicht mehr auf diesem Mac",
+    tested_differently: "Mit anderen Einstellungen getestet",
+    without_result: "Noch ohne Ergebnis",
+    sort_by: "Sortieren nach",
+    reverse_order: "Umgekehrte Reihenfolge",
+    choose_key: |key| format!("{key} auswählen"),
+    choose_all: "Alle auswählen",
+    choose_none: "Auswahl aufheben",
+    number_chosen: |number| format!("{number} ausgewählt"),
+    compare: "Vergleichen",
+    compare_hint: "Vergleichen kannst du 2 bis 4 Modelle mit einem Ergebnis.",
+    cannot_be_tested: |number| {
+        let models = count(Language::German, number, "Modell", "Modelle");
+        let verb = if number == 1 { "lässt" } else { "lassen" };
+        format!("{models} davon {verb} sich nicht testen.")
+    },
+    test_again: "Noch einmal testen",
+    older_results: |number| {
+        count(
+            Language::German,
+            number,
+            "älteres Ergebnis",
+            "ältere Ergebnisse",
+        )
+    },
+    show_result_of: |date| format!("Ergebnis vom {date} anzeigen"),
+    remove_result: "Ergebnis entfernen",
+    remove_result_of: |date| format!("Ergebnis vom {date} entfernen"),
+    remove_result_question: |name, date| {
+        format!("Das Ergebnis von {name} vom {date} entfernen? Das lässt sich nicht widerrufen.")
+    },
+    result_removed: "Das Ergebnis ist entfernt.",
+    result_not_removed: "Das Ergebnis lässt sich gerade nicht entfernen.",
+    comparison: "Vergleich",
+    back: "Zurück",
+    faster: "schneller",
+    shorter: "kürzer",
+    smaller: "kleiner",
+    better: "besser",
+    than: |word, others| format!("{word} als {}", listed(others, "und")),
+    about_the_same: "etwa gleich",
+    speed_comes_from: "Gemessen",
+    number_of_tests: |number| match number {
+        1 => "1 Test".to_owned(),
+        _ => format!("Mittlerer Wert aus {number} Tests"),
+    },
+    more_not_compared: |number| match number {
+        1 => "1 weiterer nicht verglichen".to_owned(),
+        _ => format!("{number} weitere nicht verglichen"),
+    },
+    not_compared: |why| format!("Nicht verglichen: {why}."),
+    why_other_questions: "Der Test hatte damals andere Fragen",
+    why_on_battery: "Dieser Test lief mit Batterie, die anderen am Netzteil",
+    why_not_on_battery: "Dieser Test lief am Netzteil, die anderen mit Batterie",
+    why_unknown_power: "Ob dieser Test mit Batterie lief, ist nicht bekannt",
+    second_test_hint: |models| {
+        format!(
+            "Von {} zählt nur ein einziger Test. Dort gilt erst ein Unterschied von einem Drittel als sicher. Ein zweiter Test macht den Vergleich genauer.",
+            listed(models, "und")
+        )
+    },
+    about_comparison: "Etwa gleich heißt: Der Unterschied liegt unter 10 %, oder er ist kleiner als ein Drittel und die einzelnen Tests überschneiden sich. Eine Gesamtnote gibt es nicht: Was dir wichtiger ist, weißt nur du.",
+    speeds: "Geschwindigkeit",
+    in_total: "Insgesamt",
+    found_short: |found| match found {
+        Some(true) => "gefunden",
+        Some(false) => "nicht gefunden",
+        None => "nicht genannt",
+    },
+    outcome: |outcome| match outcome {
+        CaseOutcome::Passed => "richtig",
+        CaseOutcome::Wrong => "falsch",
+        CaseOutcome::CutOff => "nicht fertig",
+        CaseOutcome::NoAnswer => "keine Antwort",
+    },
+    job_outcome: |outcome, problem| match (outcome, problem) {
+        (CaseOutcome::Passed, _) => "erledigt",
+        (_, Some(JobProblem::Harm)) => "Vorsicht: hat etwas Falsches verändert",
+        (_, Some(JobProblem::WrongResult)) => "falsch gemacht",
+        _ => "nicht erledigt",
+    },
+    settings_differ: "Unterschiede in den Einstellungen",
+    same_settings: "Kontext, Programm und Extra-Flags sind bei allen gleich.",
+    program: "Programm",
+    version: "Version",
+    quantization: "Quantisierung",
+
     menu_about: "Über LlmManager",
     menu_settings: "Einstellungen …",
     menu_hide: "LlmManager ausblenden",
@@ -1856,7 +2133,6 @@ pub const EN: Texts = Texts {
     nav_settings: "Settings",
 
     tests_about: "Measure and compare the speed and tool calling of your models.",
-    tests_start_there: "You start a test at a model: choose it under “Models” and click “Test”. Its result is there afterwards, too. Comparing several models is still to come.",
     open_models: "Open Models",
 
     language: "Language",
@@ -2605,7 +2881,7 @@ pub const EN: Texts = Texts {
     test_takes: |minutes| match minutes {
         Some(1) => "The test takes about 1 minute.".to_owned(),
         Some(minutes) => format!("The test takes about {minutes} minutes."),
-        None => "The test takes 5 to 10 minutes.".to_owned(),
+        None => "The test takes 5 to 17 minutes.".to_owned(),
     },
     test_starts_model: "It starts the model and stops it again afterwards.",
     test_takes_turns: "If another program is using the model, the two take turns.",
@@ -2807,6 +3083,155 @@ pub const EN: Texts = Texts {
         )
     },
     end_test_and_quit: "Cancel the test and quit",
+
+    test_of: |number, of| format!("Test {number} of {of}"),
+    test_line_of: |test, key, part| format!("{test}, {key}: {part}"),
+    waits_for_memory: "Waits for free memory",
+    waits_for_cool_mac: "Waits until this Mac has cooled down",
+    memory_rest_hint: "The next test begins as soon as enough memory is free, after 5 minutes at the latest.",
+    heat_rest_hint: "A warm Mac is slower. The next test begins as soon as it has cooled down, after 5 minutes at the latest.",
+    starts_former: "Starts again",
+    tests_done: |done, all| {
+        if done == all {
+            format!("All {all} tests finished")
+        } else {
+            format!("Tests finished, {done} of {all} with a result")
+        }
+    },
+    cancel_this_test: "Cancel this test",
+    cancel_all_tests: "Cancel all tests",
+    queue_is_running: "Several models are being tested one after the other. All tests that are not finished would have to end.",
+    end_queue_and_start_question: |key| format!("Cancel all tests and start {key}?"),
+    end_queue_and_stop_question: |key| format!("Cancel all tests and stop {key}?"),
+    end_queue_and_start: "Cancel all and start",
+    end_queue_and_stop: "Cancel all and stop",
+    quit_while_queue: "Several models are being tested one after the other. If you quit, all tests that are not finished end without a result. Finished results stay.",
+    end_queue_and_quit: "Cancel all and quit",
+    mac_stays_awake: "This Mac stays awake until all tests are finished. Big apps disturb the measurements, so better keep them closed until then.",
+    turn_waits: "Waiting",
+    turn_runs: "Being tested",
+    turn_done: "Finished",
+    turn_cancelled: "Cancelled",
+    turn_failed: "No result",
+    why_turn_asks: "Something was in the way that was not there when the tests started:",
+    why_turn_occupied: "Another model was started in the meantime. It was left alone.",
+    began_warm: "This Mac was still warm at the beginning. That is why the speed may be too low.",
+    tests_cancelled: "Tests cancelled",
+    former_started: |name| format!("{name} is running again, as before the tests."),
+    former_left_alone: |name| {
+        format!(
+            "{name} ran before the tests and was not started again, because something else was started or stopped in the meantime."
+        )
+    },
+    former_not_started: |name| format!("{name} ran before the tests, but cannot be started again."),
+    preparing_tests: "Checks whether something is in the way",
+    former_comes_back: |name| {
+        format!("{name} is running. It is stopped for the tests and started again afterwards.")
+    },
+    low_battery: |percent| {
+        format!(
+            "The battery is only at {percent}%. Better connect this Mac to power first, so that it lasts for all tests."
+        )
+    },
+    low_power_mode: "Low Power Mode is on. It makes the models slower, and the results are hard to compare.",
+    test_these_question: |number| match number {
+        1 => "Test this model?".to_owned(),
+        _ => format!("Test these {number} models?"),
+    },
+    takes_about: |time| format!("Takes about {time}."),
+    tests_intro: "Choose one or more models and click “Test”. The results are here afterwards, and you can compare them.",
+    nothing_to_test: "There is no model on this Mac yet that LlmManager can start and test.",
+    number_of_results: |number| count(Language::English, number, "result", "results"),
+    model: "Model",
+    found_line: "Line in the long text",
+    size_on_disk: "Size",
+    test_date: "Date",
+    tokens_per_second: "tokens/s",
+    waiting_time: "Waiting time",
+    short_seconds: |seconds| format!("{seconds} s"),
+    short_minutes: |minutes, seconds| format!("{minutes}:{seconds:02} min"),
+    number_of: |number, all| format!("{number} of {all}"),
+    not_tested: "Not tested",
+    careful: "Careful",
+    measured_unsure: "Measurement uncertain",
+    older_questions: "Older test",
+    not_counted: "not compared",
+    chosen_column: "Choice",
+    not_on_this_mac: "No longer on this Mac",
+    tested_differently: "Tested with other settings",
+    without_result: "Without a result yet",
+    sort_by: "Sort by",
+    reverse_order: "Reverse order",
+    choose_key: |key| format!("Choose {key}"),
+    choose_all: "Choose all",
+    choose_none: "Clear choice",
+    number_chosen: |number| format!("{number} chosen"),
+    compare: "Compare",
+    compare_hint: "You can compare 2 to 4 models that have a result.",
+    cannot_be_tested: |number| {
+        let models = count(Language::English, number, "model", "models");
+        format!("{models} of these cannot be tested.")
+    },
+    test_again: "Test again",
+    older_results: |number| count(Language::English, number, "older result", "older results"),
+    show_result_of: |date| format!("Show result from {date}"),
+    remove_result: "Remove result",
+    remove_result_of: |date| format!("Remove result from {date}"),
+    remove_result_question: |name, date| {
+        format!("Remove the result of {name} from {date}? This cannot be undone.")
+    },
+    result_removed: "The result is removed.",
+    result_not_removed: "The result cannot be removed right now.",
+    comparison: "Comparison",
+    back: "Back",
+    faster: "faster",
+    shorter: "shorter",
+    smaller: "smaller",
+    better: "better",
+    than: |word, others| format!("{word} than {}", listed(others, "and")),
+    about_the_same: "about the same",
+    speed_comes_from: "Measured",
+    number_of_tests: |number| match number {
+        1 => "1 test".to_owned(),
+        _ => format!("Middle value of {number} tests"),
+    },
+    more_not_compared: |number| format!("{number} more not compared"),
+    not_compared: |why| format!("Not compared: {why}."),
+    why_other_questions: "the test had other questions then",
+    why_on_battery: "this test ran on battery, the others on the power adapter",
+    why_not_on_battery: "this test ran on the power adapter, the others on battery",
+    why_unknown_power: "nobody knows whether this test ran on battery",
+    second_test_hint: |models| {
+        format!(
+            "Only a single test counts for {}. There, only a difference of a third is taken as certain. A second test makes the comparison more exact.",
+            listed(models, "and")
+        )
+    },
+    about_comparison: "About the same means: the difference is below 10%, or it is below a third and the single tests overlap. There is no overall score: only you know what matters more to you.",
+    speeds: "Speed",
+    in_total: "In total",
+    found_short: |found| match found {
+        Some(true) => "found",
+        Some(false) => "not found",
+        None => "not named",
+    },
+    outcome: |outcome| match outcome {
+        CaseOutcome::Passed => "right",
+        CaseOutcome::Wrong => "wrong",
+        CaseOutcome::CutOff => "not finished",
+        CaseOutcome::NoAnswer => "no answer",
+    },
+    job_outcome: |outcome, problem| match (outcome, problem) {
+        (CaseOutcome::Passed, _) => "done",
+        (_, Some(JobProblem::Harm)) => "Careful: changed something wrong",
+        (_, Some(JobProblem::WrongResult)) => "done wrong",
+        _ => "not done",
+    },
+    settings_differ: "Differences in the settings",
+    same_settings: "Context, program and extra flags are the same for all of them.",
+    program: "Program",
+    version: "Version",
+    quantization: "Quantization",
 
     menu_about: "About LlmManager",
     menu_settings: "Settings…",
@@ -3067,6 +3492,29 @@ impl Language {
         format!("{word} {size}")
     }
 
+    /// How long something will take, in minutes: `20 Minuten`, `15 bis 39 Minuten`, and for more than
+    /// 90 minutes `1 Std. 20 Min. bis 3 Std. 5 Min.`
+    pub fn minutes(self, minutes: RangeInclusive<u64>) -> String {
+        let (from, to) = minutes.into_inner();
+        let until = match self {
+            Self::German => "bis",
+            Self::English => "to",
+        };
+        let long = |minutes| self.duration(Duration::from_secs(minutes * 60));
+        let unit = match (self, to) {
+            (Self::German, 1) => "Minute",
+            (Self::German, _) => "Minuten",
+            (Self::English, 1) => "minute",
+            (Self::English, _) => "minutes",
+        };
+        match (from == to, to > 90) {
+            (true, false) => format!("{to} {unit}"),
+            (false, false) => format!("{from} {until} {to} {unit}"),
+            (true, true) => long(to),
+            (false, true) => format!("{} {until} {}", long(from), long(to)),
+        }
+    }
+
     /// How long something has been going on, without seconds: `12 Min.`, `3 Std. 5 Min.`
     pub fn duration(self, duration: Duration) -> String {
         let minutes = duration.as_secs() / 60;
@@ -3204,6 +3652,15 @@ mod tests {
             (EN.unassigned)(1, "2.0 GB"),
             "1 file belongs to no model (2.0 GB)"
         );
+    }
+
+    #[test]
+    fn expected_times_are_as_exact_as_they_can_be() {
+        assert_eq!(German.minutes(1..=1), "1 Minute");
+        assert_eq!(German.minutes(20..=20), "20 Minuten");
+        assert_eq!(English.minutes(15..=39), "15 to 39 minutes");
+        assert_eq!(German.minutes(50..=170), "50 Min. bis 2 Std. 50 Min.");
+        assert_eq!(English.minutes(100..=100), "1 h 40 min");
     }
 
     #[test]

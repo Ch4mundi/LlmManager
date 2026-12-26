@@ -32,6 +32,7 @@ mod chat;
 mod conditions;
 mod jobs;
 mod load;
+mod queue;
 mod server;
 mod speed;
 #[cfg(test)]
@@ -39,9 +40,10 @@ mod tests;
 mod tools;
 mod whole;
 
-pub use conditions::{Around, Conditions, Doubt, Heat, Moment, Power, Surroundings};
+pub use conditions::{Around, Conditions, Doubt, Heat, Moment, Power, PowerHint, Surroundings};
 pub use jobs::{Job, JobProblem, JobResult};
 pub use load::{Busiest, Load, Process, Work};
+pub use queue::{Former, Item, News, QueueCancel, Rest, Turn};
 pub use speed::LongText;
 pub use tools::{Case, CaseOutcome, CaseResult};
 pub use whole::{Ending, Progress, Tested};
@@ -211,6 +213,11 @@ pub struct Subject {
     pub quantization: Option<String>,
     /// With which it was running, as far as the server says it
     pub context: u64,
+    /// What the entry asks for, if the server has given the model something else, for example because
+    /// it shares the context between conversations. Else the entry would look as if it was never
+    /// tested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_context: Option<u64>,
     #[serde(default)]
     pub flags: Vec<String>,
 }
@@ -234,6 +241,7 @@ impl Subject {
             size_bytes: model.file_bytes(),
             quantization: model.quantization.clone(),
             context: entry.context,
+            asked_context: None,
             flags: entry.extra_flags.clone(),
         }
     }
@@ -274,6 +282,11 @@ impl Report {
     /// The day of the test, as the clock of this Mac shows it
     pub fn date(&self) -> Option<Date> {
         mac::local_date(self.started_at)
+    }
+
+    /// Hour and minute, as the clock of this Mac shows them
+    pub fn time_of_day(&self) -> Option<(u8, u8)> {
+        mac::local_time(self.started_at)
     }
 
     /// How many of the questions with tools are right
@@ -322,6 +335,8 @@ pub struct Timing {
     pub cool: Duration,
     /// How long the test waits for that before it goes on anyway
     pub cooling: Duration,
+    /// How long the next test waits after the one before, for free memory and a cool Mac
+    pub between: Duration,
 }
 
 impl Default for Timing {
@@ -336,6 +351,7 @@ impl Default for Timing {
             conditions: Duration::from_secs(2),
             cool: Duration::from_secs(30),
             cooling: Duration::from_secs(3 * 60),
+            between: Duration::from_secs(5 * 60),
         }
     }
 }

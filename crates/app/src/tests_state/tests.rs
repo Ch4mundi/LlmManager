@@ -1,5 +1,7 @@
 //! Tests of a model in the window, without a window and without a real model.
 
+mod queue;
+
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
@@ -15,7 +17,7 @@ use llm_core::trial::{
     Busiest, Case, CaseOutcome, CaseResult, Conditions, Job, JobProblem, JobResult, Load, LongText,
     Program, QUESTIONS, Speed, Subject,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::*;
 use crate::menu::Action as Click;
@@ -53,14 +55,21 @@ fn part_of(question: &Value) -> &'static str {
 
 /// Gives the right answer to everything, but none at all in the part with this name.
 #[derive(Clone, Default)]
-struct FakeModel {
+pub struct FakeModel {
     silent_in: Arc<Mutex<Option<&'static str>>>,
+    /// The server gives an error instead for the model with this alias.
+    broken: Arc<Mutex<Option<&'static str>>>,
 }
 
 impl FakeModel {
-    fn chat(&self, dialect: Dialect) -> FakeChat {
+    pub fn chat(&self, dialect: Dialect) -> FakeChat {
         let model = self.clone();
         FakeChat::new(move |question| {
+            let broken = *model.broken.lock().unwrap_or_else(PoisonError::into_inner);
+            if broken.is_some_and(|alias| question["model"] == alias) {
+                let error = json!({ "error": { "message": "Compute error." } });
+                return Script::error(500, &error);
+            }
             let silent_in = *model.silent();
             if silent_in == Some(part_of(question)) {
                 return Script {
@@ -72,7 +81,11 @@ impl FakeModel {
         })
     }
 
-    fn silent(&self) -> std::sync::MutexGuard<'_, Option<&'static str>> {
+    fn breaks(&self, alias: Option<&'static str>) {
+        *self.broken.lock().unwrap_or_else(PoisonError::into_inner) = alias;
+    }
+
+    pub fn silent(&self) -> std::sync::MutexGuard<'_, Option<&'static str>> {
         self.silent_in
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -80,8 +93,12 @@ impl FakeModel {
 }
 
 /// `qwen4` was used last, and nothing runs.
-fn idle(language: Language) -> (Mac, FakeModel) {
-    let mut mac = Mac::new(language);
+pub fn idle(language: Language) -> (Mac, FakeModel) {
+    idle_with(language, Programs::default())
+}
+
+fn idle_with(language: Language, programs: Programs) -> (Mac, FakeModel) {
+    let mut mac = Mac::with_programs(language, programs);
     let model = FakeModel::default();
     mac.fake.outside(|world| {
         world.run = Run::Loads(1);
@@ -96,18 +113,18 @@ fn idle(language: Language) -> (Mac, FakeModel) {
     (mac, model)
 }
 
-fn selected(home: &TestHome) -> String {
+pub fn selected(home: &TestHome) -> String {
     let selected = fs::read_to_string(home.paths.selected_file()).unwrap_or_default();
     selected.trim().to_owned()
 }
 
-fn stored(home: &TestHome) -> usize {
+pub fn stored(home: &TestHome) -> usize {
     let results = Results::load(&home.paths).unwrap();
     assert_eq!(results.unreadable, 0);
     results.reports.len()
 }
 
-fn is_testing(app: &TestApp) -> bool {
+pub fn is_testing(app: &TestApp) -> bool {
     app.in_server(|server| server.test.peek().is_some())
 }
 
@@ -116,7 +133,7 @@ fn now(app: &TestApp) -> Option<Progress> {
 }
 
 /// Whether the model is asked something in this part right now
-fn is_in(app: &TestApp, part: &str) -> bool {
+pub fn is_in(app: &TestApp, part: &str) -> bool {
     let Some(Progress::Testing(now)) = now(app) else {
         return false;
     };
@@ -137,7 +154,7 @@ fn test_up_to(mac: &mut Mac, model: &FakeModel, part: &'static str, texts: &Text
 }
 
 /// The line in the menu of the icon
-fn in_menu(app: &TestApp) -> Option<String> {
+pub fn in_menu(app: &TestApp) -> Option<String> {
     let rows = app.menu_bar().rows;
     let row = rows
         .into_iter()
@@ -146,14 +163,14 @@ fn in_menu(app: &TestApp) -> Option<String> {
 }
 
 /// The visible text of the part with this class, up to `end`
-fn between(html: &str, start: &str, end: &str) -> Option<String> {
+pub fn between(html: &str, start: &str, end: &str) -> Option<String> {
     let (_, rest) = html.split_once(start)?;
     let (_, rest) = rest.split_once('>')?;
     let part = rest.split_once(end).map_or(rest, |(part, _)| part);
     Some(text_of(&format!(">{part}")))
 }
 
-fn sidebar(html: &str) -> Option<String> {
+pub fn sidebar(html: &str) -> Option<String> {
     between(html, r#"<section class="server test""#, "</section>")
 }
 
@@ -180,12 +197,45 @@ fn testing(now: Option<Progress>) -> Testing {
         since: Instant::now(),
         next: None,
         cancel: Cancel::default(),
+        in_queue: None,
         is_over: Arc::default(),
     }
 }
 
+/// The test of one model of a queue, without running one
+pub fn in_queue(number: usize, keys: &[&str], now: Option<Progress>) -> Testing {
+    Testing {
+        key: keys[number].to_owned(),
+        in_queue: Some(InQueue {
+            number,
+            of: keys.len(),
+            pause: None,
+            cancel: QueueCancel::default(),
+        }),
+        ..testing(now)
+    }
+}
+
+/// A queue without tests that run. `None` for those that are not over
+pub fn queue(turns: &[(&str, Option<trial::Turn>)], former: Option<&str>) -> Queue {
+    let turn = |(key, ended): &(&str, Option<trial::Turn>)| Turn {
+        key: (*key).to_owned(),
+        ended: ended.clone(),
+    };
+    Queue {
+        turns: turns.iter().map(turn).collect(),
+        former: former.map(|name| Running {
+            name: name.to_owned(),
+            entry: None,
+        }),
+        outcome: None,
+        is_cancelled: false,
+        is_seen: false,
+    }
+}
+
 /// Shows a test without running one.
-fn show(app: &mut TestApp, testing: Option<Testing>) -> String {
+pub fn show(app: &mut TestApp, testing: Option<Testing>) -> String {
     app.change_server(|mut server| server.test.set(testing));
     app.change_tests(|tests| {
         let mut changed = tests.outside_changed;
@@ -195,7 +245,7 @@ fn show(app: &mut TestApp, testing: Option<Testing>) -> String {
 }
 
 /// A result with nothing to complain about
-fn report(model: &Model) -> Report {
+pub fn report(model: &Model) -> Report {
     let speed = |first_token, tokens, per_second| Speed {
         first_token_seconds: Some(first_token),
         prompt_tokens: Some(tokens),
@@ -219,6 +269,7 @@ fn report(model: &Model) -> Report {
             size_bytes: model.file_bytes(),
             quantization: model.quantization.clone(),
             context: 65_536,
+            asked_context: None,
             flags: Vec::new(),
         },
         short_text: speed(6.1, 3_012, 494.0),
@@ -252,7 +303,7 @@ fn report(model: &Model) -> Report {
 }
 
 /// Two wrong calls, one job that is not done, and one that did harm
-fn bad_report(model: &Model) -> Report {
+pub fn bad_report(model: &Model) -> Report {
     let mut report = report(model);
     for (index, outcome) in [(2, CaseOutcome::Wrong), (9, CaseOutcome::CutOff)] {
         report.cases[index].outcome = outcome;
@@ -277,7 +328,7 @@ fn bad_report(model: &Model) -> Report {
     report
 }
 
-fn show_results(app: &mut TestApp, reports: Vec<Report>, unreadable: usize) -> String {
+pub fn show_results(app: &mut TestApp, reports: Vec<Report>, unreadable: usize) -> String {
     app.change_tests(|mut tests| {
         tests.results.set(Results {
             reports,

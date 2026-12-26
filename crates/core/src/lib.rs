@@ -1,6 +1,7 @@
 //! Logic of LlmManager without any user interface, so everything here can be tested without a window.
 
 mod atomic_file;
+pub mod compare;
 pub mod control;
 pub mod disk;
 pub mod download;

@@ -26,7 +26,7 @@ Checked on 2026-12-25. No model was loaded and no real model was touched. Items 
 - A request to LM Studio with a model that is not loaded makes LM Studio load it with 8192 context. Always use the identifier `llm-manager/...` of the app, which gives an error instead (02-02)
 - An old prompt in the cache of the server would make the next test look faster. A random number at the start of the prompt prevents it
 - `--parallel 1`: a request from hermes or opencode waits for the test, and the other way round. `/slots` of llama-server says if something is running
-- **Still open:** switching the thinking off for MLX (`reasoning_effort: "none"`), and thinking that is sent back. Qwen3-VL-8B does not think, so this needs Gemma 4 26B or gpt-oss-20b
+- Thinking with MLX (2026-12-26): in the questions about the speed, Gemma 4 26B did not think, and gpt-oss-20b did, because it cannot switch it off. Both passed all ten tool cases and two of three jobs, so their tool calls over several steps work
 
 ## Conditions that change a result
 - Without a fan, heat counts: `NSProcessInfo.thermalState`. Also `isLowPowerModeEnabled`, both in objc2-foundation with the feature that is already in use. Battery or power: `pmset -g batt`
@@ -92,3 +92,9 @@ Checked on 2026-12-25. No model was loaded and no real model was touched. Items 
 - "gets the port 8443 instead of 8080" was not clear: Qwen3.5 took 8443 for the old value and thought until its tokens were used. The two jobs whose text stayed the same needed exactly the same number of tokens in both runs, so the new wording is the likely reason for the different result
 - The jobs take 1 min (Qwen3-VL-8B) to 6 min (Qwen3.5-9B, which thinks before each step)
 - **Open: speeds that differ without a visible reason.** Compared with the best earlier runs, the first run of Qwen3.5 was 15 % slower in reading and 34 % slower in answers after the long text, and the test only named the battery. The run of Qwen3-VL-8B was 8 to 19 % slower in reading and 25 % slower in answers after the long text. It named more swap, but an earlier run with more swap was not slow. Not the reason for Qwen3.5: heat that macOS reports, the pause after load on the processor (525 to 530 per second after 30 s), a fresh start of the server. Until this is understood, a difference of less than about a third between two single runs says nothing
+
+## Three MLX models (04-03, 2026-12-26, by the user from the window, on battery)
+- All numbers are in 04-03-SUMMARY.md. Ten of ten tool cases for all, again only the jobs separate the models
+- gpt-oss-20b read the long text in 11.8 s, the others needed 32 to 39 s. It counts the same text as 13,950 tokens and the others as about 19,000, so tokens per second are not quite the same measure for all models. The seconds are
+- Closing the tickets is the hardest job: gpt-oss-20b had a wrong result, Gemma 4 26B was cut off at 4,000 tokens while it thought about whether "waiting" is "open", Qwen3-VL-8B had a wrong result. Only Qwen3.5-9B has done it
+- Gemma 4 26B: up to 8.8 GB of swap, and only 14 % of the memory was free at the end

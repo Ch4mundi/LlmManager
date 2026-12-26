@@ -29,7 +29,7 @@ use tokio::sync::mpsc::unbounded_channel;
 use tokio::task::{JoinError, spawn_blocking};
 use tokio::time::{sleep, timeout};
 
-pub use self::question::{Consent, ServerQuestion};
+pub use self::question::{Consent, ServerQuestion, sentence};
 pub use self::view::{Activity, End, Host, View, Views};
 use crate::models::ModelsState;
 use crate::state::{AppState, Screen, signal, value};
@@ -466,14 +466,13 @@ impl ServerState {
     fn after_test(mut self, next: Next) {
         let Some((tested, is_ending)) = ({
             let test = self.test.peek();
-            test.as_ref()
-                .map(|test| (test.key.clone(), test.is_ending()))
+            test.as_ref().map(|test| (test.name(), test.is_ending()))
         }) else {
             return;
         };
         if is_ending {
             if let Some(test) = self.test.write().as_mut() {
-                test.next = Some(next);
+                test.then(next);
             }
             return;
         }
@@ -509,7 +508,7 @@ impl ServerState {
             self.problem.set(problem);
         }
         let test = self.test.write().take();
-        match test.and_then(|test| test.next) {
+        match test.and_then(Testing::into_next) {
             Some(Next::Start(wish)) => self.start(wish),
             // The test may have stopped it already.
             Some(Next::Stop(target)) if self.is_loaded(&target) => self.stop_now(agreed(target)),
@@ -543,8 +542,7 @@ impl ServerState {
         match consent {
             Some(Consent::EndTest { next, .. }) => {
                 if let Some(test) = self.test.write().as_mut() {
-                    test.cancel();
-                    test.next = Some(next);
+                    test.then(next);
                 }
             }
             // See `TestsState::agree`.
@@ -1135,7 +1133,7 @@ fn problem_title(task: &Task, texts: &Texts) -> String {
 }
 
 /// What programs have said, for everybody who wants to know more.
-fn technical_lines(failure: &Failure) -> Option<String> {
+pub fn technical_lines(failure: &Failure) -> Option<String> {
     if !failure.log.is_empty() {
         return Some(failure.log.join("\n"));
     }

@@ -303,7 +303,7 @@ impl Program {
 
 impl Occupant {
     /// A yes counts for this occupant, also if a detail such as the size has changed.
-    fn is_same(&self, other: &Self) -> bool {
+    pub(crate) fn is_same(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::LmStudio(one), Self::LmStudio(other)) => {
                 one.identifier == other.identifier && one.key == other.key
@@ -892,7 +892,12 @@ impl Control {
     }
 
     /// Everything in the way, if there is something that the user has not agreed to.
-    fn not_agreed(&self, status: &Status, plan: Plan, agreed: &[Occupant]) -> Option<Outcome> {
+    pub(crate) fn not_agreed(
+        &self,
+        status: &Status,
+        plan: Plan,
+        agreed: &[Occupant],
+    ) -> Option<Outcome> {
         let (is_lm_studio, is_loaded) = match &plan.entry.runner {
             Runner::LlamaCpp { .. } => (false, false),
             Runner::LmStudio { lms_key } => {
@@ -926,7 +931,7 @@ impl Control {
 
     /// A program that is gone gives its memory back at once, but LM Studio goes on running. So
     /// this waits as long as the free memory still grows.
-    fn wait_for_memory(&self) {
+    pub(crate) fn wait_for_memory(&self) {
         let timing = self.lm_studio.timing();
         let start = Instant::now();
         let mut before = self.memory.sample().free_percent;

@@ -100,6 +100,31 @@ pub struct Around {
     pub is_downloading: Option<bool>,
 }
 
+/// Below this, a battery may not last for many tests.
+const LOW_CHARGE: u8 = 30;
+
+/// What speaks against many tests right now. Only a hint, because it can change at any time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PowerHint {
+    /// In percent, and the power supply is not connected
+    LowBattery(u8),
+    LowPowerMode,
+}
+
+impl Around {
+    pub fn power_hints(&self) -> Vec<PowerHint> {
+        let charge = self.power.filter(|power| power.is_battery);
+        let charge = charge.and_then(|power| power.charge);
+        let battery = charge.filter(|charge| *charge < LOW_CHARGE);
+        let is_slow = self.is_low_power_mode == Some(true);
+        let hints = [
+            battery.map(PowerHint::LowBattery),
+            is_slow.then_some(PowerHint::LowPowerMode),
+        ];
+        hints.into_iter().flatten().collect()
+    }
+}
+
 /// Where [`Around`] and [`Work`] come from. A test of the code has its own values, like for
 /// [`Memory`].
 #[derive(Clone)]
@@ -321,6 +346,24 @@ mod tests {
     use crate::system::Swap;
 
     const GB: u64 = 1_000_000_000;
+
+    #[test]
+    fn a_low_battery_is_only_worth_a_hint() {
+        let hints = |is_battery, charge, is_low_power_mode| {
+            let around = Around {
+                power: Some(Power { is_battery, charge }),
+                is_low_power_mode: Some(is_low_power_mode),
+                ..Around::default()
+            };
+            around.power_hints()
+        };
+        assert_eq!(hints(true, Some(30), false), []);
+        assert_eq!(hints(true, Some(29), false), [PowerHint::LowBattery(29)]);
+        assert_eq!(hints(false, Some(5), false), []);
+        assert_eq!(hints(true, None, true), [PowerHint::LowPowerMode]);
+        assert_eq!(hints(true, Some(8), true).len(), 2);
+        assert_eq!(Around::default().power_hints(), []);
+    }
 
     #[test]
     fn power_as_pmset_writes_it() {

@@ -20,7 +20,7 @@ use dioxus::prelude::*;
 use llm_core::control::Control;
 use llm_core::download::Options;
 use llm_core::hugging_face::{self, HuggingFace};
-use llm_core::i18n::Language;
+use llm_core::i18n::{Language, Texts};
 use llm_core::llama_server::{self, LlamaServer};
 use llm_core::lm_studio::{self, LmStudio};
 use llm_core::paths::Paths;
@@ -483,6 +483,20 @@ impl TestApp {
             false,
         );
         self.send_to("keydown", element, data)
+    }
+
+    pub fn texts(&self) -> &'static Texts {
+        self.in_app(|state, _| state.language().texts())
+    }
+
+    /// Changes the checkbox with this label for screen readers.
+    pub fn tick_named(&mut self, label: &str) -> String {
+        let field = self.element(|element| {
+            element.attribute("type") == Some("checkbox")
+                && element.attribute("aria-label") == Some(label)
+        });
+        let data = SerializedFormData::new("true".to_owned(), Vec::new());
+        self.send_to("change", field, data)
     }
 
     /// Changes the only checkbox.

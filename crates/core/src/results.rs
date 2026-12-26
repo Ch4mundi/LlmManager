@@ -8,6 +8,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::ops::RangeInclusive;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -21,6 +22,9 @@ use crate::trial::{QUESTIONS, Report};
 const LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 /// So many of the last tests say how long the next one takes.
 const USUAL_OF: usize = 5;
+/// So many minutes the first test of a model took, from the fastest to one that thinks before each
+/// step (December 2026).
+const FIRST_TEST: RangeInclusive<u64> = 5..=17;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Results {
@@ -64,6 +68,27 @@ impl Results {
         let mut seconds: Vec<f64> = same.map(|report| report.seconds).take(USUAL_OF).collect();
         seconds.sort_by(f64::total_cmp);
         seconds.get(seconds.len() / 2).copied()
+    }
+
+    /// How many minutes the tests of all these models take, one after the other. Both ends are the same
+    /// if each of them was tested before.
+    pub fn usual_minutes<'a>(
+        &self,
+        models: impl IntoIterator<Item = &'a Model>,
+    ) -> RangeInclusive<u64> {
+        let (mut known, mut first_tests) = (0.0, 0);
+        for model in models {
+            match self.usual_seconds(model) {
+                Some(seconds) => known += seconds,
+                None => first_tests += 1,
+            }
+        }
+        let known = known / 60.0;
+        let with = |minutes: &u64| {
+            let all = known + (first_tests * minutes) as f64;
+            (all.round() as u64).max(1)
+        };
+        with(FIRST_TEST.start())..=with(FIRST_TEST.end())
     }
 }
 
@@ -399,5 +424,19 @@ mod tests {
         let mut other = with(&[300.0]);
         other.reports[0].questions = QUESTIONS + 1;
         assert_eq!(other.usual_seconds(&model), None);
+    }
+
+    #[test]
+    fn the_time_of_several_tests_says_how_sure_it_is() {
+        let known = model();
+        let mut new = model();
+        new.quantization = None;
+        let results = Results {
+            reports: vec![report(1)],
+            unreadable: 0,
+        };
+        assert_eq!(results.usual_minutes([&known]), 5..=5);
+        assert_eq!(results.usual_minutes([&known, &known]), 10..=10);
+        assert_eq!(results.usual_minutes([&new, &known, &new]), 15..=39);
     }
 }

@@ -15,9 +15,9 @@ use tokio::time::sleep;
 use crate::downloads::DownloadsState;
 use crate::menu::Action;
 use crate::models::ModelsState;
-use crate::server::{Action as Running, End, Place, ServerState, Views, focus, focus_on};
+use crate::server::{Action as Running, End, Place as Focus, ServerState, Views, focus, focus_on};
 use crate::state::{AppState, Screen, signal, value};
-use crate::tests_state::TestsState;
+use crate::tests_state::{Place, TestsState};
 
 /// Tells whether anybody can see the window. WebKit also counts a window that is completely
 /// covered as hidden. The focus is a second way out, so the app never stays blind.
@@ -60,8 +60,9 @@ pub enum Question {
     Unsaved,
     /// The app is starting the model with this key.
     Loading(String),
-    /// The model with this key is being tested.
-    Testing(String),
+    /// The model with this key is being tested. `None` if several are, one after the other: one
+    /// question is enough for all of them.
+    Testing(Option<String>),
     /// This version of a model is being downloaded.
     Downloading(String),
     /// This model would go on running. `None` if it has no name.
@@ -211,11 +212,12 @@ impl WindowState {
         (window.0)(order);
     }
 
-    /// Key of the model that is tested, and whether the test is about to end
-    fn is_tested(self) -> Option<(String, bool)> {
+    /// Key of the model that is tested, or `None` for several ones, and whether the test is about to
+    /// end
+    fn is_tested(self) -> Option<(Option<String>, bool)> {
         let test = self.server.test.read();
         let test = test.as_ref()?;
-        Some((test.key.clone(), test.is_ending()))
+        Some((test.name(), test.is_ending()))
     }
 
     fn views(self) -> Views {
@@ -500,12 +502,18 @@ impl WindowState {
                 self.go_to(Screen::Find);
                 self.open();
             }
-            Action::Test => {
-                if let Some(id) = self.tests.model_id() {
+            Action::Test => match self.tests.place() {
+                Some(Place::Model(id)) => {
                     self.models.select(&id);
+                    self.show_models();
                 }
-                self.show_models();
-            }
+                Some(Place::TestsScreen) | None => {
+                    let mut is_comparing = self.tests.is_comparing;
+                    is_comparing.set(false);
+                    self.go_to(Screen::Tests);
+                    self.open();
+                }
+            },
             Action::Settings => {
                 self.go_to(Screen::Settings);
                 self.open();
@@ -582,16 +590,17 @@ fn message(
                 (texts.quit_when_ready, WindowState::finish_start),
             ],
         ),
-        (Some(Question::Testing(key)), _) => (
-            (texts.quit_while_testing)(key),
-            vec![
-                stay,
-                (texts.end_test_and_quit, |window| {
-                    window.tests.cancel();
-                    window.agree(|leaving| leaving.ends_test = true);
-                }),
-            ],
-        ),
+        (Some(Question::Testing(key)), _) => {
+            let (text, button) = match key {
+                Some(key) => ((texts.quit_while_testing)(key), texts.end_test_and_quit),
+                None => (texts.quit_while_queue.to_owned(), texts.end_queue_and_quit),
+            };
+            let end: Answer = (button, |window| {
+                window.tests.cancel();
+                window.agree(|leaving| leaving.ends_test = true);
+            });
+            (text, vec![stay, end])
+        }
         (Some(Question::Downloading(name)), _) => (
             (texts.quit_while_downloading)(name),
             vec![
@@ -638,7 +647,7 @@ impl WindowState {
 pub fn WindowMessage() -> Element {
     let texts = use_context::<AppState>().texts();
     let window = use_context::<WindowState>();
-    let mut place: Place = use_signal(|| None);
+    let mut place: Focus = use_signal(|| None);
     let question = window.question.read();
     let message = message(question.as_ref(), window.leaving.read().as_ref(), texts);
 
