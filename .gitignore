@@ -1,0 +1,5 @@
+target/
+dist.noindex/
+.DS_Store
+*.part
+*.aria2

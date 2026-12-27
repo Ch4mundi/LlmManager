@@ -17,7 +17,7 @@ Facts read from the machine. Re-check anything marked (snapshot) before relying 
   `LLM_STATE_FILE=~/.config/llm-serve/selected`. Values use `$HOME` and helper variables. Comments hold useful notes
 - Keys (snapshot): qwen3.5, qwen3.6, qwen4, qwen3.8, qwen3.8-mtp
 - `llama-serve` splits LLM_EXTRA on spaces, so paths with spaces cannot work there
-- LaunchAgent `com.chamundi.llama-serve` runs `llama-serve` on 127.0.0.1:8080, log `~/Library/Logs/llama-serve.log`
+- A LaunchAgent runs `llama-serve` on 127.0.0.1:8080, log `~/Library/Logs/llama-serve.log`
 - `launchctl kickstart` can return 0 although nothing starts: only `/health` proves success
 - launchd cannot open log files in ~/Documents (TCC): keep logs in ~/Library/Logs
 - LM Studio: `~/.lmstudio/bin/lms`, server on port 1234, `lms ls|ps|server status --json`, `lms load <key> -c N`. Default context is only 8192

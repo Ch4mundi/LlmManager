@@ -105,6 +105,9 @@ fn NoticeBar() -> Element {
     }
 }
 
+/// The same in both languages
+const APP_VERSION: &str = concat!("LlmManager ", env!("CARGO_PKG_VERSION"));
+
 #[component]
 fn SettingsScreen() -> Element {
     let state = use_context::<AppState>();
@@ -132,6 +135,8 @@ fn SettingsScreen() -> Element {
             p { id: "language-hint", class: "hint", {texts.language_hint} }
         }
         OpenAtLogin {}
+        // So the user can say which version has a problem.
+        p { class: "hint version", {APP_VERSION} }
     }
 }
 
@@ -189,6 +194,15 @@ mod tests {
             assert!(shows(&german, other) && !shows(&german, own));
             assert!(shows(&english, own) && !shows(&english, other));
         }
+    }
+
+    #[test]
+    fn the_settings_name_the_version() {
+        let home = TestHome::new();
+        let mut app = TestApp::start(&home.paths, Language::German);
+        let html = app.change(|mut state| state.screen.set(Screen::Settings));
+        assert!(shows(&html, APP_VERSION));
+        assert!(APP_VERSION.starts_with(crate::APP_NAME));
     }
 
     #[test]

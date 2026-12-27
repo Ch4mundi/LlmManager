@@ -9,13 +9,13 @@ zsh scripts. It is hard to see what fits into 24 GB, what is broken, and whether
 
 ## Success Criteria
 
-- [ ] Lists every model on disk with size, type, quantization and a 24 GB verdict, including incomplete ones
-- [ ] Starts, switches and stops GGUF (llama.cpp) and MLX (LM Studio) models; shows status, free memory and swap
-- [ ] Finds a model on Hugging Face and downloads it with resume and checksum check, even if links expire
-- [ ] Runs the speed and tool-calling test and keeps results for comparison
-- [ ] Deletes models safely and shows the space freed
-- [ ] `llm-start`, `llm-stop` and `llm-status` keep working with the same model list
-- [ ] Interface switches between German and English without a restart
+- [x] Lists every model on disk with size, type, quantization and a 24 GB verdict, including incomplete ones (01-04, checked by the user)
+- [x] Starts, switches and stops GGUF (llama.cpp) and MLX (LM Studio) models; shows status, free memory and swap (02-01, 02-02 and 02-05 with real models)
+- [x] Finds a model on Hugging Face and downloads it with resume and checksum check, even if links expire (03-03 with a link that had really expired, 03-04 with two models by the user)
+- [x] Runs the speed and tool-calling test and keeps results for comparison (04-02 and 04-03, four models by the user). Qwen3.6, Qwen4 and Qwen3.8 were not tested with it yet
+- [x] Deletes models safely and shows the space freed (04-04 and 05-02, deleted and brought back by the user). Nobody has deleted a real model of Ollama with it yet
+- [x] `llm-start`, `llm-stop` and `llm-status` keep working with the same model list (02-03; `llm-start -l` and `llm-status` again on 2026-12-27)
+- [x] Interface switches between German and English without a restart (a test for every screen, and the user)
 
 ## Constraints
 

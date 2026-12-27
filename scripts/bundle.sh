@@ -23,7 +23,7 @@ cargo build --release --locked --offline --package llm-manager
 
 target=$(cargo metadata --format-version 1 --no-deps --locked --offline |
     plutil -extract target_directory raw -o - -)
-# path+file:///…/crates/app#llm-manager@0.1.0
+# path+file:///…/crates/app#llm-manager@1.0.0
 version=$(cargo pkgid --locked --offline --package llm-manager)
 version=${version##*[@#]}
 

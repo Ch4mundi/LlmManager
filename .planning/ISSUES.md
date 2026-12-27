@@ -4,14 +4,6 @@ Enhancements discovered during execution. Not critical - address in future phase
 
 ## Open Enhancements
 
-### ISS-002: WebKit keeps its own folders outside the app support folder
-- **Discovered:** Phase 1 Plan 1 Task 3 (2026-12-23)
-- **Type:** Documentation
-- **Description:** WebKit creates `~/Library/WebKit/llm-manager` and `~/Library/Caches/llm-manager` (under 1 MB). Dioxus 0.7.10 does not expose wry's incognito mode, which would avoid it. The names change once the app has a bundle identifier. Mention the folders in the docs under uninstalling
-- **Impact:** Low (works correctly, this would enhance)
-- **Effort:** Quick
-- **Suggested phase:** 5 (05-03)
-
 ### ISS-004: Other model folders are not found
 - **Discovered:** Phase 1 Plan 2 Task 2 (2026-12-23)
 - **Type:** UX
@@ -27,6 +19,7 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Impact:** Low (works correctly, this would enhance)
 - **Effort:** Quick
 - **Suggested phase:** 5 (05-03)
+- **Since 05-03:** ten steps for it are in `phases/05-finish/VOICEOVER.md`. Stays open until somebody has listened
 
 ### ISS-011: Once, the window did not appear after the start
 - **Discovered:** Phase 2 Plan 1 Task 2 (2026-12-23)
@@ -46,6 +39,7 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Measured in 02-04:** one prompt of 19,000 tokens changed the memory of the server by 0.2 GB only. Not measured: a long conversation with many turns, for example through opencode
 - **Suggested phase:** 4 (speed and tool test)
 - **Since 04-03:** still open. It needs a conversation of ten turns with Qwen4, and Qwen4 has not been loaded since
+- **After v1.0:** needs the yes of the user, power and about half an hour
 
 ### ISS-017: Critical memory is easy to miss with a hidden window
 - **Discovered:** Phase 2 Plan 5 Task 1 (2026-12-24)
@@ -78,6 +72,7 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Impact:** Low today
 - **Effort:** Quick
 - **Suggested phase:** 5 (05-03, look at it again)
+- **Looked at again in 05-03:** 0.23.49 is still the newest finished version, and it works. 0.24 is in development. Look again when it is there
 
 ### ISS-025: A finished check is forgotten
 - **Discovered:** Phase 3 Plan 2 Task 2 (2026-12-24)
@@ -112,6 +107,7 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Impact:** Low
 - **Effort:** Quick
 - **Suggested phase:** 5 or Future
+- **After v1.0**
 
 ### ISS-034: LM Studio stays open after a test that had to open it
 - **Discovered:** Phase 4 Plan 2 (2026-12-26)
@@ -162,6 +158,7 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Impact:** Low
 - **Effort:** Quick
 - **Suggested phase:** 5 (05-03, look at it after the first real deletion that stays)
+- **After v1.0:** no model has been deleted for good yet, so there is nothing to look at
 
 ### ISS-041: The load of other programs can be slightly off
 - **Discovered:** Phase 5 Plan 2 (2026-12-27)
@@ -188,6 +185,15 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Suggested phase:** Future, before the app is given to anybody
 
 ## Closed Enhancements
+
+### ISS-002: WebKit keeps its own folders outside the app support folder
+- **Discovered:** Phase 1 Plan 1 Task 3 (2026-12-23)
+- **Type:** Documentation
+- **Description:** WebKit creates `~/Library/WebKit/llm-manager` and `~/Library/Caches/llm-manager` (under 1 MB). Dioxus 0.7.10 does not expose wry's incognito mode, which would avoid it. The names change once the app has a bundle identifier. Mention the folders in the docs under uninstalling
+- **Impact:** Low (works correctly, this would enhance)
+- **Effort:** Quick
+- **Suggested phase:** 5 (05-03)
+- **Closed:** 2026-12-27 in 05-03. The README names the folders of the installed app and how to remove them
 
 ### ISS-035: Some tests of the code depend on time
 - **Discovered:** Phase 4 Plan 2 (2026-12-26)

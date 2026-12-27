@@ -468,6 +468,10 @@ fieldset .hint {
   margin-top: 24px;
 }
 
+.version {
+  margin-top: 32px;
+}
+
 .login label {
   width: fit-content;
   font-weight: 600;
