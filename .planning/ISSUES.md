@@ -10,7 +10,7 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Description:** WebKit creates `~/Library/WebKit/llm-manager` and `~/Library/Caches/llm-manager` (under 1 MB). Dioxus 0.7.10 does not expose wry's incognito mode, which would avoid it. The names change once the app has a bundle identifier. Mention the folders in the docs under uninstalling
 - **Impact:** Low (works correctly, this would enhance)
 - **Effort:** Quick
-- **Suggested phase:** 5 (05-02)
+- **Suggested phase:** 5 (05-03)
 
 ### ISS-004: Other model folders are not found
 - **Discovered:** Phase 1 Plan 2 Task 2 (2026-12-23)
@@ -26,7 +26,7 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Description:** Roles and labels are set and covered by render tests, but nobody has listened to the app with VoiceOver
 - **Impact:** Low (works correctly, this would enhance)
 - **Effort:** Quick
-- **Suggested phase:** 5 (05-02)
+- **Suggested phase:** 5 (05-03)
 
 ### ISS-011: Once, the window did not appear after the start
 - **Discovered:** Phase 2 Plan 1 Task 2 (2026-12-23)
@@ -34,7 +34,7 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Description:** In 1 of 9 starts from the terminal, the app ran without a window and without a log line until it was ended after 14 seconds. According to the system log, WebKit had received the page but did not run the script of Dioxus, and Dioxus shows the window only after that. No code of the app itself runs before this point. Five more starts in the same way were fine. The cause is not known, and nobody has checked whether earlier versions had it too. Watch for it; if it comes back, the app could load the page again if nothing is drawn after a few seconds
 - **Impact:** Unknown, probably rare. Quitting and starting again helps
 - **Effort:** Medium
-- **Suggested phase:** 5 (05-02, or as soon as it happens again)
+- **Suggested phase:** 5 (05-02, together with the start without a window, or as soon as it happens again)
 
 ### ISS-015: Context checkpoints may be missing in the estimate
 - **Discovered:** Phase 2 Plan 4 Task 1 (2026-12-24)
@@ -52,7 +52,7 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Description:** With a hidden window, only the "!" next to the icon and its menu say that the memory is almost full. A notification of macOS would be seen, but needs a signed bundle
 - **Impact:** Low (works correctly, this would enhance)
 - **Effort:** Medium
-- **Suggested phase:** 5 (after 05-01)
+- **Suggested phase:** Future. macOS asks for the permission, and without a certificate perhaps again after every new version
 
 ### ISS-018: macOS adds English items to the Edit menu
 - **Discovered:** Phase 2 Plan 5 Task 2 (2026-12-24)
@@ -84,7 +84,7 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Description:** Since 0.23.48, because ring has no protection against future quantum computers. It works, and only public data is loaded. A later version of rustls can remove it, then `http::client()` needs another provider; aws-lc is the usual one, with C code and a larger program
 - **Impact:** Low today
 - **Effort:** Quick
-- **Suggested phase:** 5 (05-02, look at it again)
+- **Suggested phase:** 5 (05-03, look at it again)
 
 ### ISS-025: A finished check is forgotten
 - **Discovered:** Phase 3 Plan 2 Task 2 (2026-12-24)
@@ -134,7 +134,7 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Description:** `a_restarted_app_knows_the_cancelled_load` fails sometimes if four test programs run at once, also before 04-02. `lm_studio_only_opens_for_a_start` failed once in a normal run (LM Studio did not count as closed) and not again in 300 runs alone and 10 full runs. Perhaps another test had got the same port. `quitting_waits_for_a_load_that_was_cancelled` looked the same and was a real bug (ISS-032), so these deserve a look too
 - **Impact:** Low
 - **Effort:** Quick
-- **Suggested phase:** 5
+- **Suggested phase:** 5 (05-02)
 - **Since 04-03:** `a_check_that_nobody_waits_for_ends` fails too if four test programs run at once, also before 04-03. It should wait for the first request before the next step
 
 ### ISS-036: With large models, swap often keeps the speeds out of the comparison
@@ -143,7 +143,7 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Description:** From 0.25 GB more swap on, the speeds of a result are shown but not compared. Two of the first four real results are left out because of it: Gemma 4 26B (3.6 GB more, and other programs were busy) and Qwen3-VL-8B (0.8 GB more, although it was as fast as the day before). Qwen3.6 and Qwen4 need about 20 GB and push other programs out in any case, so their comparison may say nothing about the speed. Perhaps the limit has to be higher, or only swap during the answers counts
 - **Impact:** Medium (the comparison is meant for exactly these models)
 - **Effort:** Quick
-- **Suggested phase:** 4, with the results of Qwen3.6 and Qwen4
+- **Suggested phase:** 5 (05-02), with the results of Qwen3.6 and Qwen4 if they are there
 
 ### ISS-037: Small things on the Tests page
 - **Discovered:** Phase 4 Plan 3 (2026-12-26)
@@ -151,7 +151,7 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Description:** (1) The summary after several tests could have a "Compare" button. (2) If the model from before could not be started again, the summary could name it. (3) If the model from before crashes and is started again by macOS during the queue, the app takes this for somebody else. (4) If macOS ends the app while the model from before starts again, the app waits 8 s at most. (5) In English, the small line under the name of a model needs three lines at 860 px. (6) The stored results do not say whether they come from one queue
 - **Impact:** Low (works correctly, this would enhance)
 - **Effort:** Quick
-- **Suggested phase:** 5
+- **Suggested phase:** 1 and 2 in 05-02, the rest Future
 
 ### ISS-038: Quitting waits while the own Ollama server starts
 - **Discovered:** Phase 4 Plan 4 (2026-12-26)
@@ -175,7 +175,7 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Description:** `~/.lmstudio/hub/models` keeps a small `manifest.json` for models of the LM Studio catalog. The app does not touch it. Whether LM Studio still shows such a model after its files are gone is not known
 - **Impact:** Low
 - **Effort:** Quick
-- **Suggested phase:** 5 (look at it after the first real deletion that stays)
+- **Suggested phase:** 5 (05-03, look at it after the first real deletion that stays)
 
 ## Closed Enhancements
 

@@ -66,12 +66,14 @@ Plans:
 
 ### Phase 5: Finish
 **Goal**: A finished app in the Applications folder.
+**Note**: What works without an Apple certificate is in FINDINGS.md of this phase. The app is only for this Mac.
 **Depends on**: Phase 4
-**Plans**: 2 plans
+**Plans**: 3 plans
 
 Plans:
-- [ ] 05-01: Icon, .app bundle, local signing, install, single instance, optional start at login
-- [ ] 05-02: Update ~/Documents/llm-serving docs, full check on this Mac, tag v1.0
+- [ ] 05-01: Icon, .app bundle, local signing, install, only one copy (ends with a check by the user)
+- [ ] 05-02: Optional start at login, loose ends of the tests (ends with a logout and login by the user)
+- [ ] 05-03: Update ~/Documents/llm-serving docs, full check on this Mac, tag v1.0
 
 ## Progress
 
@@ -81,4 +83,4 @@ Plans:
 | 2. Start and stop | 5/5 | Complete | 2026-12-24 |
 | 3. Find and download | 4/4 | Complete | 2026-12-25 |
 | 4. Test and clean up | 4/4 | Complete, tests of the large models open | 2026-12-27 |
-| 5. Finish | 0/2 | Not started | - |
+| 5. Finish | 0/3 | Planned | - |
