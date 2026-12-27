@@ -60,3 +60,7 @@ cargo test --workspace
 They use simulated servers and folders of their own. They never load a model and never touch the files above. Tests that need more than that are marked as ignored.
 
 `crates/core` has all the logic, `crates/app` the window and the menu bar. The plans and decisions behind it are in `.planning`.
+
+## License
+
+Copyright 2026 Ch4mundi. Licensed under the [Apache License, Version 2.0](LICENSE). The libraries in the program have their own licenses, see `Cargo.lock`.
