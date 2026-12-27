@@ -54,14 +54,6 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Medium
 - **Suggested phase:** Future. macOS asks for the permission, and without a certificate perhaps again after every new version
 
-### ISS-018: macOS adds English items to the Edit menu
-- **Discovered:** Phase 2 Plan 5 Task 2 (2026-12-24)
-- **Type:** UX
-- **Description:** Writing Tools, AutoFill, Dictation and Emoji come from macOS and are English in both languages. Probably solved when the bundle names its languages (`CFBundleLocalizations`)
-- **Impact:** Low (works correctly, this would enhance)
-- **Effort:** Quick
-- **Suggested phase:** 5 (05-01)
-
 ### ISS-019: The proxy in the settings of macOS is not used
 - **Discovered:** Phase 3 Plan 1 Task 1 (2026-12-24)
 - **Type:** Robustness
@@ -128,7 +120,7 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Quick
 - **Suggested phase:** Future
 
-### ISS-035: Three tests of the code depend on time
+### ISS-035: Some tests of the code depend on time
 - **Discovered:** Phase 4 Plan 2 (2026-12-26)
 - **Type:** Maintenance
 - **Description:** `a_restarted_app_knows_the_cancelled_load` fails sometimes if four test programs run at once, also before 04-02. `lm_studio_only_opens_for_a_start` failed once in a normal run (LM Studio did not count as closed) and not again in 300 runs alone and 10 full runs. Perhaps another test had got the same port. `quitting_waits_for_a_load_that_was_cancelled` looked the same and was a real bug (ISS-032), so these deserve a look too
@@ -136,6 +128,7 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Quick
 - **Suggested phase:** 5 (05-02)
 - **Since 04-03:** `a_check_that_nobody_waits_for_ends` fails too if four test programs run at once, also before 04-03. It should wait for the first request before the next step
+- **Since 05-01:** with four test programs at once, these fail nearly every time, also before 05-01: `a_cancelled_load_that_goes_on_is_unloaded_later`, `a_load_that_never_ends`, `cancelling_a_load`, `the_next_start_waits_for_a_cancelled_load`, `quitting_waits_for_a_load_that_was_cancelled`. All of them are about a cancelled load. `work_is_seen_in_the_time_of_the_process_and_of_all_cores` failed once
 
 ### ISS-036: With large models, swap often keeps the speeds out of the comparison
 - **Discovered:** Phase 4 Plan 3, test by the user (2026-12-26)
@@ -178,6 +171,15 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Suggested phase:** 5 (05-03, look at it after the first real deletion that stays)
 
 ## Closed Enhancements
+
+### ISS-018: macOS adds English items to the Edit menu
+- **Discovered:** Phase 2 Plan 5 Task 2 (2026-12-24)
+- **Type:** UX
+- **Description:** Writing Tools, AutoFill, Dictation and Emoji come from macOS and are English in both languages. Probably solved when the bundle names its languages (`CFBundleLocalizations`)
+- **Impact:** Low (works correctly, this would enhance)
+- **Effort:** Quick
+- **Suggested phase:** 5 (05-01)
+- **Closed:** 2026-12-27 in 05-01. With `CFBundleLocalizations`, all of them are German or English like the Mac. If the app is set to the other language, they should stay in the one of the Mac (not tried)
 
 ### ISS-014: Entries without a model file cannot be edited or removed in the window
 - **Discovered:** Phase 2 Plan 3 Task 2 (2026-12-24)

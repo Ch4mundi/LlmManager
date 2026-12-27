@@ -13,6 +13,7 @@ mod http;
 pub mod hugging_face;
 pub mod i18n;
 pub mod import_zsh;
+pub mod instance;
 pub mod launchd;
 pub mod llama_library;
 mod llama_log;

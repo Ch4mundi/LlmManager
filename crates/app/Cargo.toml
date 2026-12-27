@@ -10,6 +10,9 @@ publish.workspace = true
 dioxus.workspace = true
 dispatch2.workspace = true
 llm-core.workspace = true
+objc2.workspace = true
+objc2-app-kit.workspace = true
+objc2-foundation.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]

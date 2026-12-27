@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-use dioxus::core::spawn_forever;
+use dioxus::core::{Runtime, current_scope_id, spawn_forever};
 use dioxus::desktop::tao::event::{Event, WindowEvent};
 use dioxus::desktop::trayicon::{MouseButtonState, TrayIconEvent};
 use dioxus::desktop::{
@@ -15,6 +15,7 @@ use dioxus::desktop::{
 };
 use dioxus::prelude::*;
 use dispatch2::{DispatchQueue, DispatchTime};
+use llm_core::instance::Request;
 use tokio::time::sleep;
 
 use crate::App;
@@ -36,8 +37,12 @@ const LEAVING_FULL_SCREEN: Duration = Duration::from_secs(1);
 const WAKE_EVERY: Duration = Duration::from_secs(10);
 
 thread_local! {
-    /// The window for the timer in [`keep_page_awake`]
+    /// The window for everything that macOS calls without Dioxus
     static WINDOW: RefCell<Weak<DesktopService>> = const { RefCell::new(Weak::new()) };
+    /// What opens it, as soon as the page is there
+    static OPEN: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
+    /// Second copies of the app that were faster than the page
+    static EARLY: RefCell<Vec<Request>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The app in its real window
@@ -112,6 +117,35 @@ fn keep_page_awake() {
     if timer.is_err() {
         error!("no timer, so the menu can stand still while the window is closed");
     }
+}
+
+/// Opens the window for a second copy of the app. Can be called on every thread.
+///
+/// Goes through macOS and not through a task of Dioxus, because none runs while the page of a closed
+/// window sleeps.
+pub fn open_for(request: Request) {
+    DispatchQueue::main().exec_async(move || {
+        let Some(open) = OPEN.with_borrow(Clone::clone) else {
+            return EARLY.with_borrow_mut(|early| early.push(request));
+        };
+        // Without a window, the app is about to end, and the other copy takes its place.
+        if WINDOW.with_borrow(Weak::upgrade).is_some() && request.accept() {
+            info!("opens the window for a second copy of the app");
+            open();
+        }
+    });
+}
+
+/// From now on, [`open_for`] can open the window.
+fn use_second_copies(window: WindowState) {
+    use_hook(|| {
+        let (runtime, scope) = (Runtime::current(), current_scope_id());
+        OPEN.set(Some(Rc::new(move || {
+            runtime.in_scope(scope, || window.open());
+        })));
+        // Not at once: Dioxus is still drawing the first page.
+        EARLY.take().into_iter().for_each(open_for);
+    });
 }
 
 /// Draws nothing in the window. Both menus always show what the window shows.
@@ -235,6 +269,7 @@ fn Menus() -> Element {
         }
         _ => {}
     });
+    use_second_copies(window);
     use_steps(window);
 
     rsx! {}

@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  What macOS knows about the app. `scripts/bundle.sh` adds the version from Cargo.toml.
+
+  There are no texts for permissions, because the app needs none: it opens the Finder with
+  `/usr/bin/open` and not with an Apple event, puts files into the Trash with a function of macOS,
+  and only talks to servers on this Mac and to the internet, not to devices in the local network.
+-->
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>local.llm-manager</string>
+	<key>CFBundleName</key>
+	<string>LlmManager</string>
+	<key>CFBundleDisplayName</key>
+	<string>LlmManager</string>
+	<key>CFBundleExecutable</key>
+	<string>llm-manager</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>de</string>
+	</array>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.developer-tools</string>
+	<!-- The style sheet uses container queries, which came with Safari 16 and macOS 13. The app has
+	     only ever run on macOS 27. Before macOS 26, its icon would be a square. -->
+	<key>LSMinimumSystemVersion</key>
+	<string>13.0</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<!-- The app writes files at any time, also without a window, and has to finish that. -->
+	<key>NSSupportsAutomaticTermination</key>
+	<false/>
+	<key>NSSupportsSuddenTermination</key>
+	<false/>
+</dict>
+</plist>

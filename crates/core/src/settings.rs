@@ -95,6 +95,15 @@ impl Settings {
         }
     }
 
+    /// Only the language, for a message without the app. Changes nothing, also not a damaged file:
+    /// it belongs to the copy of the app that is running.
+    pub fn language(paths: &Paths, system_language: impl FnOnce() -> Language) -> Language {
+        let file = fs::read_to_string(paths.settings_file()).ok();
+        let file = file.and_then(|text| toml::from_str::<SettingsFile>(&text).ok());
+        let language = file.and_then(|file| file.language);
+        language.unwrap_or_else(system_language)
+    }
+
     pub fn save(&self, paths: &Paths) -> Result<(), SettingsError> {
         let path = paths.settings_file();
         let text = toml::to_string_pretty(self)?;
@@ -204,6 +213,28 @@ mod tests {
         let loaded = Settings::load(&paths, not_needed).unwrap();
         assert_eq!(loaded.settings.language, Language::English);
         assert_eq!(loaded.damaged, None);
+    }
+
+    #[test]
+    fn asking_for_the_language_changes_nothing() {
+        let (_root, paths) = temp_paths();
+        assert_eq!(
+            Settings::language(&paths, || Language::German),
+            Language::German
+        );
+        assert!(!paths.app_support.exists());
+
+        write_settings(&paths, b"language = \"en\"\n");
+        assert_eq!(Settings::language(&paths, not_needed), Language::English);
+
+        let damaged = b"language = \"klingon\"\n";
+        write_settings(&paths, damaged);
+        assert_eq!(
+            Settings::language(&paths, || Language::German),
+            Language::German
+        );
+        assert_eq!(fs::read(paths.settings_file()).unwrap(), damaged);
+        assert_eq!(fs::read_dir(&paths.app_support).unwrap().count(), 1);
     }
 
     #[test]

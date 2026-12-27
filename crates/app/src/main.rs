@@ -1,5 +1,6 @@
 //! Window of LlmManager. All logic that does not need a window lives in `llm-core`.
 
+mod already_open;
 mod app_menu;
 mod desktop;
 mod downloads;
@@ -25,6 +26,7 @@ use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
 use dioxus::prelude::*;
 use llm_core::control::Control;
 use llm_core::hugging_face::{self, HuggingFace};
+use llm_core::instance::{self, First, Start};
 use llm_core::llama_server::{self, LlamaServer};
 use llm_core::lm_studio::{self, LmStudio};
 use llm_core::paths::Paths;
@@ -61,6 +63,10 @@ fn main() {
             std::process::exit(1);
         }
     };
+    dioxus::logger::initialize_default();
+    // Before anything else of the app reads or writes a file, or asks a server.
+    let _only_copy = only_copy(&paths);
+
     // The only place that names the real programs and the real address of Hugging Face. Tests start
     // `App` with other ones.
     let hugging_face = HuggingFace::new(hugging_face::ADDRESS, hugging_face::Timing::default());
@@ -114,6 +120,32 @@ fn main() {
             timing: removal::Timing::default(),
         })
         .launch(Desktop);
+}
+
+/// Ends this copy of the app if there is already one for this home folder. The result has to stay until
+/// the end of the app.
+fn only_copy(paths: &Paths) -> Option<First> {
+    match instance::start(paths, instance::Timing::default()) {
+        Ok(Start::First(first)) => {
+            if let Err(error) = first.listen(desktop::open_for) {
+                error!("a second copy of the app cannot open this window: {error}");
+            }
+            Some(first)
+        }
+        Ok(Start::Opened) => {
+            info!("the app is already open, so its window was opened");
+            std::process::exit(0);
+        }
+        Ok(Start::Silent) => {
+            already_open::say_that_it_hangs(paths);
+            std::process::exit(1);
+        }
+        // The folder of the app cannot be used. The window can say so, this function cannot.
+        Err(error) => {
+            error!("nothing prevents a second copy of the app: {error}");
+            None
+        }
+    }
 }
 
 /// The states and the window. `children` are only for the real app: the menus of macOS.

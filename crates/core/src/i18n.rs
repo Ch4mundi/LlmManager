@@ -942,6 +942,10 @@ pub struct Texts {
     pub quits_soon: &'static str,
     /// Key of the model that is loading
     pub quits_after_start: fn(&str) -> String,
+
+    /// The message of a second copy of the app if the first one does not react
+    pub does_not_react: &'static str,
+    pub does_not_react_hint: &'static str,
 }
 
 /// `1 Datei`, `1.234 Dateien`
@@ -2344,6 +2348,9 @@ pub const DE: Texts = Texts {
     pause_and_quit: "Pausieren und beenden",
     quits_soon: "LlmManager wird gleich beendet …",
     quits_after_start: |key| format!("LlmManager wird beendet, sobald {key} läuft."),
+
+    does_not_react: "LlmManager ist schon geöffnet, reagiert aber gerade nicht",
+    does_not_react_hint: "Warte einen Moment und öffne es dann noch einmal. Wenn das nicht hilft, wähle im Apple-Menü „Sofort beenden …“ und dort LlmManager. Ein Modell, das gerade läuft, läuft trotzdem weiter.",
 };
 
 pub const EN: Texts = Texts {
@@ -3654,6 +3661,9 @@ pub const EN: Texts = Texts {
     pause_and_quit: "Pause and quit",
     quits_soon: "LlmManager is about to quit…",
     quits_after_start: |key| format!("LlmManager will quit as soon as {key} is running."),
+
+    does_not_react: "LlmManager is already open, but it is not responding",
+    does_not_react_hint: "Wait a moment, then open it again. If that does not help, choose “Force Quit…” in the Apple menu and select LlmManager. A model that is running keeps running.",
 };
 
 impl Language {

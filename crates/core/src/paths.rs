@@ -125,6 +125,16 @@ impl Paths {
         self.app_support.join("control.lock")
     }
 
+    /// Held by the only copy of the app
+    pub fn instance_lock(&self) -> PathBuf {
+        self.app_support.join("instance.lock")
+    }
+
+    /// Where the only copy of the app listens for a second one
+    pub fn instance_socket(&self) -> PathBuf {
+        self.app_support.join("instance.sock")
+    }
+
     /// The results of all tests, one line of JSON for each
     pub fn test_results(&self) -> PathBuf {
         self.app_support.join("test-results.jsonl")
@@ -168,6 +178,8 @@ mod tests {
             &paths.llama_serve(),
             &paths.selected_file(),
             &paths.control_lock(),
+            &paths.instance_lock(),
+            &paths.instance_socket(),
             &paths.trial_lock(),
             &paths.test_results(),
             &paths.test_results_lock(),
