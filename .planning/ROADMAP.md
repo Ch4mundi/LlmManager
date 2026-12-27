@@ -11,7 +11,7 @@ finally ship a proper app. Every phase ends with something usable.
 - [x] **Phase 2: Start and stop** - Control llama.cpp and LM Studio, live status, menu bar icon
 - [x] **Phase 3: Find and download** - Hugging Face search, memory verdict before download, robust downloads
 - [x] **Phase 4: Test and clean up** - Speed and tool-calling tests with history, safe deletion
-- [ ] **Phase 5: Finish** - Installed .app, docs, v1.0
+- [x] **Phase 5: Finish** - Installed .app, docs, v1.0
 
 ## Phase Details
 
@@ -73,7 +73,7 @@ Plans:
 Plans:
 - [x] 05-01: Icon, .app bundle, local signing, install, only one copy (ends with a check by the user)
 - [x] 05-02: Optional start at login, loose ends of the tests (ends with a logout and login by the user)
-- [ ] 05-03: Update ~/Documents/llm-serving docs, full check on this Mac, tag v1.0
+- [x] 05-03: Update ~/Documents/llm-serving docs, full check on this Mac, tag v1.0
 
 ## Progress
 
@@ -83,4 +83,4 @@ Plans:
 | 2. Start and stop | 5/5 | Complete | 2026-12-24 |
 | 3. Find and download | 4/4 | Complete | 2026-12-25 |
 | 4. Test and clean up | 4/4 | Complete, tests of the large models open | 2026-12-27 |
-| 5. Finish | 2/3 | In progress | - |
+| 5. Finish | 3/3 | Complete | 2026-12-27 |
