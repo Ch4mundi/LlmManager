@@ -525,6 +525,10 @@ impl Control {
         self.lm_studio.port()
     }
 
+    pub(crate) fn ollama_port(&self) -> u16 {
+        self.ollama_port
+    }
+
     pub(crate) fn llama(&self) -> &LlamaServer {
         &self.llama
     }
@@ -561,7 +565,7 @@ impl Control {
     }
 
     /// Never starts Ollama: a closed port means that it does not run.
-    fn ollama(&self) -> Option<Vec<InOllama>> {
+    pub(crate) fn ollama(&self) -> Option<Vec<InOllama>> {
         match http::get(self.ollama_port, "/api/ps") {
             Ok(Answer::Closed) => Some(Vec::new()),
             Ok(Answer::Status { code: 200, body }) => {
@@ -812,6 +816,12 @@ impl Control {
         let left = Late::read(&self.paths)?.time_left();
         // Never longer than usual, also if somebody has changed the clock.
         (!left.is_zero()).then(|| left.min(self.lm_studio.timing().late))
+    }
+
+    /// The name in LM Studio of the model that may still appear, see [`Self::late_load_left`].
+    pub(crate) fn late_load(&self) -> Option<String> {
+        let late = Late::read(&self.paths)?;
+        (!late.time_left().is_zero()).then_some(late.identifier)
     }
 
     /// Changes the model list. A model that runs cannot be removed from it, because then nobody

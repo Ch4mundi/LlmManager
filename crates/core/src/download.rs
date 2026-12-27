@@ -13,6 +13,7 @@
 //! Nothing here writes a log. The texts of the errors do not name the model, their fields do.
 
 use std::any::Any;
+use std::collections::HashSet;
 use std::fs::File;
 use std::io;
 use std::os::unix::fs::FileExt;
@@ -35,7 +36,7 @@ use crate::paths::Paths;
 mod check;
 mod job;
 mod journal;
-mod place;
+pub(crate) mod place;
 mod queue;
 #[cfg(test)]
 mod tests;
@@ -43,6 +44,7 @@ mod transfer;
 
 pub use journal::JournalError;
 
+use journal::{Journal, Stage};
 use queue::{Engine, Message};
 
 /// How long the app waits for the last write when it quits. The list on the disk is right at every
@@ -54,6 +56,34 @@ const LOOK_EVERY: Duration = Duration::from_millis(500);
 /// The number of a download in the list. It is not used again while the app runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Id(pub u64);
+
+/// Where a download that is not finished puts something, below the model folder and in lower case
+#[derive(Debug, Default)]
+pub(crate) struct Occupied {
+    /// With the names that the files have until the end
+    pub files: HashSet<String>,
+    pub folders: HashSet<String>,
+}
+
+/// Of all downloads in the list, also of those that are paused or that another copy of the app runs
+pub(crate) fn occupied(paths: &Paths) -> Result<Occupied, JournalError> {
+    let mut occupied = Occupied::default();
+    for entry in Journal::load(&paths.downloads_file())?.entries {
+        if entry.stage == Stage::Done {
+            continue;
+        }
+        let folders = entry.all_folders().into_iter();
+        occupied
+            .folders
+            .extend(folders.map(|folder| folder.to_lowercase()));
+        for file in &entry.files {
+            let path = entry.place(file).path().to_lowercase();
+            occupied.files.insert(place::part_name(&path));
+            occupied.files.insert(path);
+        }
+    }
+    Ok(occupied)
+}
 
 /// What is to be downloaded
 #[derive(Debug, Clone, PartialEq, Eq)]

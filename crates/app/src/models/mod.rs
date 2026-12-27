@@ -6,6 +6,7 @@ mod details;
 mod edit;
 mod files;
 mod list;
+mod removal;
 mod start;
 mod state;
 mod sync;
@@ -26,6 +27,8 @@ use self::details::Details;
 pub use self::edit::Step;
 pub use self::edit::carry_out;
 use self::list::ModelList;
+use self::removal::{EntriesWithoutFile, LastDeleted, RemovalNotice, Unassigned};
+pub use self::removal::{RemovalAccess, RemovalState};
 pub use self::start::Testable;
 use self::state::ListProblem;
 pub use self::state::{ListState, ModelsState};
@@ -45,6 +48,7 @@ pub fn ModelsScreen() -> Element {
     rsx! {
         Header {}
         ListNotices {}
+        RemovalNotice {}
         SyncNotice {}
         ServerProblem {}
         ServerQuestion {}
@@ -301,23 +305,9 @@ fn Leftovers() -> Element {
     let paths = use_context::<Paths>();
     let models = use_context::<ModelsState>();
     let overview = models.overview.read();
-    let list = models.list.read();
-
-    let without_file: Vec<&str> = match &*list {
-        ListState::Open(list) => list
-            .entries
-            .iter()
-            .filter(|configured| configured.is_file_missing)
-            .map(|configured| configured.entry.key.as_str())
-            .collect(),
-        ListState::Reading | ListState::Failed { .. } => Vec::new(),
-    };
     let Some(scan) = overview.as_ref().map(|overview| &overview.scan) else {
         return rsx! {};
     };
-    if scan.unassigned.is_empty() && scan.problems.is_empty() && without_file.is_empty() {
-        return rsx! {};
-    }
     let unassigned_bytes = scan.unassigned.iter().map(|file| file.size_bytes).sum();
 
     rsx! {
@@ -327,11 +317,7 @@ fn Leftovers() -> Element {
                     summary { tabindex: "0",
                         {(texts.unassigned)(scan.unassigned.len(), &language.size(unassigned_bytes))}
                     }
-                    ul {
-                        for file in &scan.unassigned {
-                            li { {paths.short(&file.path)} " · " {language.size(file.size_bytes)} }
-                        }
-                    }
+                    Unassigned {}
                 }
             }
             if !scan.problems.is_empty() {
@@ -344,9 +330,8 @@ fn Leftovers() -> Element {
                     }
                 }
             }
-            if !without_file.is_empty() {
-                p { {(texts.entries_without_file)(&without_file.join(", "))} }
-            }
+            EntriesWithoutFile {}
+            LastDeleted {}
         }
     }
 }

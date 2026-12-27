@@ -25,6 +25,7 @@ use llm_core::llama_server::{self, LlamaServer};
 use llm_core::lm_studio::{self, LmStudio};
 use llm_core::paths::Paths;
 use llm_core::registry::{Entry, Registry, Runner};
+use llm_core::removal::{self, Running, Trash};
 use llm_core::settings::Settings;
 use llm_core::system::{Memory, Pressure, Sample, Swap, Usage};
 use llm_core::trial::{self, Around, Heat, Power, Surroundings};
@@ -35,7 +36,7 @@ use crate::downloads::{DownloadAccess, DownloadsState};
 use crate::find::FindState;
 use crate::menu::Action;
 use crate::menu_bar::{self, Description};
-use crate::models::ModelsState;
+use crate::models::{ModelsState, RemovalAccess, RemovalState};
 use crate::server::{Pace, ServerAccess, ServerState};
 use crate::state::AppState;
 use crate::status::MemoryState;
@@ -55,6 +56,25 @@ pub struct Programs {
     pub tests: TestAccess,
     /// Never the one of this Mac, which would depend on the apps that are open
     pub memory: Memory,
+    /// Programs that run, by their paths
+    pub running: Running,
+    /// `None` for a folder `.Trash` in the home folder of the test
+    pub trash: Option<Trash>,
+}
+
+/// Moves everything into a folder of the test, like macOS does with the real one.
+pub fn trash_in(paths: &Paths) -> Trash {
+    let home = paths.home.canonicalize().unwrap();
+    assert!(home.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+    Trash::new(move |path| {
+        assert!(path.canonicalize()?.starts_with(&home));
+        let folder = home.join(".Trash");
+        fs::create_dir_all(&folder)?;
+        let place = folder.join(path.file_name().unwrap());
+        assert!(!place.exists());
+        fs::rename(path, &place)?;
+        Ok(place)
+    })
 }
 
 /// Enough for every model that is not too big
@@ -121,6 +141,8 @@ impl Default for Programs {
                 surroundings: Some(Surroundings::new(|| QUIET)),
             },
             memory: Memory::new(|| ROOMY),
+            running: Running::new(Vec::new),
+            trash: None,
         }
     }
 }
@@ -168,6 +190,7 @@ impl TestApp {
         assert_ne!(paths.llm_serve, real.llm_serve);
         assert_ne!(paths.app_support, real.app_support);
         assert_ne!(paths.scripts, real.scripts);
+        assert_ne!(paths.ollama, real.ollama);
         // Only the preview shows the real models, and it has no Hugging Face to load more.
         assert!(
             paths.lmstudio_models != real.lmstudio_models
@@ -212,6 +235,22 @@ impl TestApp {
                 hidden_others: interval,
             },
         };
+        // The preview shows the real models, but nothing can delete them there.
+        let trash =
+            programs
+                .trash
+                .unwrap_or_else(|| match paths.lmstudio_models == real.lmstudio_models {
+                    true => Trash::new(|_| Err(std::io::Error::other("no Trash in the preview"))),
+                    false => trash_in(paths),
+                });
+        let removal = RemovalAccess {
+            trash,
+            running: programs.running,
+            timing: removal::Timing {
+                poll,
+                ..removal::Timing::default()
+            },
+        };
         let timing = hugging_face::Timing::default();
         let hugging_face = HuggingFace::new(&programs.hugging_face, timing);
         let orders = Rc::new(RefCell::new(Vec::new()));
@@ -231,6 +270,7 @@ impl TestApp {
         .with_root_context(hugging_face)
         .with_root_context(programs.downloads)
         .with_root_context(programs.tests)
+        .with_root_context(removal)
         .with_root_context(window);
         // The same as in the real window
         set_event_converter(Box::new(SerializedHtmlEventConverter));
@@ -364,6 +404,17 @@ impl TestApp {
     pub fn in_find<T>(&self, action: impl FnOnce(FindState) -> T) -> T {
         self.dom
             .in_scope(ScopeId::APP, || action(consume_context()))
+    }
+
+    pub fn in_removal<T>(&self, action: impl FnOnce(RemovalState) -> T) -> T {
+        let _tokio = self.runtime.enter();
+        self.dom
+            .in_scope(ScopeId::APP, || action(consume_context()))
+    }
+
+    pub fn change_removal(&mut self, action: impl FnOnce(RemovalState)) -> String {
+        self.in_removal(action);
+        self.draw()
     }
 
     pub fn in_downloads<T>(&self, action: impl FnOnce(DownloadsState) -> T) -> T {

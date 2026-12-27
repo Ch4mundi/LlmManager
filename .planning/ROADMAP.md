@@ -10,7 +10,7 @@ finally ship a proper app. Every phase ends with something usable.
 - [x] **Phase 1: Model overview** - Window listing all models with a 24 GB verdict; own model list imported
 - [x] **Phase 2: Start and stop** - Control llama.cpp and LM Studio, live status, menu bar icon
 - [x] **Phase 3: Find and download** - Hugging Face search, memory verdict before download, robust downloads
-- [ ] **Phase 4: Test and clean up** - Speed and tool-calling tests with history, safe deletion
+- [x] **Phase 4: Test and clean up** - Speed and tool-calling tests with history, safe deletion
 - [ ] **Phase 5: Finish** - Installed .app, docs, v1.0
 
 ## Phase Details
@@ -53,6 +53,7 @@ Plans:
 
 ### Phase 4: Test and clean up
 **Goal**: Decide with numbers which models to keep, and free the space.
+**Still open**: The tests of Qwen3.6, Qwen4 and Qwen3.8 on the Tests page, and with them the decision which one stays (ISS-015, ISS-036). No code is missing for it.
 **Note**: Facts about the runners, the Trash and Ollama are in FINDINGS.md of this phase. Real models are only loaded after the user agrees, and only the user chooses what is deleted.
 **Depends on**: Phase 3
 **Plans**: 4 plans
@@ -61,7 +62,7 @@ Plans:
 - [x] 04-01: Test engine: speed with short and 19K-token prompts, follow-up turn, 10 tool cases, 3 jobs with several steps, conditions (ends with a measurement)
 - [x] 04-02: Test from the window and the menu bar, results are kept (ends with a check by the user)
 - [x] 04-03: Side-by-side comparison, several tests in one go (tried with three MLX models; Qwen3.6, Qwen4 and Qwen3.8 are still to be tested)
-- [ ] 04-04: Deletion: Trash with undo for files, final for Ollama; never a running or default model (ends with a check by the user)
+- [x] 04-04: Deletion: Trash with undo for files, final for Ollama; never a running or default model (ends with a check by the user)
 
 ### Phase 5: Finish
 **Goal**: A finished app in the Applications folder.
@@ -79,5 +80,5 @@ Plans:
 | 1. Model overview | 4/4 | Complete | 2026-12-23 |
 | 2. Start and stop | 5/5 | Complete | 2026-12-24 |
 | 3. Find and download | 4/4 | Complete | 2026-12-25 |
-| 4. Test and clean up | 3/4 | In progress | - |
+| 4. Test and clean up | 4/4 | Complete, tests of the large models open | 2026-12-27 |
 | 5. Finish | 0/2 | Not started | - |

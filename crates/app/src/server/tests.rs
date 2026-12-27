@@ -32,6 +32,9 @@ pub mod fake_launchd;
 #[allow(dead_code)]
 #[path = "../../../core/tests/support/fake_lm_studio.rs"]
 pub mod fake_lm_studio;
+#[allow(dead_code)]
+#[path = "../../../core/tests/support/fake_ollama.rs"]
+pub mod fake_ollama;
 pub mod lm_studio;
 mod memory;
 mod menu_bar;

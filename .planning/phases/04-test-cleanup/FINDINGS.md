@@ -35,14 +35,14 @@ Checked on 2026-12-25. No model was loaded and no real model was touched. Items 
 ## Moving to the Trash
 - `NSFileManager.trashItemAtURL` works for whole folders, needs no rights and returns the new place. If the name is taken in the Trash, macOS adds the time to it. Moving it back from the returned place works
 - The space is free only after the Trash is emptied. The app never empties it
-- **Open:** whether "Put Back" of the Finder works for these items; check it in 04-04
+- An app from the terminal can move its own items back from the Trash, although it may not list the Trash. **Open:** whether that is the same for an app that was started from the Finder (05-01), and whether "Put Back" of the Finder works for these items
 
 ## Which files belong to a model
 - `Model.files` and `Model.helpers`, but none with entries in `also_used_by`. After the scan each file belongs to exactly one model
 - Files that no model uses are in `Scan.unassigned`, files of unfinished downloads have `downloading`
 - An entry can name files of another model in its flags (`-md`, `--mmproj`, `--lora`)
 - Two entries can use one model (`qwen3.8` and `qwen3.8-mtp`)
-- `~/.lmstudio/hub/models` keeps a small `manifest.json` for models of the LM Studio catalog. **Open:** whether LM Studio shows a model whose files are gone
+- `~/.lmstudio/hub/models` keeps a small `manifest.json` for models of the LM Studio catalog. After "Undo", LM Studio lists the model as before. **Open:** whether LM Studio shows a model whose files are gone (ISS-040)
 - If the last used model (`selected`) is no longer in the list, `llama-serve` starts the default. If only its file is missing, it ends with an error
 
 ## Ollama

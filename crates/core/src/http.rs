@@ -6,7 +6,7 @@ use std::net::Ipv4Addr;
 use std::pin::pin;
 use std::time::{Duration, Instant};
 
-use reqwest::ClientBuilder;
+use reqwest::{ClientBuilder, Method};
 use serde_json::Value;
 use tokio::runtime::Runtime;
 use tokio::time;
@@ -34,16 +34,27 @@ pub enum Answer {
 
 /// Asks `127.0.0.1:<port>`. Waits for the answer, so call it in `spawn_blocking`.
 pub fn get(port: u16, path: &str) -> io::Result<Answer> {
-    ask(port, path, None, TIMEOUT)
+    ask(Method::GET, port, path, None, TIMEOUT)
 }
 
 /// The same with something to work on, which may take as long as `timeout`.
 pub fn post(port: u16, path: &str, body: &Value, timeout: Duration) -> io::Result<Answer> {
-    ask(port, path, Some(body), timeout)
+    ask(Method::POST, port, path, Some(body), timeout)
 }
 
-fn ask(port: u16, path: &str, body: Option<&Value>, timeout: Duration) -> io::Result<Answer> {
-    runtime()?.block_on(send(url(port, path), body, timeout))
+/// The same for something that is to be deleted.
+pub fn delete(port: u16, path: &str, body: &Value, timeout: Duration) -> io::Result<Answer> {
+    ask(Method::DELETE, port, path, Some(body), timeout)
+}
+
+fn ask(
+    method: Method,
+    port: u16,
+    path: &str,
+    body: Option<&Value>,
+    timeout: Duration,
+) -> io::Result<Answer> {
+    runtime()?.block_on(send(method, url(port, path), body, timeout))
 }
 
 /// One short runtime for each question: a shared one could not be dropped safely inside of the
@@ -175,14 +186,20 @@ fn local_client() -> ClientBuilder {
         .connect_timeout(CONNECT_TIMEOUT)
 }
 
-async fn send(url: String, body: Option<&Value>, timeout: Duration) -> io::Result<Answer> {
+async fn send(
+    method: Method,
+    url: String,
+    body: Option<&Value>,
+    timeout: Duration,
+) -> io::Result<Answer> {
     let client = local_client()
         .timeout(timeout)
         .build()
         .map_err(io::Error::other)?;
+    let request = client.request(method, url);
     let request = match body {
-        Some(body) => client.post(url).json(body),
-        None => client.get(url),
+        Some(body) => request.json(body),
+        None => request,
     };
     match request.send().await {
         Ok(response) => Ok(Answer::Status {

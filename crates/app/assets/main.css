@@ -874,6 +874,64 @@ fieldset .hint {
   padding-left: 18px;
 }
 
+/* Files and entries below the list that can be deleted or removed */
+.leftover {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.leftover > .buttons {
+  align-items: center;
+}
+
+.leftover ul {
+  margin-bottom: 0;
+}
+
+/* The button to delete something, and what appears around it */
+.deletion > .report {
+  margin: 0;
+}
+
+.deletion > .report:not(:empty) + * {
+  margin-top: 10px;
+}
+
+.leftover .question,
+.deletion .question {
+  color: var(--text);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+/* In a small window, the question is higher than the space for it. Its beginning and the answers stay
+   visible. */
+.deletion .question > .buttons {
+  position: sticky;
+  bottom: 0;
+  margin: -4px 0 -10px;
+  padding: 4px 0 10px;
+  background: var(--notice);
+}
+
+/* The space below the last part of the details does not count for `bottom`. */
+.details .deletion .question > .buttons {
+  bottom: -24px;
+}
+
+.about-deletion {
+  display: grid;
+  gap: 6px;
+}
+
+.deletion .reasons {
+  display: grid;
+  gap: 4px;
+  margin-top: 4px;
+  color: inherit;
+}
+
 .state {
   display: grid;
   justify-items: start;

@@ -8,7 +8,7 @@ use llm_core::model::Source;
 use llm_core::system::{Memory, Pressure, RAISE_LIMIT, Room, Sample, better_limit};
 use tokio::time::sleep;
 
-use crate::models::ModelsState;
+use crate::models::{ModelsState, RemovalState};
 use crate::server::{End, EndButton, Host, Pace, Place, ServerState, focus};
 use crate::state::{AppState, Screen, signal};
 use crate::window::WindowState;
@@ -98,7 +98,9 @@ impl MemoryState {
 /// 2. The question of a start or stop: the user is in the middle of it, and it already says how
 ///    much memory is missing.
 /// 3. The memory is almost full: the only message that gets worse by waiting.
-/// 4. Why the last start failed, together with the notice about the two lists, because the first one
+/// 4. What has become of a deletion: the user has just asked for it, and it offers the way back. Not
+///    before the memory, because nothing is lost by waiting.
+/// 5. Why the last start failed, together with the notice about the two lists, because the first one
 ///    may refer to the second.
 ///
 /// What becomes of a download is never above a screen: it is in the list of downloads, and the
@@ -108,6 +110,7 @@ pub enum Front {
     Window,
     Question,
     FullMemory,
+    Removal,
 }
 
 impl Front {
@@ -127,7 +130,11 @@ impl Front {
             let list = models.list.read();
             matches!(server.views(&list.entries()).main.end(), Some(End::Stop(_)))
         };
-        (memory.is_alarming() && runs()).then_some(Self::FullMemory)
+        if memory.is_alarming() && runs() {
+            return Some(Self::FullMemory);
+        }
+        let has_note = use_context::<RemovalState>().has_note();
+        (has_note && screen() == Screen::Models).then_some(Self::Removal)
     }
 }
 

@@ -18,9 +18,10 @@ dispatch2 = { version = "0.3", default-features = false }
 fastrand = "2"
 # The functions of macOS that say how much memory is in use. Was already part of the program.
 libc = "0.2"
-# Both keep the Mac awake during a download. Were already part of the program.
+# Both keep the Mac awake during a download, and move deleted models into the Trash. Were already
+# part of the program.
 objc2 = { version = "0.6", default-features = false, features = ["std"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSProcessInfo", "NSString"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSFileManager", "NSProcessInfo", "NSString", "NSURL"] }
 # TLS is for Hugging Face, with the certificates of macOS.
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
 rustix = { version = "1", features = ["fs", "process"] }

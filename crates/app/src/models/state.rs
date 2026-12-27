@@ -4,22 +4,22 @@
 use std::rc::Rc;
 use std::sync::{Mutex, PoisonError};
 
-use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use llm_core::control::Control;
 use llm_core::import_zsh::{ImportError, Notice};
 use llm_core::lm_studio;
 use llm_core::memory::{context_choices, default_context};
 use llm_core::model::{Format, Model, Status};
-use llm_core::overview::{Filter, Overview, Sort, StartList};
+use llm_core::overview::{Filter, Overview, Sort, StartList, rows};
 use llm_core::paths::Paths;
 use llm_core::registry::{Entry, RegistryError, Runner};
+use llm_core::removal::Target;
 use llm_core::zsh_sync::{self, Fingerprint, Look, SyncError};
 use tokio::task::{JoinError, spawn_blocking};
 
 use super::edit::{Editing, Leave};
 use super::sync::SyncState;
-use crate::server::ServerState;
+use crate::server::{ServerState, focus_on};
 use crate::state::{signal, value};
 
 /// Why the app's own list cannot be used, as far as it matters to the user.
@@ -377,13 +377,68 @@ impl ModelsState {
     pub fn focus_list(self) {
         let element = self.list_element.peek().clone();
         if let Some(element) = element {
-            // Not `spawn`: the task would end together with the details.
-            spawn_forever(async move {
-                if let Err(error) = element.set_focus(true).await {
-                    warn!("cannot focus the list: {error}");
-                }
-            });
+            focus_on(element);
         }
+    }
+
+    /// Takes something out of the list that was just deleted, and opens the next model in its place.
+    /// What else has changed is only known after the next scan, which begins here.
+    ///
+    /// `is_seen`: the list is on the screen. Returns whether it has got the keyboard focus.
+    pub(super) fn drop_deleted(mut self, target: &Target, is_seen: bool) -> bool {
+        let next = match target {
+            Target::Model(id) if self.selected_id().as_ref() == Some(id) => Some(self.next_to(id)),
+            Target::Model(_) => None,
+            // The button was below the list, and it is gone.
+            Target::Files(_) => is_seen.then_some(None),
+        };
+        if let Some(overview) = self.overview.write().as_mut() {
+            let scan = &mut overview.scan;
+            match target {
+                Target::Model(id) => scan.models.retain(|model| model.id != *id),
+                Target::Files(files) => scan.unassigned.retain(|file| !files.contains(&file.path)),
+            }
+        }
+        if let Target::Model(_) = target
+            && let Some(next) = &next
+        {
+            self.editing.forget();
+            self.selection.set(None);
+            if let Some(id) = next {
+                self.select(id);
+            }
+        }
+        self.refresh();
+        let is_empty = |overview: &Overview| overview.scan.models.is_empty();
+        let has_list = !self.overview.peek().as_ref().is_none_or(is_empty);
+        let has_focus = next.is_some() && is_seen && has_list;
+        if has_focus {
+            self.focus_list();
+        }
+        has_focus
+    }
+
+    /// The model below this one, or the one above the last one
+    fn next_to(self, id: &str) -> Option<String> {
+        let overview = self.overview.peek();
+        let list = self.list.peek();
+        let no_list = StartList::default();
+        let list = match &*list {
+            ListState::Open(list) => list,
+            ListState::Reading | ListState::Failed { .. } => &no_list,
+        };
+        let rows = rows(
+            overview.as_ref()?,
+            list,
+            &self.filter.peek(),
+            *self.sort.peek(),
+        );
+        let ids = rows.ready.iter().chain(&rows.unusable);
+        let ids: Vec<&str> = ids.map(|row| row.model.id.as_str()).collect();
+        let index = ids.iter().position(|other| *other == id)?;
+        let next = ids.get(index + 1);
+        let next = next.or_else(|| ids.get(index.checked_sub(1)?));
+        next.map(|id| (*id).to_owned())
     }
 
     pub fn change_selection(mut self, change: impl FnOnce(&mut Selection)) {

@@ -29,6 +29,7 @@ mod ollama;
 pub mod overview;
 pub mod paths;
 pub mod registry;
+pub mod removal;
 pub mod results;
 pub mod scan;
 pub mod settings;
@@ -48,3 +49,6 @@ mod fake_launchd;
 #[cfg(test)]
 #[path = "../tests/support/fake_lm_studio.rs"]
 mod fake_lm_studio;
+#[cfg(test)]
+#[path = "../tests/support/fake_ollama.rs"]
+mod fake_ollama;

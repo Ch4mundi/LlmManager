@@ -468,6 +468,8 @@ fn preview() {
         llm_serve: own_files.path().join("llm-serve"),
         launch_agents: own_files.path().join("LaunchAgents"),
         scripts: own_files.path().join("bin"),
+        // Nothing here can start the real one.
+        ollama: own_files.path().join("ollama"),
         ..real
     };
     fs::create_dir_all(&real.scripts).unwrap();

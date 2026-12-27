@@ -405,7 +405,8 @@ impl Control {
         }
     }
 
-    fn lock_trial(&self) -> Result<Lock, TrialError> {
+    /// Held for a whole queue of tests, so nothing else works with the models until its end.
+    pub(crate) fn lock_trial(&self) -> Result<Lock, TrialError> {
         let path = self.paths().trial_lock();
         let lock = control::lock_file(&path);
         let lock =

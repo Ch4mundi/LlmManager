@@ -28,7 +28,7 @@ fn open(home: &TestHome, language: Language) -> TestApp {
 
 /// The result of an entry of the list, `days` after the first one. Its answers have this many tokens
 /// per second, and the waiting time gets longer in the same way.
-fn result(app: &TestApp, key: &str, days: u64, speed: f64) -> Report {
+pub fn result(app: &TestApp, key: &str, days: u64, speed: f64) -> Report {
     let entry = app.entry(key);
     let model = app.in_models(|models| {
         let overview = models.overview.peek();

@@ -28,6 +28,9 @@ pub struct Paths {
     pub app_support: PathBuf,
     /// llama-server from Homebrew. The app only asks it for its help text; `llama-serve` starts it.
     pub llama_server: PathBuf,
+    /// The command line tool of Ollama. The app only starts it to delete a model, and only if Ollama
+    /// does not run.
+    pub ollama: PathBuf,
 }
 
 impl Paths {
@@ -36,6 +39,7 @@ impl Paths {
         match std::env::home_dir() {
             Some(home) if home.is_absolute() => Ok(Self {
                 llama_server: "/opt/homebrew/bin/llama-server".into(),
+                ollama: "/usr/local/bin/ollama".into(),
                 ..Self::under(&home)
             }),
             _ => Err(NoHomeFolder),
@@ -54,6 +58,7 @@ impl Paths {
             launch_agents: root.join("Library/LaunchAgents"),
             app_support: root.join("Library/Application Support/LlmManager"),
             llama_server: root.join("homebrew/bin/llama-server"),
+            ollama: root.join("bin/ollama"),
         }
     }
 
@@ -153,6 +158,7 @@ mod tests {
             &paths.launch_agents,
             &paths.app_support,
             &paths.llama_server,
+            &paths.ollama,
             &paths.settings_file(),
             &paths.models_file(),
             &paths.zsh_list(),

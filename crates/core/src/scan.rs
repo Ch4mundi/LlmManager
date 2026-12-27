@@ -180,7 +180,7 @@ impl Found {
 
 /// Removes what LM Studio and aria2 add to the name of an unfinished download. A control file
 /// `X.gguf.aria2` therefore counts as an unfinished part of `X.gguf`.
-fn finished_name(name: &str) -> &str {
+pub(crate) fn finished_name(name: &str) -> &str {
     let rest = name.strip_suffix(".aria2").unwrap_or(name);
     let rest = rest.strip_suffix(".part").unwrap_or(rest);
     let rest = rest.strip_prefix("downloading_").unwrap_or(rest);

@@ -36,7 +36,7 @@ pub use self::queue::Running;
 use self::queue::is_own;
 pub use self::queue::{Before, Turn};
 pub use self::view::{
-    CancelButtons, LastTest, NotRead, TestNote, TestPanel, TestResult, TestStatus, Waiting,
+    CancelButtons, LastTest, NotRead, TestNote, TestPanel, TestResult, TestStatus, Waiting, brief,
     program_name, speed_text, technical, time, what_it_does,
 };
 use crate::downloads::DownloadsState;
@@ -772,6 +772,14 @@ impl TestsState {
             self.outside.set(line);
         }
         due
+    }
+
+    /// A deleted model cannot be tested any more. Its results stay.
+    pub fn forget(mut self, model: &Model, entries: &[Entry]) {
+        let gone = crate::tests::rows_of(model, entries, &self.results.peek());
+        if self.chosen.peek().iter().any(|id| gone.contains(id)) {
+            self.chosen.write().retain(|id| !gone.contains(id));
+        }
     }
 
     /// The user has read why there is no result.

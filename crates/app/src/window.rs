@@ -14,7 +14,7 @@ use tokio::time::sleep;
 
 use crate::downloads::DownloadsState;
 use crate::menu::Action;
-use crate::models::ModelsState;
+use crate::models::{ModelsState, RemovalState};
 use crate::server::{Action as Running, End, Place as Focus, ServerState, Views, focus, focus_on};
 use crate::state::{AppState, Screen, signal, value};
 use crate::tests_state::{Place, TestsState};
@@ -112,6 +112,7 @@ pub struct WindowState {
     models: ModelsState,
     downloads: DownloadsState,
     tests: TestsState,
+    removal: RemovalState,
     pub is_open: Signal<bool>,
     /// What the page says: the window can also be in the Dock or behind another one.
     is_shown: Signal<bool>,
@@ -132,6 +133,7 @@ impl WindowState {
         models: ModelsState,
         downloads: DownloadsState,
         tests: TestsState,
+        removal: RemovalState,
     ) -> Self {
         Self {
             window: value(window),
@@ -140,6 +142,7 @@ impl WindowState {
             models,
             downloads,
             tests,
+            removal,
             is_open: signal(true),
             is_shown: signal(true),
             has_icon: signal(false),
@@ -187,6 +190,7 @@ impl WindowState {
             let _ = (self.server.seen.read(), self.server.others.read());
             let _ = (self.models.editing.form.read(), self.question.read());
             let _ = (self.models.editing.is_busy(), downloads.read());
+            let _ = self.removal.is_busy();
             self.proceed();
         });
         use_effect(move || {
@@ -363,7 +367,7 @@ impl WindowState {
 
     fn next(self, leaving: &Leaving) -> Step {
         let editing = self.models.editing;
-        if editing.is_busy() || self.downloads.is_writing() {
+        if editing.is_busy() || self.downloads.is_writing() || self.removal.is_busy() {
             return Step::Wait;
         }
         if editing.is_unsaved() && !leaving.discards_changes {

@@ -36,14 +36,6 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Medium
 - **Suggested phase:** 5 (05-02, or as soon as it happens again)
 
-### ISS-014: Entries without a model file cannot be edited or removed in the window
-- **Discovered:** Phase 2 Plan 3 Task 2 (2026-12-24)
-- **Type:** UX
-- **Description:** The buttons for an entry are in the details of its model. If the file is gone, there are no details, and the entry is only named below the list ("Entries in the model list without a file"). It can be removed in `models.toml`. A button next to the name would fix it, and `Edit::Remove` already works for such entries
-- **Impact:** Low today, medium once the app deletes models
-- **Effort:** Quick
-- **Suggested phase:** 4 (04-03, together with deleting models)
-
 ### ISS-015: Context checkpoints may be missing in the estimate
 - **Discovered:** Phase 2 Plan 4 Task 1 (2026-12-24)
 - **Type:** Accuracy
@@ -161,7 +153,40 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Quick
 - **Suggested phase:** 5
 
+### ISS-038: Quitting waits while the own Ollama server starts
+- **Discovered:** Phase 4 Plan 4 (2026-12-26)
+- **Type:** UX
+- **Description:** To delete a model of Ollama, the app may start a server of its own. If its start hangs, that takes up to 25 s, and a slow deletion up to 60 s. Quitting from the menu waits for it. During the start nothing is deleted yet, so quitting could cancel it
+- **Impact:** Low (rare)
+- **Effort:** Quick
+- **Suggested phase:** Future
+
+### ISS-039: A llama-server on another port is not noticed
+- **Discovered:** Phase 4 Plan 4 (2026-12-26)
+- **Type:** Safety
+- **Description:** Before a deletion, the app only asks the llama-server at its own port. If somebody has started another one by hand with the same model, the app does not see it. The files only move to the Trash, so that server goes on working until its next start
+- **Impact:** Low
+- **Effort:** Quick
+- **Suggested phase:** Future
+
+### ISS-040: Notes of LM Studio about a model stay after its deletion
+- **Discovered:** Phase 4 Plan 4 (2026-12-26)
+- **Type:** UX
+- **Description:** `~/.lmstudio/hub/models` keeps a small `manifest.json` for models of the LM Studio catalog. The app does not touch it. Whether LM Studio still shows such a model after its files are gone is not known
+- **Impact:** Low
+- **Effort:** Quick
+- **Suggested phase:** 5 (look at it after the first real deletion that stays)
+
 ## Closed Enhancements
+
+### ISS-014: Entries without a model file cannot be edited or removed in the window
+- **Discovered:** Phase 2 Plan 3 Task 2 (2026-12-24)
+- **Type:** UX
+- **Description:** The buttons for an entry are in the details of its model. If the file is gone, there are no details, and the entry is only named below the list ("Entries in the model list without a file"). It can be removed in `models.toml`. A button next to the name would fix it, and `Edit::Remove` already works for such entries
+- **Impact:** Low today, medium once the app deletes models
+- **Effort:** Quick
+- **Suggested phase:** 4 (04-03, together with deleting models)
+- **Closed:** 2026-12-27 in 04-04. Such an entry has "Remove from list" with a question. The default entry has to stay as long as there are others
 
 ### ISS-020: The recommendation only looks at the size
 - **Discovered:** Phase 3 Plan 1 Task 2 (2026-12-24)

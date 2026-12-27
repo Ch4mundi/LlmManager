@@ -466,6 +466,18 @@ fn tested_with(report: &Report, language: Language) -> String {
     (texts.tested_with)(&date, &language.context(report.subject.context), program)
 }
 
+/// The result in one line: when, how fast, and how many tool calls were right
+pub fn brief(report: &Report, language: Language) -> String {
+    let texts = language.texts();
+    let date = report.date().map(|date| language.date(date));
+    let speed = report.short_text.answer_per_second;
+    let speed = speed.map(|speed| (texts.token_speed)(&speed_text(speed, language)));
+    let right = (texts.right_of)(report.passed(), report.cases.len());
+    let calls = format!("{}: {right}", texts.tool_calls);
+    let parts: Vec<String> = date.into_iter().chain(speed).chain([calls]).collect();
+    parts.join(" · ")
+}
+
 fn rows(report: &Report, language: Language) -> Vec<Row> {
     let texts = language.texts();
     let mut rows = vec![answer_row(&report.short_text, language)];

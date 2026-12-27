@@ -28,12 +28,13 @@ use llm_core::hugging_face::{self, HuggingFace};
 use llm_core::llama_server::{self, LlamaServer};
 use llm_core::lm_studio::{self, LmStudio};
 use llm_core::paths::Paths;
+use llm_core::removal::{self, Running, Trash};
 use llm_core::system::Memory;
 
 use crate::desktop::Desktop;
 use crate::downloads::{DownloadAccess, DownloadsState};
 use crate::find::FindState;
-use crate::models::ModelsState;
+use crate::models::{ModelsState, RemovalAccess, RemovalState};
 use crate::server::{Pace, ServerAccess, ServerState};
 use crate::shell::Shell;
 use crate::state::AppState;
@@ -107,6 +108,11 @@ fn main() {
         .with_context(hugging_face)
         .with_context(DownloadAccess::default())
         .with_context(TestAccess::default())
+        .with_context(RemovalAccess {
+            trash: Trash::of_macos(),
+            running: Running::on_this_mac(),
+            timing: removal::Timing::default(),
+        })
         .launch(Desktop);
 }
 
@@ -129,9 +135,12 @@ fn App(children: Element) -> Element {
         use_context_provider(|| DownloadsState::new(app, server, models, hugging_face, access));
     let access = use_context::<TestAccess>();
     let tests = use_context_provider(|| TestsState::new(app, server, models, downloads, access));
+    let access = use_context::<RemovalAccess>();
+    let removal = use_context_provider(|| RemovalState::new(app, server, models, tests, access));
     let window = use_context::<Window>();
-    let window =
-        use_context_provider(|| WindowState::new(window, app, server, models, downloads, tests));
+    let window = use_context_provider(|| {
+        WindowState::new(window, app, server, models, downloads, tests, removal)
+    });
     window.use_followers();
     let visible = window.use_visible();
     server.use_watcher(visible, pace);

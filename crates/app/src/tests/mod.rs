@@ -2,7 +2,7 @@
 //! test several of them in one go. What the numbers say about each other is decided in the core.
 
 #[cfg(test)]
-mod app_tests;
+pub mod app_tests;
 mod compare;
 mod queue;
 mod table;
@@ -11,6 +11,9 @@ use dioxus::prelude::*;
 use llm_core::compare::{AT_MOST, Column, Order, is_setting_of, rows};
 use llm_core::i18n::{Language, Texts};
 use llm_core::memory::Estimate;
+use llm_core::model::Model;
+use llm_core::registry::Entry;
+use llm_core::results::Results;
 use llm_core::trial::{Program, Report, Subject};
 
 use self::compare::ComparisonView;
@@ -130,6 +133,17 @@ fn again(subject: &Subject, testable: &[Testable], models: ModelsState) -> Optio
 /// For an entry of the list without a result
 pub fn new_id(key: &str) -> String {
     format!("new {key}")
+}
+
+/// Which rows disappear from the choice when this model is deleted
+pub fn rows_of(model: &Model, entries: &[Entry], results: &Results) -> Vec<String> {
+    let reports = results.reports.iter();
+    let reports = reports.filter(|report| report.subject.is(model));
+    let tested = reports.map(|report| id_of(&report.subject));
+    // An MLX model can be tested without an entry of its own.
+    let keys = entries.iter().map(|entry| &entry.key);
+    let new = keys.chain(&model.lms_key).map(|key| new_id(key));
+    tested.chain(new).collect()
 }
 
 /// Stays the same as long as the model and its settings do.

@@ -1,23 +1,25 @@
-//! Questions to macOS about its memory, its processor and its heat, and a request not to fall asleep.
+//! Questions to macOS about its memory, its processor and its heat, a request not to fall asleep,
+//! and the way into the Trash.
 //!
 //! The only place with `unsafe` code of its own. The window asks every two seconds, and starting
-//! `sysctl` and `vm_stat` each time would cost about a thousand times more than these calls. They
-//! only read, need no special rights, and answer in binary form, so there is no text whose
-//! decimal point could be a comma.
+//! `sysctl` and `vm_stat` each time would cost about a thousand times more than these calls. The
+//! questions only read, need no special rights, and are answered in binary form, so there is no text
+//! whose decimal point could be a comma.
 #![allow(unsafe_code)]
 
 use std::any::Any;
 use std::ffi::{CStr, c_void};
 use std::io;
 use std::mem::{self, MaybeUninit};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::LazyLock;
 use std::time::Duration;
 
 use objc2::rc::autoreleasepool;
 use objc2_foundation::{
-    NSActivityOptions, NSProcessInfo, NSProcessInfoThermalState as ThermalState, NSString,
+    NSActivityOptions, NSFileManager, NSProcessInfo, NSProcessInfoThermalState as ThermalState,
+    NSString, NSURL,
 };
 
 use crate::hugging_face::Date;
@@ -334,6 +336,30 @@ pub fn heat() -> Option<u8> {
 
 pub fn is_low_power_mode() -> bool {
     autoreleasepool(|_| NSProcessInfo::processInfo().isLowPowerModeEnabled())
+}
+
+/// Moves a file or a whole folder into the Trash of its disk, like the Finder. Says where it is now:
+/// if the name is taken there, macOS adds the time to it.
+pub fn move_to_trash(path: &Path) -> io::Result<PathBuf> {
+    // This is the real Trash of whoever runs the tests.
+    #[cfg(test)]
+    {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        assert!(name.starts_with("llm-manager-trial-"), "{name}");
+    }
+    let text = path.to_str().ok_or(io::ErrorKind::InvalidInput)?;
+    // As in `stay_awake`, for threads without a pool of their own
+    autoreleasepool(|_| {
+        let url = NSURL::fileURLWithPath(&NSString::from_str(text));
+        let mut place = None;
+        NSFileManager::defaultManager()
+            .trashItemAtURL_resultingItemURL_error(&url, Some(&mut place))
+            .map_err(|error| io::Error::other(error.localizedDescription().to_string()))?;
+        let place = place.and_then(|url| url.path());
+        // It is in the Trash, but nobody can move it back from here.
+        let place = place.ok_or_else(|| io::Error::other("macOS does not say where it is now"))?;
+        Ok(PathBuf::from(place.to_string()))
+    })
 }
 
 #[cfg(test)]

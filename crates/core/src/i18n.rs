@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::hugging_face::Date;
 use crate::memory::{Estimate, EstimateKind};
+use crate::removal::{Holder, Obstacle};
 use crate::trial::{Case, CaseOutcome, Doubt, Heat, Job, JobProblem, Part, TrialError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -832,6 +833,66 @@ pub struct Texts {
     pub program: &'static str,
     pub version: &'static str,
     pub quantization: &'static str,
+
+    /// Deleting a model
+    pub delete: &'static str,
+    /// The button. It only opens a question.
+    pub delete_ask: &'static str,
+    pub delete_name: fn(&str) -> String,
+    pub delete_checking: &'static str,
+    pub delete_is_first: &'static str,
+    pub deleting: fn(&str) -> String,
+    pub coming_back: fn(&str) -> String,
+    pub cannot_delete: &'static str,
+    /// Why, and what helps. Also takes the name of the model, and the file that is needed.
+    pub obstacle: fn(&Obstacle, &str, &str) -> String,
+    /// Name and size
+    pub delete_question: fn(&str, &str) -> String,
+    pub changed_since: &'static str,
+    pub why_changed: &'static str,
+    /// Number of files
+    pub into_trash: fn(usize) -> String,
+    pub gone_for_good: &'static str,
+    pub load_again: &'static str,
+    /// Number and size of files, and the names of the models that need them
+    pub files_stay: fn(usize, &str, &[String]) -> String,
+    /// Keys of the entries
+    pub entries_go: fn(&[String]) -> String,
+    /// Commands for the terminal
+    pub commands_stop: fn(&[String]) -> String,
+    /// Speed and right answers
+    pub was_tested: fn(&str) -> String,
+    /// Number and size of files
+    pub files_that_go: fn(usize, &str) -> String,
+    pub move_to_trash: &'static str,
+    pub delete_for_good: &'static str,
+    pub deleted: fn(&str) -> String,
+    pub in_trash: fn(&str) -> String,
+    pub freed: fn(&str) -> String,
+    pub entries_left: &'static str,
+    pub take_back: &'static str,
+    pub show_trash: &'static str,
+    pub trash_not_shown: &'static str,
+    pub last_deleted: fn(&str) -> String,
+    pub came_back: fn(&str) -> String,
+    pub not_deleted: fn(&str) -> String,
+    pub nothing_left: fn(&str) -> String,
+    pub nothing_changed: &'static str,
+    pub why_not_followed: fn(&str) -> String,
+    pub why_no_trash: &'static str,
+    pub why_ollama_not_started: &'static str,
+    pub why_ollama_refused: &'static str,
+    pub why_ollama_silent: &'static str,
+    pub why_ollama_still_there: &'static str,
+    pub stuck_in_trash: &'static str,
+    pub not_back: fn(&str) -> String,
+    pub why_not_in_trash: &'static str,
+    pub why_place_taken: fn(&str) -> String,
+    pub why_key_taken: fn(&str) -> String,
+    pub entries_not_back: fn(&str) -> String,
+    pub remove_without_file: fn(&str) -> String,
+    pub entry_removed: fn(&str) -> String,
+    pub entry_stays: fn(&str) -> String,
 
     /// The menu of the app. It has the words of macOS.
     pub menu_about: &'static str,
@@ -2072,6 +2133,166 @@ pub const DE: Texts = Texts {
     version: "Version",
     quantization: "Quantisierung",
 
+    delete: "Löschen",
+    delete_ask: "Löschen …",
+    delete_name: |name| format!("{name} löschen"),
+    delete_checking: "LlmManager prüft, ob das gerade geht …",
+    delete_is_first: "Zuerst muss das andere Löschen fertig sein.",
+    deleting: |name| format!("{name} wird gelöscht …"),
+    coming_back: |name| format!("{name} kommt zurück …"),
+    cannot_delete: "Das geht gerade nicht.",
+    obstacle: |obstacle, name, file| {
+        match obstacle {
+        Obstacle::Runs(Holder::LlamaServer) => "Das Modell läuft gerade. Stoppe es zuerst.".to_owned(),
+        Obstacle::Runs(Holder::LmStudio) => {
+            "Das Modell ist in LM Studio geladen. Stoppe es zuerst, oder entlade es dort.".to_owned()
+        }
+        Obstacle::Runs(Holder::Ollama) | Obstacle::Loads(Holder::Ollama) => format!(
+            "Das Modell ist in Ollama geladen. Ollama entlädt es nach einigen Minuten von selbst, oder sofort mit „ollama stop {name}“ im Terminal."
+        ),
+        Obstacle::Loads(Holder::LlamaServer) => {
+            "Das Modell lädt gerade. Brich das zuerst ab, oder stoppe es.".to_owned()
+        }
+        Obstacle::Loads(Holder::LmStudio) => {
+            "LM Studio lädt das Modell vielleicht noch. Versuche es in ein paar Minuten noch einmal.".to_owned()
+        }
+        Obstacle::Unclear(Holder::LlamaServer) => {
+            "Es ist nicht zu erkennen, welches Modell llama-server geladen hat. Stoppe ihn, oder beende das Programm, das seinen Port benutzt.".to_owned()
+        }
+        Obstacle::Unclear(Holder::LmStudio) => {
+            "LM Studio läuft, sagt aber nicht, welche Modelle geladen sind. Beende LM Studio, oder starte dort den Server.".to_owned()
+        }
+        Obstacle::Unclear(Holder::Ollama) => {
+            "Ollama läuft, sagt aber nicht, welche Modelle geladen sind. Beende Ollama, und versuche es dann noch einmal.".to_owned()
+        }
+        Obstacle::Test => "Gerade läuft ein Test. Warte, bis er fertig ist, oder brich ihn ab.".to_owned(),
+        Obstacle::Download => {
+            "LlmManager lädt diese Dateien noch herunter. Brich den Download auf der Seite „Finden“ ab, dann verschwinden sie.".to_owned()
+        }
+        Obstacle::StillLoading => {
+            "Die Dateien haben sich gerade erst geändert. Wahrscheinlich lädt ein anderes Programm sie noch herunter. Ist das nicht so, versuche es in zehn Minuten noch einmal.".to_owned()
+        }
+        Obstacle::Default { key, is_only: false } => {
+            format!("{key} ist das Standardmodell. Wähle zuerst ein anderes Standardmodell.")
+        }
+        Obstacle::Default { key, is_only: true } => format!(
+            "{key} ist das Standardmodell, und in der Liste gibt es kein anderes. Nimm ein anderes Modell in die Liste auf, oder entferne zuerst die Einträge dieses Modells."
+        ),
+        Obstacle::NamedBy { key, .. } => {
+            format!("Der Eintrag {key} braucht die Datei {file}. Ändere oder entferne ihn zuerst.")
+        }
+        Obstacle::NoList(_) => {
+            "Die Modellliste ist nicht lesbar. Deshalb ist nicht klar, welche Einträge die Dateien brauchen. Repariere zuerst die Liste.".to_owned()
+        }
+        Obstacle::Busy => {
+            "Ein anderer Start, Stopp oder eine Änderung ist noch nicht fertig. Versuche es gleich noch einmal.".to_owned()
+        }
+        Obstacle::LeftToOllama => {
+            "Diese Dateien gehören Ollama. Ollama räumt sie beim nächsten Start selbst auf.".to_owned()
+        }
+        Obstacle::NoOllama => {
+            "Nur Ollama selbst kann seine Modelle löschen, und sein Programm fehlt auf diesem Mac. Installiere Ollama, oder öffne es einmal.".to_owned()
+        }
+        Obstacle::UnknownToOllama => {
+            "Das Ollama, das gerade läuft, kennt dieses Modell nicht, oder es meint mit dem Namen ein anderes. Beende Ollama, und versuche es dann noch einmal.".to_owned()
+        }
+    }
+    },
+    delete_question: |name, size| format!("{name} löschen ({size})?"),
+    changed_since: "Inzwischen hat sich etwas geändert, und es ist noch nichts gelöscht. So sieht es jetzt aus:",
+    why_changed: "Inzwischen hat sich etwas geändert. Versuche es noch einmal.",
+    into_trash: |number| match number {
+        1 => "Die Datei kommt in den Papierkorb. Du kannst sie von dort zurückholen.".to_owned(),
+        _ => format!(
+            "{} kommen in den Papierkorb. Du kannst sie von dort zurückholen.",
+            count(Language::German, number, "Datei", "Dateien")
+        ),
+    },
+    gone_for_good: "Das lässt sich nicht rückgängig machen: Ollama löscht sofort und ohne Papierkorb.",
+    load_again: "Kommt das Modell von ollama.com, lädst du es so wieder herunter:",
+    files_stay: |number, size, names| {
+        let files = count(Language::German, number, "Datei bleibt", "Dateien bleiben");
+        let need = if names.len() == 1 {
+            "braucht"
+        } else {
+            "brauchen"
+        };
+        let names = listed(names, "und");
+        let them = if number == 1 { "sie" } else { "diese" };
+        format!("{files} ({size}), denn {names} {need} {them}.")
+    },
+    entries_go: |keys| {
+        let what = if keys.len() == 1 {
+            "Der Eintrag"
+        } else {
+            "Die Einträge"
+        };
+        let go = if keys.len() == 1 {
+            "verschwindet"
+        } else {
+            "verschwinden"
+        };
+        format!("{what} {} {go} aus der Modellliste.", listed(keys, "und"))
+    },
+    commands_stop: |commands| {
+        let work = if commands.len() == 1 { "geht" } else { "gehen" };
+        format!("{} {work} dann nicht mehr.", listed(commands, "und"))
+    },
+    was_tested: |result| format!("Letzter Test: {result}"),
+    files_that_go: |number, size| {
+        format!(
+            "{} ({size})",
+            count(Language::German, number, "Datei", "Dateien")
+        )
+    },
+    move_to_trash: "In den Papierkorb legen",
+    delete_for_good: "Endgültig löschen",
+    deleted: |name| format!("{name} ist gelöscht."),
+    in_trash: |size| {
+        format!("{size} liegen im Papierkorb. Der Platz ist frei, sobald du den Papierkorb leerst.")
+    },
+    freed: |size| format!("{size} sind frei geworden."),
+    entries_left: "Die Einträge stehen aber noch in der Modellliste.",
+    take_back: "Rückgängig",
+    show_trash: "Papierkorb zeigen",
+    trash_not_shown: "Der Finder konnte den Papierkorb nicht zeigen.",
+    last_deleted: |name| format!("Zuletzt gelöscht: {name}"),
+    came_back: |name| format!("{name} ist wieder da."),
+    not_deleted: |name| format!("{name} wurde nicht gelöscht."),
+    nothing_left: |name| format!("{name} ist schon nicht mehr da."),
+    nothing_changed: "Es ist alles wie vorher.",
+    why_not_followed: |path| {
+        format!(
+            "{path} ist eine Verknüpfung. LlmManager löscht nur, was wirklich im Modellordner liegt."
+        )
+    },
+    why_no_trash: "macOS konnte die Dateien nicht in den Papierkorb legen.",
+    why_ollama_not_started: "Ollama ließ sich dafür nicht starten.",
+    why_ollama_refused: "Ollama hat es abgelehnt.",
+    why_ollama_silent: "Ollama hat nicht geantwortet.",
+    why_ollama_still_there: "Ollama hat es zugesagt, aber das Modell ist noch da.",
+    stuck_in_trash: "Diese Dateien liegen noch im Papierkorb. Lege sie von Hand zurück:",
+    not_back: |name| format!("{name} ist noch nicht wieder da."),
+    why_not_in_trash: "Die Dateien sind nicht mehr vollständig im Papierkorb. Wurde er geleert, gibt es keinen Weg zurück. Es wurde nichts geändert.",
+    why_place_taken: |path| {
+        format!("Am alten Platz liegt schon etwas anderes: {path}. Es wurde nichts geändert.")
+    },
+    why_key_taken: |key| {
+        format!(
+            "In der Modellliste gibt es inzwischen einen anderen Eintrag {key}. Es wurde nichts geändert."
+        )
+    },
+    entries_not_back: |name| {
+        format!(
+            "Die Dateien von {name} sind wieder da, aber die Einträge in der Modellliste noch nicht."
+        )
+    },
+    remove_without_file: |key| {
+        format!("{key} aus der Modellliste entfernen? Eine Datei gibt es dazu nicht mehr.")
+    },
+    entry_removed: |key| format!("{key} ist nicht mehr in der Modellliste."),
+    entry_stays: |key| format!("{key} wurde nicht aus der Modellliste entfernt."),
+
     menu_about: "Über LlmManager",
     menu_settings: "Einstellungen …",
     menu_hide: "LlmManager ausblenden",
@@ -3232,6 +3453,155 @@ pub const EN: Texts = Texts {
     program: "Program",
     version: "Version",
     quantization: "Quantization",
+
+    delete: "Delete",
+    delete_ask: "Delete …",
+    delete_name: |name| format!("Delete {name}"),
+    delete_checking: "LlmManager is checking whether that is possible right now …",
+    delete_is_first: "The other deletion has to finish first.",
+    deleting: |name| format!("Deleting {name} …"),
+    coming_back: |name| format!("Bringing {name} back …"),
+    cannot_delete: "That is not possible right now.",
+    obstacle: |obstacle, name, file| {
+        match obstacle {
+        Obstacle::Runs(Holder::LlamaServer) => "The model is running. Stop it first.".to_owned(),
+        Obstacle::Runs(Holder::LmStudio) => {
+            "The model is loaded in LM Studio. Stop it first, or unload it there.".to_owned()
+        }
+        Obstacle::Runs(Holder::Ollama) | Obstacle::Loads(Holder::Ollama) => format!(
+            "The model is loaded in Ollama. Ollama unloads it by itself after some minutes, or at once with “ollama stop {name}” in the terminal."
+        ),
+        Obstacle::Loads(Holder::LlamaServer) => {
+            "The model is loading. Cancel that first, or stop it.".to_owned()
+        }
+        Obstacle::Loads(Holder::LmStudio) => {
+            "LM Studio may still be loading the model. Try again in a few minutes.".to_owned()
+        }
+        Obstacle::Unclear(Holder::LlamaServer) => {
+            "Nobody can tell which model llama-server has loaded. Stop it, or quit the program that uses its port.".to_owned()
+        }
+        Obstacle::Unclear(Holder::LmStudio) => {
+            "LM Studio is running, but it does not say which models are loaded. Quit LM Studio, or start its server there.".to_owned()
+        }
+        Obstacle::Unclear(Holder::Ollama) => {
+            "Ollama is running, but it does not say which models are loaded. Quit Ollama and try again.".to_owned()
+        }
+        Obstacle::Test => "A test is running. Wait until it is done, or cancel it.".to_owned(),
+        Obstacle::Download => {
+            "LlmManager is still downloading these files. Cancel the download on the “Find” screen, and they disappear.".to_owned()
+        }
+        Obstacle::StillLoading => {
+            "The files have only just changed. Another program is probably still downloading them. If not, try again in ten minutes.".to_owned()
+        }
+        Obstacle::Default { key, is_only: false } => {
+            format!("{key} is the default model. Choose another default model first.")
+        }
+        Obstacle::Default { key, is_only: true } => format!(
+            "{key} is the default model, and there is no other one in the list. Add another model to the list, or remove the entries of this model first."
+        ),
+        Obstacle::NamedBy { key, .. } => {
+            format!("The entry {key} needs the file {file}. Change or remove it first.")
+        }
+        Obstacle::NoList(_) => {
+            "The model list cannot be read, so nobody knows which entries need the files. Repair the list first.".to_owned()
+        }
+        Obstacle::Busy => {
+            "Another start, stop or change is not finished yet. Try again in a moment.".to_owned()
+        }
+        Obstacle::LeftToOllama => {
+            "These files belong to Ollama. Ollama cleans them up by itself the next time it starts.".to_owned()
+        }
+        Obstacle::NoOllama => {
+            "Only Ollama itself can delete its models, and its program is missing on this Mac. Install Ollama, or open it once.".to_owned()
+        }
+        Obstacle::UnknownToOllama => {
+            "The Ollama that is running does not know this model, or means another one by this name. Quit Ollama and try again.".to_owned()
+        }
+    }
+    },
+    delete_question: |name, size| format!("Delete {name} ({size})?"),
+    changed_since: "Something has changed in the meantime, and nothing is deleted yet. This is how it looks now:",
+    why_changed: "Something has changed in the meantime. Try again.",
+    into_trash: |number| match number {
+        1 => "The file goes to the Trash. You can get it back from there.".to_owned(),
+        _ => format!(
+            "{} go to the Trash. You can get them back from there.",
+            count(Language::English, number, "file", "files")
+        ),
+    },
+    gone_for_good: "This cannot be undone: Ollama deletes at once and without the Trash.",
+    load_again: "If the model is from ollama.com, this downloads it again:",
+    files_stay: |number, size, names| {
+        let files = count(Language::English, number, "file stays", "files stay");
+        let need = if names.len() == 1 { "needs" } else { "need" };
+        let them = if number == 1 { "it" } else { "them" };
+        format!(
+            "{files} ({size}) because {} {need} {them}.",
+            listed(names, "and")
+        )
+    },
+    entries_go: |keys| {
+        let what = if keys.len() == 1 {
+            "The entry"
+        } else {
+            "The entries"
+        };
+        let go = if keys.len() == 1 {
+            "disappears"
+        } else {
+            "disappear"
+        };
+        format!("{what} {} {go} from the model list.", listed(keys, "and"))
+    },
+    commands_stop: |commands| format!("{} will no longer work.", listed(commands, "and")),
+    was_tested: |result| format!("Last test: {result}"),
+    files_that_go: |number, size| {
+        format!(
+            "{} ({size})",
+            count(Language::English, number, "file", "files")
+        )
+    },
+    move_to_trash: "Move to Trash",
+    delete_for_good: "Delete for good",
+    deleted: |name| format!("{name} is deleted."),
+    in_trash: |size| format!("{size} are in the Trash. The space is free when you empty it."),
+    freed: |size| format!("{size} are free now."),
+    entries_left: "But the entries are still in the model list.",
+    take_back: "Undo",
+    show_trash: "Show Trash",
+    trash_not_shown: "The Finder could not show the Trash.",
+    last_deleted: |name| format!("Last deleted: {name}"),
+    came_back: |name| format!("{name} is back."),
+    not_deleted: |name| format!("{name} was not deleted."),
+    nothing_left: |name| format!("{name} is already gone."),
+    nothing_changed: "Everything is as before.",
+    why_not_followed: |path| {
+        format!(
+            "{path} is a symbolic link. LlmManager only deletes what is really in the models folder."
+        )
+    },
+    why_no_trash: "macOS could not move the files to the Trash.",
+    why_ollama_not_started: "Ollama could not be started for it.",
+    why_ollama_refused: "Ollama has refused.",
+    why_ollama_silent: "Ollama has not answered.",
+    why_ollama_still_there: "Ollama has agreed, but the model is still there.",
+    stuck_in_trash: "These files are still in the Trash. Put them back by hand:",
+    not_back: |name| format!("{name} is not back yet."),
+    why_not_in_trash: "The files are not completely in the Trash any more. If it was emptied, there is no way back. Nothing was changed.",
+    why_place_taken: |path| {
+        format!("Something else is at the old place already: {path}. Nothing was changed.")
+    },
+    why_key_taken: |key| {
+        format!("The model list has another entry {key} by now. Nothing was changed.")
+    },
+    entries_not_back: |name| {
+        format!("The files of {name} are back, but not yet the entries in the model list.")
+    },
+    remove_without_file: |key| {
+        format!("Remove {key} from the model list? Its file does not exist any more.")
+    },
+    entry_removed: |key| format!("{key} is no longer in the model list."),
+    entry_stays: |key| format!("{key} was not removed from the model list."),
 
     menu_about: "About LlmManager",
     menu_settings: "Settings…",

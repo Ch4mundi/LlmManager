@@ -233,6 +233,8 @@ pub(crate) struct Changed {
     pub registry: Registry,
     /// Former and new keys, so a renamed entry is not mistaken for another one
     pub renamed: Vec<(String, String)>,
+    /// If the file still has the second text, it gets the first one again.
+    pub former_text: Option<FormerText>,
 }
 
 impl From<Registry> for Changed {
@@ -240,7 +242,32 @@ impl From<Registry> for Changed {
         Self {
             registry,
             renamed: Vec::new(),
+            former_text: None,
         }
+    }
+}
+
+/// The whole file before and after a change that may be taken back. An entry does not know the
+/// comments that the user has written next to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormerText {
+    pub before: Vec<u8>,
+    pub after: Vec<u8>,
+}
+
+/// An entry that comes back, and where it was
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    pub entry: Entry,
+    pub index: usize,
+    /// Key of the entry in front of it. Tells more than the number if the list has changed since.
+    pub behind: Option<String>,
+}
+
+impl Changed {
+    /// Whether the former text says the same as the new list
+    fn fits(&self, path: &Path, text: &FormerText) -> bool {
+        Registry::from_bytes(path, &text.before).is_ok_and(|former| former == self.registry)
     }
 }
 
@@ -264,6 +291,13 @@ pub enum Edit {
     },
     /// Only from the list. The model files stay.
     Remove(Entry),
+    /// All entries of a model whose files are gone. Never the default.
+    RemoveAll(Vec<Entry>),
+    /// Takes that back. The places are in the order of the list.
+    Restore {
+        places: Vec<Place>,
+        text: FormerText,
+    },
     MoveUp(String),
     MoveDown(String),
     MakeDefault(String),
@@ -341,6 +375,29 @@ impl Edit {
                     registry.default_key = None;
                 }
                 registry.entries.remove(index);
+            }
+            Self::RemoveAll(entries) => {
+                for entry in entries {
+                    unchanged(entry)?;
+                    if registry.default_key.as_ref() == Some(&entry.key) {
+                        return Err(EditError::IsDefault(entry.key.clone()));
+                    }
+                }
+                registry.entries.retain(|entry| !entries.contains(entry));
+            }
+            Self::Restore { places, text } => {
+                for place in places {
+                    check_key(&place.entry.key)?;
+                    let list = &mut registry.entries;
+                    let is_former = |entry: &Entry| Some(&entry.key) == place.behind.as_ref();
+                    let index = match (list.iter().position(is_former), &place.behind) {
+                        (Some(index), _) => index + 1,
+                        (None, None) => 0,
+                        (None, Some(_)) => place.index.min(list.len()),
+                    };
+                    list.insert(index, place.entry.clone());
+                }
+                changed.former_text = Some(text.clone());
             }
             Self::MoveUp(key) => {
                 let index = position(key)?;
@@ -533,12 +590,17 @@ impl Registry {
             if *registry == current {
                 return Ok(changed.registry);
             }
-            let text = match &before {
-                Some(bytes) => rewrite(&path, bytes, &current, &changed)?,
-                None => registry.to_text()?,
+            let is_untouched = |text: &&FormerText| {
+                before.as_ref() == Some(&text.after) && changed.fits(&path, text)
+            };
+            let former = changed.former_text.as_ref().filter(is_untouched);
+            let text = match (&before, former) {
+                (_, Some(former)) => former.before.clone(),
+                (Some(bytes), None) => rewrite(&path, bytes, &current, &changed)?.into_bytes(),
+                (None, None) => registry.to_text()?.into_bytes(),
             };
             fs::create_dir_all(&paths.app_support).map_err(write)?;
-            let pending = Pending::create(&path, text.as_bytes(), None).map_err(write)?;
+            let pending = Pending::create(&path, &text, None).map_err(write)?;
             if read()? == before {
                 pending.commit().map_err(write)?;
                 return Ok(changed.registry);

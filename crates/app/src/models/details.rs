@@ -15,6 +15,7 @@ use tokio::task::spawn_blocking;
 use super::connection::Connection;
 use super::edit::{AddEntry, EditForm, EntryActions, Report};
 use super::files::Files;
+use super::removal::Delete;
 use super::start::Controls;
 use super::state::{ListState, ModelsState};
 use super::{actions, reasons};
@@ -95,6 +96,7 @@ pub fn Details(id: String) -> Element {
                     }
                     Facts { id: id.clone() }
                     Files { id: id.clone() }
+                    Delete { id: id.clone() }
                 }
             }
         }
@@ -163,7 +165,7 @@ fn Actions(path: PathBuf) -> Element {
     }
 }
 
-pub(super) fn succeeded(
+pub(in crate::models) fn succeeded(
     action: &str,
     result: Result<std::io::Result<()>, tokio::task::JoinError>,
 ) -> bool {

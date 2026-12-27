@@ -386,6 +386,8 @@ pub async fn carry_out(server: ServerState, edit: Edit) -> Result<Saved, SyncErr
         Edit::AddDownloaded(entry) => format!("add the downloaded {}", entry.key),
         Edit::Change { before, after, .. } => format!("change {} ({})", before.key, after.key),
         Edit::Remove(entry) => format!("remove {}", entry.key),
+        Edit::RemoveAll(entries) => format!("remove {} entries", entries.len()),
+        Edit::Restore { places, .. } => format!("bring back {} entries", places.len()),
         Edit::MoveUp(key) => format!("move {key} up"),
         Edit::MoveDown(key) => format!("move {key} down"),
         Edit::MakeDefault(key) => format!("make {key} the default"),

@@ -1,5 +1,5 @@
 //! Where the files of a download go. The only part of the downloads that creates, renames and
-//! deletes something in the model folder.
+//! deletes something in the model folder. [`crate::removal`] uses it for the same reason.
 //!
 //! The model folder itself can be a symbolic link or on another disk. Below it, no link is followed:
 //! the scanner does not follow them either, and one could lead anywhere. macOS checks that itself
@@ -22,7 +22,7 @@ pub(super) fn part_name(name: &str) -> String {
 
 /// Tells a file from another one that has the same name later.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Identity {
+pub(crate) struct Identity {
     pub inode: u64,
     /// Nanoseconds since 1970
     pub created: i64,
@@ -41,6 +41,11 @@ impl Identity {
         Ok(Self::new(&rustix::fs::fstat(file)?))
     }
 
+    /// Of something that may be anywhere. Does not follow a link at the end of the path.
+    pub fn at(path: &Path) -> io::Result<Self> {
+        Ok(Self::new(&rustix::fs::lstat(path)?))
+    }
+
     /// Decides what may be written and deleted, so one number alone is not enough: another disk can
     /// have the same inode, and some disks have no exact time. Only an exact time can stand alone,
     /// because a file that comes back from a backup has another inode.
@@ -54,16 +59,19 @@ impl Identity {
 
 /// Something with the wanted name
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Found {
+pub(crate) struct Found {
     pub is_file: bool,
+    pub is_folder: bool,
     pub size_bytes: u64,
     pub identity: Identity,
 }
 
 impl Found {
     fn new(stat: &Stat) -> Self {
+        let kind = FileType::from_raw_mode(stat.st_mode);
         Self {
-            is_file: FileType::from_raw_mode(stat.st_mode).is_file(),
+            is_file: kind.is_file(),
+            is_folder: kind.is_dir(),
             size_bytes: u64::try_from(stat.st_size).unwrap_or(0),
             identity: Identity::new(stat),
         }
@@ -72,7 +80,7 @@ impl Found {
 
 /// The model folder, without links in its path
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Root(PathBuf);
+pub(crate) struct Root(PathBuf);
 
 impl Root {
     /// Only creates the folder if `create` says so and if there is really nothing. A link that leads
@@ -131,7 +139,7 @@ impl Root {
 }
 
 /// An open folder. All names are only names, without a path.
-pub(super) struct Folder(OwnedFd);
+pub(crate) struct Folder(OwnedFd);
 
 impl Folder {
     /// Ignores the case like the disks of most Macs, also on a disk that does not.
@@ -180,6 +188,29 @@ impl Folder {
         Ok(rustix::fs::renameat_with(
             &self.0, from, &self.0, to, flags,
         )?)
+    }
+
+    /// Brings something from another folder of the same disk. Never replaces anything either.
+    pub fn bring(&self, from: &Path, name: &str) -> io::Result<()> {
+        match rustix::fs::renameat_with(CWD, from, &self.0, name, RenameFlags::NOREPLACE) {
+            // Such a disk cannot do both in one step, see below.
+            Err(Errno::NOTSUP | Errno::OPNOTSUPP | Errno::INVAL) if self.find(name)?.is_none() => {
+                Ok(rustix::fs::renameat(CWD, from, &self.0, name)?)
+            }
+            result => Ok(result?),
+        }
+    }
+
+    /// The names of everything in the folder
+    pub fn names(&self) -> io::Result<Vec<String>> {
+        let mut names = Vec::new();
+        for entry in Dir::read_from(&self.0)? {
+            let name = entry?.file_name().to_string_lossy().into_owned();
+            if name != "." && name != ".." {
+                names.push(name);
+            }
+        }
+        Ok(names)
     }
 
     /// Whether [`Self::rename`] works on this disk. With exFAT it does not, and that has to be known

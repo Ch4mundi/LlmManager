@@ -580,7 +580,10 @@ fn merge(paths: &Paths, app: &Registry, terminal: &Registry) -> Result<Changed, 
         default_key: own_default.or_else(|| terminal.default_key.clone()),
         entries,
     };
-    Ok(Changed { registry, renamed })
+    Ok(Changed {
+        renamed,
+        ..registry.into()
+    })
 }
 
 /// Replaces the zsh file. `expected` is what must be in it now; the result is the path of the
@@ -789,8 +792,30 @@ pub(crate) mod tests {
 
     /// A test must never write into the folder with the real terminal commands.
     pub fn assert_not_real(paths: &Paths) {
-        assert!(paths.scripts.starts_with(std::env::temp_dir()));
+        let folder = std::env::temp_dir();
+        let is_inside = |folder: &Path| paths.scripts.starts_with(folder);
+        assert!(is_inside(&folder) || is_inside(&folder.canonicalize().unwrap()));
         assert_ne!(paths.scripts, Paths::real().unwrap().scripts);
+    }
+
+    /// The same for every folder with models or settings. A test that deletes something calls it.
+    pub fn assert_not_real_folders(paths: &Paths) {
+        assert_not_real(paths);
+        let real = Paths::real().unwrap();
+        let folder = std::env::temp_dir().canonicalize().unwrap();
+        for (own, real) in [
+            (&paths.home, &real.home),
+            (&paths.lmstudio_models, &real.lmstudio_models),
+            (&paths.lmstudio_hub, &real.lmstudio_hub),
+            (&paths.ollama_models, &real.ollama_models),
+            (&paths.scripts, &real.scripts),
+            (&paths.llm_serve, &real.llm_serve),
+            (&paths.launch_agents, &real.launch_agents),
+            (&paths.app_support, &real.app_support),
+            (&paths.ollama, &real.ollama),
+        ] {
+            assert!(own.starts_with(&folder) && own != real, "{}", own.display());
+        }
     }
 
     /// Between the checks and the moment in which the file is replaced

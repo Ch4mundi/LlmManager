@@ -22,7 +22,7 @@ use crate::app_menu::{self, AppMenu};
 use crate::downloads::DownloadsState;
 use crate::menu::{Action, use_shown};
 use crate::menu_bar::{self, MenuBarIcon};
-use crate::models::ModelsState;
+use crate::models::{ModelsState, RemovalState};
 use crate::server::ServerState;
 use crate::state::AppState;
 use crate::status::MemoryState;
@@ -122,6 +122,7 @@ fn Menus() -> Element {
     let models = use_context::<ModelsState>();
     let memory = use_context::<MemoryState>();
     let downloads = use_context::<DownloadsState>();
+    let removal = use_context::<RemovalState>();
     let tests = use_context::<TestsState>();
     let mut window = use_context::<WindowState>();
     let desktop = dioxus::desktop::use_window();
@@ -230,6 +231,7 @@ fn Menus() -> Element {
         Event::LoopDestroyed => {
             downloads.end();
             tests.end();
+            removal.end();
         }
         _ => {}
     });
