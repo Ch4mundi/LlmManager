@@ -32,6 +32,14 @@ const WATCH_WINDOW: &str = r#"
 /// Between two looks whether LM Studio is done with a load that was cancelled
 const LATE_LOAD_POLL: Duration = Duration::from_millis(500);
 
+/// What the user sees of the app after its start
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Opening {
+    Window,
+    /// Only the icon in the menu bar, because the app was opened after the login
+    MenuBar,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Order {
     /// Also brings it to the front.
@@ -43,11 +51,17 @@ pub enum Order {
 
 /// What carries out the orders. Tests only write them down.
 #[derive(Clone)]
-pub struct Window(Rc<dyn Fn(Order)>);
+pub struct Window {
+    opening: Opening,
+    carry_out: Rc<dyn Fn(Order)>,
+}
 
 impl Window {
-    pub fn new(carry_out: impl Fn(Order) + 'static) -> Self {
-        Self(Rc::new(carry_out))
+    pub fn new(opening: Opening, carry_out: impl Fn(Order) + 'static) -> Self {
+        Self {
+            opening,
+            carry_out: Rc::new(carry_out),
+        }
     }
 }
 
@@ -115,7 +129,7 @@ pub struct WindowState {
     removal: RemovalState,
     pub is_open: Signal<bool>,
     /// What the page says: the window can also be in the Dock or behind another one.
-    is_shown: Signal<bool>,
+    pub is_shown: Signal<bool>,
     /// Without the icon in the menu bar, a hidden window would be too easy to lose.
     pub has_icon: Signal<bool>,
     pub question: Signal<Option<Question>>,
@@ -135,6 +149,7 @@ impl WindowState {
         tests: TestsState,
         removal: RemovalState,
     ) -> Self {
+        let is_open = window.opening == Opening::Window;
         Self {
             window: value(window),
             app,
@@ -143,8 +158,8 @@ impl WindowState {
             downloads,
             tests,
             removal,
-            is_open: signal(true),
-            is_shown: signal(true),
+            is_open: signal(is_open),
+            is_shown: signal(is_open),
             has_icon: signal(false),
             question: signal(None),
             leaving: signal(None),
@@ -213,7 +228,7 @@ impl WindowState {
         info!("window: {order:?}");
         // Not while the value is borrowed: an order can lead to the next event at once.
         let window = self.window.peek().clone();
-        (window.0)(order);
+        (window.carry_out)(order);
     }
 
     /// Key of the model that is tested, or `None` for several ones, and whether the test is about to

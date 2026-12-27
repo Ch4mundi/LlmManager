@@ -391,7 +391,8 @@ impl Both {
         question(&html).unwrap()
     }
 
-    fn journal(&self) -> Vec<String> {
+    /// Every start and stop of a model
+    pub fn journal(&self) -> Vec<String> {
         self.studio.world().journal.lock().unwrap().clone()
     }
 

@@ -9,7 +9,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use super::fake_launchd::{Journal, Server, Talk, free_port, listen, write};
+use super::fake_launchd::{Journal, Server, Talk, close, free_port, listen, write};
 
 /// What `lms load` does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -315,29 +315,50 @@ impl FakeLmStudio {
             let answer = answer.map(|(code, text)| format!("{code}\n{text}"));
             (200, answer.unwrap_or_else(|| "wait\n".to_owned()))
         });
+        // Asks again and again. If the test is gone, there is no answer, and the script ends too.
+        //
+        // Not a shell script: `/bin/sh` loses the signal of Control and C about once in 2000 times,
+        // and it cannot react to it at all if the tests were started with `&` in a script. The real
+        // `lms` is no shell script either.
         let lms = home.join("fake-lms");
-        // Asks again and again, because a shell only reacts to a signal between two programs. If
-        // the test is gone, there is no answer, and the script ends too.
-        let script = format!(
-            r#"#!/bin/sh
-ask() {{
-    /usr/bin/curl -q -s --noproxy '*' --max-time 20 --data-binary "$call" "http://127.0.0.1:{}/$1"
-}}
-call="$*"
-trap 'ask interrupted > /dev/null; echo "Load cancelled." >&2; exit 1' INT
-while :; do
-    answer=$(ask)
-    case "$answer" in
-        wait) sleep 0.01 ;;
-        *) printf '%s\n' "$answer" | {{ read -r code; if [ "$1" = ls ]; then cat; else cat >&2; fi
-               exit "${{code:-99}}"; }}
-           exit ;;
-    esac
-done
-"#,
-            control.port()
-        );
-        fs::write(&lms, script).unwrap();
+        let script = r#"#!/usr/bin/perl
+use strict;
+use IO::Socket::INET;
+use POSIX ':signal_h';
+
+# The signal has to wait until a question is answered.
+my $control_c = POSIX::SigSet->new(SIGINT);
+sigprocmask(SIG_BLOCK, $control_c);
+my $is_interrupted = 0;
+$SIG{INT} = sub { $is_interrupted = 1 };
+
+sub ask {
+    my $server = IO::Socket::INET->new(PeerAddr => '127.0.0.1', PeerPort => PORT) or exit 99;
+    my ($call, $end) = ("@ARGV", "\r\n");
+    my $length = length $call;
+    print $server "POST /$_[0] HTTP/1.1${end}Content-Length: $length$end$end$call";
+    local $/;
+    my ($head, $answer) = split /$end$end/, <$server> // '', 2;
+    return $answer // exit 99;
+}
+
+while (1) {
+    my ($code, $text) = split /\n/, ask(''), 2;
+    if ($code ne 'wait') {
+        print { $ARGV[0] eq 'ls' ? *STDOUT : *STDERR } $text;
+        exit $code;
+    }
+    sigprocmask(SIG_UNBLOCK, $control_c);
+    select undef, undef, undef, 0.01;
+    sigprocmask(SIG_BLOCK, $control_c);
+    if ($is_interrupted) {
+        ask('interrupted');
+        print STDERR "Load cancelled.\n";
+        exit 1;
+    }
+}
+"#;
+        fs::write(&lms, script.replace("PORT", &control.port().to_string())).unwrap();
         fs::set_permissions(&lms, PermissionsExt::from_mode(0o755)).unwrap();
         Self {
             lms,
@@ -365,8 +386,13 @@ fn lock(world: &Mutex<World>) -> MutexGuard<'_, World> {
 
 /// A program that runs listens on its port, a closed one does not.
 fn sync_ports(world: &Arc<Mutex<World>>) {
+    let is_back = |port| {
+        let guard = lock(world);
+        let mut servers = guard.servers.iter().flatten();
+        servers.any(|server| server.port() == port)
+    };
     let ended = std::mem::take(&mut lock(world).ended);
-    drop(ended);
+    close(ended, is_back);
     let mut guard = lock(world);
     let wanted = [
         (guard.runs, guard.port),
@@ -396,5 +422,5 @@ fn sync_ports(world: &Arc<Mutex<World>>) {
     }
     drop(guard);
     let ended = std::mem::take(&mut lock(world).ended);
-    drop(ended);
+    close(ended, is_back);
 }

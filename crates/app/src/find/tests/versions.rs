@@ -656,7 +656,9 @@ fn a_check_that_nobody_waits_for_ends() {
         find.search("qwen");
         find.hub.hold("Qwen4-35B-A3B-GGUF/resolve/");
         find.app.click_on("hit-1");
-        find.app.wait_for(|html| !rows(html).is_empty());
+        // The check has begun. Else there may be nothing yet that could end.
+        find.app
+            .wait_until(|_| find.hub.has_held("Qwen4-35B-A3B-GGUF/resolve/"));
         next(&mut find);
         find.hub.release();
         find.app

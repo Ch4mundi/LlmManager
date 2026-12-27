@@ -381,7 +381,7 @@ fn lock(world: &Mutex<World>) -> MutexGuard<'_, World> {
 /// A server that runs listens on the port, a stopped one does not.
 fn sync_port(world: &Arc<Mutex<World>>) {
     let ended = std::mem::take(&mut lock(world).ended);
-    drop(ended);
+    close(ended, |_| lock(world).server.is_some());
     let mut guard = lock(world);
     if guard.pid.is_some() && guard.server.is_none() {
         // Another program can already be there.
@@ -424,6 +424,22 @@ pub fn listen(port: u16) -> TcpListener {
         thread::sleep(Duration::from_millis(10));
     }
     TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap()
+}
+
+/// Ends servers and waits until nothing listens on their ports any more. A program that another test
+/// has started at the wrong moment has a copy of the port until it ends, and then a program that is
+/// closed would still seem to be there. `is_back` says whether there is a new server on this port.
+pub fn close(servers: Vec<Server>, is_back: impl Fn(u16) -> bool) {
+    for server in servers {
+        let port = server.port;
+        drop(server);
+        for _ in 0..2_000 {
+            if is_back(port) || TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
 }
 
 /// A tiny web server. Dropping it closes the port and all connections.
@@ -505,7 +521,10 @@ fn reply(
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut reader = BufReader::new(&mut stream);
     let mut line = String::new();
-    reader.read_line(&mut line)?;
+    // Only somebody who looks whether anything listens, see `close`
+    if reader.read_line(&mut line)? == 0 {
+        return Ok(());
+    }
     let path = line.split(' ').nth(1).unwrap_or_default().to_owned();
     let mut length = 0;
     loop {

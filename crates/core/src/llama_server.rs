@@ -1274,7 +1274,8 @@ pub(crate) mod tests {
     #[test]
     fn the_wait_for_launchd_can_be_cancelled() {
         let mac = Mac::new();
-        mac.fake.throttle(&mac.paths.launch_agents, 2);
+        // So long that a wait for all of it cannot be mistaken for a busy Mac
+        mac.fake.throttle(&mac.paths.launch_agents, 20);
         let begin = Instant::now();
         assert_eq!(mac.start("small"), Ok(Outcome::Ready));
 
@@ -1288,7 +1289,7 @@ pub(crate) mod tests {
             }
         });
         assert_eq!(outcome, Ok(Outcome::Cancelled));
-        assert!(begin.elapsed() < Duration::from_secs(2), "it has waited");
+        assert!(begin.elapsed() < Duration::from_secs(20), "it has waited");
         assert!(matches!(
             phases.borrow()[..],
             [Phase::StoppingOther, Phase::Waiting { .. }]
@@ -1298,6 +1299,10 @@ pub(crate) mod tests {
         assert_eq!(mac.state(), State::Stopped);
 
         // Without a cancellation, it starts as soon as launchd is willing to.
+        let mac = Mac::new();
+        mac.fake.throttle(&mac.paths.launch_agents, 2);
+        let begin = Instant::now();
+        assert_eq!(mac.start("small"), Ok(Outcome::Ready));
         assert_eq!(mac.start("big"), Ok(Outcome::Ready));
         assert!(begin.elapsed() >= Duration::from_secs(2), "too early");
         assert_eq!(mac.running().as_deref(), Some("big"));

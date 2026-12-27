@@ -1078,6 +1078,11 @@ mod tests {
         late: Duration::from_secs(1),
         memory: Duration::from_millis(20),
     };
+    /// For a load that goes on. On a busy Mac, LM Studio may need more than a second for it.
+    const LONG: Timing = Timing {
+        late: Duration::from_secs(60),
+        ..FAST
+    };
 
     /// A Mac with llama-server and LM Studio. `gemma` and `gpt` are large MLX models, `gguf` can
     /// be used by both runners, and `nomic` is a small embedding model.
@@ -1824,7 +1829,7 @@ mod tests {
 
     #[test]
     fn a_cancelled_load_that_goes_on_is_unloaded_later() {
-        let desk = Desk::new();
+        let desk = Desk::with_timing(LONG);
         desk.studio.world().load = Load::Never;
         desk.studio.world().cancelled = Cancelled::GoesOn(5);
         assert_eq!(desk.control.late_load_left(), None);
@@ -1842,7 +1847,7 @@ mod tests {
     #[test]
     fn the_next_start_waits_for_a_cancelled_load() {
         for is_mlx in [true, false] {
-            let desk = Desk::new();
+            let desk = Desk::with_timing(LONG);
             desk.studio.world().load = Load::Never;
             desk.studio.world().cancelled = Cancelled::GoesOn(8);
             let outcome = cancel_while_loading(&desk, &mlx("gemma", 65_536));
@@ -1922,7 +1927,9 @@ mod tests {
     /// The app was closed after a start was cancelled.
     #[test]
     fn a_restarted_app_knows_the_cancelled_load() {
-        let desk = Desk::new();
+        // A wait for all of it cannot be mistaken for a busy Mac.
+        let late = LONG.late;
+        let desk = Desk::with_timing(LONG);
         let write = |text: &str| {
             fs::create_dir_all(&desk.mac.paths.app_support).unwrap();
             fs::write(desk.mac.paths.control_lock(), text).unwrap();
@@ -1945,14 +1952,14 @@ mod tests {
         desk.studio.outside(|world| world.runs = false);
         let start = Instant::now();
         assert_eq!(desk.start(&desk.gguf("small")), ready());
-        assert!(start.elapsed() < FAST.late);
+        assert!(start.elapsed() < late);
         desk.studio.outside(|world| world.runs = true);
 
         for text in ["", "x", "x y", "-1 y", "1 llm-manager/gemma"] {
             write(text);
             let start = Instant::now();
             assert_eq!(desk.start(&mlx("gpt", 1)), ready());
-            assert!(start.elapsed() < FAST.late, "{text}");
+            assert!(start.elapsed() < late, "{text}");
             assert_eq!(desk.start(&desk.gguf("big")), ready());
         }
     }

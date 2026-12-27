@@ -491,6 +491,22 @@ fn a_model_of_lm_studio_comes_back_too() {
 }
 
 #[test]
+fn a_former_model_that_nobody_knows_is_reported() {
+    let row = Row::running("twin");
+    let (turns, former) = row.test(None, &QueueCancel::default(), |_| {});
+    assert_eq!((endings(&turns), former), (vec!["+"; 3], Former::Unknown));
+    assert_eq!(row.desk.mac.fake.world().pid, None);
+
+    // Nothing has happened to it if no test has begun.
+    let row = Row::running("twin");
+    let cancel = QueueCancel::default();
+    cancel.cancel_all();
+    let (_, former) = row.test(None, &cancel, |_| {});
+    assert_eq!(former, Former::AsBefore);
+    assert!(row.desk.mac.fake.world().pid.is_some());
+}
+
+#[test]
 fn a_second_copy_that_tests_blocks_all_of_them() {
     let row = Row::new();
     let paths = &row.desk.mac.paths;

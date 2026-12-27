@@ -6,16 +6,20 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-use dioxus::core::{Runtime, current_scope_id, spawn_forever};
+use dioxus::core::{Runtime, ScopeId, current_scope_id, spawn_forever, try_consume_context};
 use dioxus::desktop::tao::event::{Event, WindowEvent};
+use dioxus::desktop::tao::event_loop::EventLoopBuilder;
+use dioxus::desktop::tao::platform::macos::EventLoopExtMacOS;
 use dioxus::desktop::trayicon::{MouseButtonState, TrayIconEvent};
 use dioxus::desktop::{
-    DesktopContext, DesktopService, WindowCloseBehaviour, use_muda_event_handler,
+    Config, DesktopContext, DesktopService, WindowCloseBehaviour, use_muda_event_handler,
     use_tray_icon_event_handler, use_wry_event_handler,
 };
 use dioxus::prelude::*;
 use dispatch2::{DispatchQueue, DispatchTime};
 use llm_core::instance::Request;
+use objc2::MainThreadMarker;
+use objc2_app_kit::NSApplication;
 use tokio::time::sleep;
 
 use crate::App;
@@ -28,7 +32,7 @@ use crate::server::ServerState;
 use crate::state::AppState;
 use crate::status::MemoryState;
 use crate::tests_state::TestsState;
-use crate::window::{Order, Window, WindowState};
+use crate::window::{Opening, Order, Window, WindowState};
 
 /// How long macOS shows a window leaving its full screen
 const LEAVING_FULL_SCREEN: Duration = Duration::from_secs(1);
@@ -36,27 +40,59 @@ const LEAVING_FULL_SCREEN: Duration = Duration::from_secs(1);
 /// How often the page is woken up even if nothing happens
 const WAKE_EVERY: Duration = Duration::from_secs(10);
 
+/// The same until the page is there
+const WAKE_AT_START: Duration = Duration::from_millis(250);
+
 thread_local! {
+    /// Leads to the window as long as the page is not there
+    static START: RefCell<Option<Rc<Runtime>>> = const { RefCell::new(None) };
     /// The window for everything that macOS calls without Dioxus
     static WINDOW: RefCell<Weak<DesktopService>> = const { RefCell::new(Weak::new()) };
     /// What opens it, as soon as the page is there
     static OPEN: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
     /// Second copies of the app that were faster than the page
     static EARLY: RefCell<Vec<Request>> = const { RefCell::new(Vec::new()) };
+    /// The same for a click on the icon in the Dock
+    static EARLY_CLICK: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Everything that cannot wait until the page is there. Without a window, nobody would notice if it
+/// never came.
+pub fn from_the_first_moment(config: Config, opening: Opening) -> Config {
+    let mut event_loop = EventLoopBuilder::with_user_event().build();
+    // Whoever types a password after the login goes on typing.
+    event_loop.set_activate_ignoring_other_apps(opening == Opening::Window);
+    config
+        .with_event_loop(event_loop)
+        .with_on_window(|_, page| {
+            if let Some(main_thread) = MainThreadMarker::new() {
+                // After a login, macOS opens the apps that were open before, with their windows.
+                // Whether this one is opened is only decided by the switch in the settings.
+                NSApplication::sharedApplication(main_thread).disableRelaunchOnLogin();
+            }
+            START.set(Some(page.runtime()));
+            keep_page_awake();
+        })
+        .with_custom_event_handler(|event, _| {
+            if matches!(event, Event::Reopen { .. }) && OPEN.with_borrow(Option::is_none) {
+                EARLY_CLICK.set(true);
+            }
+        })
 }
 
 /// The app in its real window
 #[component]
 pub fn Desktop() -> Element {
-    use_context_provider(|| real_window(dioxus::desktop::window()));
+    let opening = use_context::<Opening>();
+    use_context_provider(|| real_window(opening, dioxus::desktop::window()));
     rsx! {
         App { Menus {} }
     }
 }
 
-fn real_window(desktop: DesktopContext) -> Window {
+fn real_window(opening: Opening, desktop: DesktopContext) -> Window {
     let hides_soon = Rc::new(Cell::new(false));
-    Window::new(move |order| match order {
+    Window::new(opening, move |order| match order {
         Order::Show => {
             hides_soon.set(false);
             desktop.set_visible(true);
@@ -103,11 +139,29 @@ fn wake_page(desktop: &DesktopContext) {
 /// has confirmed the drawing. Then no task of the app runs, so nothing happens any more that would
 /// wake it the next time, and the menu would stand still until somebody opens it. So this timer
 /// belongs to macOS and not to Dioxus.
+///
+/// It begins before the page is there, because nothing of the app runs until its first drawing: no
+/// window, and after a start without one, no icon in the menu bar either. Once, in one of nine starts,
+/// WebKit had the page but did not run it. This is only a precaution: in all starts that were measured
+/// since then, WebKit kept the page awake until the first drawing, even if that took a minute.
 fn keep_page_awake() {
-    let Ok(next) = DispatchTime::try_from(WAKE_EVERY) else {
+    let is_starting = START.with_borrow(Option::is_some);
+    let pause = if is_starting {
+        WAKE_AT_START
+    } else {
+        WAKE_EVERY
+    };
+    let Ok(next) = DispatchTime::try_from(pause) else {
         return;
     };
     let timer = DispatchQueue::main().after(next, || {
+        if let Some(runtime) = START.with_borrow(Clone::clone) {
+            // Not there yet if creating the window takes longer than the pause.
+            if let Some(desktop) = runtime.in_scope(ScopeId::ROOT, try_consume_context) {
+                wake_page(&desktop);
+            }
+            return keep_page_awake();
+        }
         // Without a window, the app is about to end.
         if let Some(desktop) = WINDOW.with_borrow(Weak::upgrade) {
             wake_page(&desktop);
@@ -136,8 +190,9 @@ pub fn open_for(request: Request) {
     });
 }
 
-/// From now on, [`open_for`] can open the window.
-fn use_second_copies(window: WindowState) {
+/// From now on, [`open_for`] can open the window. `is_lost`: it is closed, and there is no icon that
+/// would open it.
+fn use_second_copies(window: WindowState, is_lost: bool) {
     use_hook(|| {
         let (runtime, scope) = (Runtime::current(), current_scope_id());
         OPEN.set(Some(Rc::new(move || {
@@ -145,6 +200,13 @@ fn use_second_copies(window: WindowState) {
         })));
         // Not at once: Dioxus is still drawing the first page.
         EARLY.take().into_iter().for_each(open_for);
+        if EARLY_CLICK.take() || is_lost {
+            DispatchQueue::main().exec_async(|| {
+                if let Some(open) = OPEN.with_borrow(Clone::clone) {
+                    open();
+                }
+            });
+        }
     });
 }
 
@@ -185,7 +247,8 @@ fn Menus() -> Element {
         // From now on, the handler below decides. Before, there was no way back to a hidden window.
         desktop.set_close_behavior(WindowCloseBehaviour::WindowHides);
         WINDOW.set(Rc::downgrade(&desktop));
-        keep_page_awake();
+        // The timer goes on, but more slowly.
+        START.set(None);
     });
 
     use_shown(app_rows, move |rows| {
@@ -269,7 +332,8 @@ fn Menus() -> Element {
         }
         _ => {}
     });
-    use_second_copies(window);
+    let is_lost = !*window.has_icon.peek() && !*window.is_open.peek();
+    use_second_copies(window, is_lost);
     use_steps(window);
 
     rsx! {}

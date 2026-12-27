@@ -5,6 +5,7 @@ mod app_menu;
 mod desktop;
 mod downloads;
 mod find;
+mod login;
 mod menu;
 mod menu_bar;
 mod models;
@@ -26,9 +27,10 @@ use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
 use dioxus::prelude::*;
 use llm_core::control::Control;
 use llm_core::hugging_face::{self, HuggingFace};
-use llm_core::instance::{self, First, Start};
+use llm_core::instance::{self, First, Start, Wish};
 use llm_core::llama_server::{self, LlamaServer};
 use llm_core::lm_studio::{self, LmStudio};
+use llm_core::login::{Login, WITHOUT_WINDOW};
 use llm_core::paths::Paths;
 use llm_core::removal::{self, Running, Trash};
 use llm_core::system::Memory;
@@ -36,13 +38,14 @@ use llm_core::system::Memory;
 use crate::desktop::Desktop;
 use crate::downloads::{DownloadAccess, DownloadsState};
 use crate::find::FindState;
+use crate::login::LoginState;
 use crate::models::{ModelsState, RemovalAccess, RemovalState};
 use crate::server::{Pace, ServerAccess, ServerState};
 use crate::shell::Shell;
 use crate::state::AppState;
 use crate::status::MemoryState;
 use crate::tests_state::{TestAccess, TestsState};
-use crate::window::{Window, WindowState};
+use crate::window::{Opening, Window, WindowState};
 
 const APP_NAME: &str = "LlmManager";
 /// Part of the program instead of an asset file, so `cargo run` and a bundled app look the same.
@@ -64,8 +67,14 @@ fn main() {
         }
     };
     dioxus::logger::initialize_default();
+    let is_at_login = std::env::args_os().any(|argument| argument == WITHOUT_WINDOW);
+    let opening = if is_at_login {
+        Opening::MenuBar
+    } else {
+        Opening::Window
+    };
     // Before anything else of the app reads or writes a file, or asks a server.
-    let _only_copy = only_copy(&paths);
+    let _only_copy = only_copy(&paths, opening);
 
     // The only place that names the real programs and the real address of Hugging Face. Tests start
     // `App` with other ones.
@@ -93,8 +102,12 @@ fn main() {
         },
     };
 
+    let program = std::env::current_exe().ok();
+    let login = Login::new(&paths, program.as_deref(), Login::is_switched_off_in_macos);
+
     let window = WindowBuilder::new()
         .with_title(APP_NAME)
+        .with_visible(opening == Opening::Window)
         .with_inner_size(LogicalSize::new(1100.0, 720.0))
         .with_min_inner_size(LogicalSize::new(860.0, 560.0));
     // No `with_menu`: until the page is there, the default menu lets the user quit. After that,
@@ -106,10 +119,13 @@ fn main() {
         // Whatever happens on the page, the window never shows another one. Links open the browser.
         .with_navigation_handler(|_| false)
         .with_custom_head(format!("<style>{CSS}</style>"));
+    let config = desktop::from_the_first_moment(config, opening);
 
     LaunchBuilder::desktop()
         .with_cfg(config)
         .with_context(paths)
+        .with_context(opening)
+        .with_context(login)
         .with_context(access)
         .with_context(hugging_face)
         .with_context(DownloadAccess::default())
@@ -124,13 +140,21 @@ fn main() {
 
 /// Ends this copy of the app if there is already one for this home folder. The result has to stay until
 /// the end of the app.
-fn only_copy(paths: &Paths) -> Option<First> {
-    match instance::start(paths, instance::Timing::default()) {
+fn only_copy(paths: &Paths, opening: Opening) -> Option<First> {
+    let wish = match opening {
+        Opening::Window => Wish::Window,
+        Opening::MenuBar => Wish::Presence,
+    };
+    match instance::start(paths, wish, instance::Timing::default()) {
         Ok(Start::First(first)) => {
             if let Err(error) = first.listen(desktop::open_for) {
                 error!("a second copy of the app cannot open this window: {error}");
             }
             Some(first)
+        }
+        Ok(Start::AlreadyThere) => {
+            info!("the app is already open");
+            std::process::exit(0);
         }
         Ok(Start::Opened) => {
             info!("the app is already open, so its window was opened");
@@ -173,6 +197,8 @@ fn App(children: Element) -> Element {
     let window = use_context_provider(|| {
         WindowState::new(window, app, server, models, downloads, tests, removal)
     });
+    let login = use_context::<Login>();
+    use_context_provider(|| LoginState::new(login));
     window.use_followers();
     let visible = window.use_visible();
     server.use_watcher(visible, pace);

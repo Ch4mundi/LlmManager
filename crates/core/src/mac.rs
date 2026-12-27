@@ -1,5 +1,5 @@
-//! Questions to macOS about its memory, its processor and its heat, a request not to fall asleep,
-//! and the way into the Trash.
+//! Questions to macOS about its memory, its processor, its heat and its login items, a request not to
+//! fall asleep, and the way into the Trash.
 //!
 //! The only place with `unsafe` code of its own. The window asks every two seconds, and starting
 //! `sysctl` and `vm_stat` each time would cost about a thousand times more than these calls. The
@@ -16,7 +16,9 @@ use std::ptr;
 use std::sync::LazyLock;
 use std::time::Duration;
 
+use objc2::msg_send;
 use objc2::rc::autoreleasepool;
+use objc2::runtime::AnyClass;
 use objc2_foundation::{
     NSActivityOptions, NSFileManager, NSProcessInfo, NSProcessInfoThermalState as ThermalState,
     NSString, NSURL,
@@ -362,9 +364,33 @@ pub fn move_to_trash(path: &Path) -> io::Result<PathBuf> {
     })
 }
 
+// Only so that the class below is there. All of it goes through its messages.
+#[link(name = "ServiceManagement", kind = "framework")]
+unsafe extern "C" {}
+
+/// Whether the user has switched off this LaunchAgent in System Settings. Everybody may ask that, and
+/// the answer takes one or two milliseconds. `false` if macOS does not know it.
+pub fn is_agent_switched_off(plist: &Path) -> bool {
+    /// `SMAppServiceStatusRequiresApproval`. The others are: 0 not registered, 1 enabled, 3 not found
+    const REQUIRES_APPROVAL: isize = 2;
+
+    // Since macOS 13
+    let (Some(class), Some(plist)) = (AnyClass::get(c"SMAppService"), plist.to_str()) else {
+        return false;
+    };
+    // As in `stay_awake`, for threads without a pool of their own
+    autoreleasepool(|_| {
+        let url = NSURL::fileURLWithPath(&NSString::from_str(plist));
+        // SAFETY: the class method takes an `NSURL` and returns an `NSInteger`, as its header says.
+        let status: isize = unsafe { msg_send![class, statusForLegacyURL: &*url] };
+        status == REQUIRES_APPROVAL
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::process::Command;
+    use std::time::Instant;
 
     use super::*;
 
@@ -398,6 +424,19 @@ mod tests {
             drop(awake);
         }
         assert!(!is_kept_awake());
+    }
+
+    #[test]
+    fn an_unknown_agent_is_not_switched_off() {
+        // Else the question would always be answered with "no".
+        let class = AnyClass::get(c"SMAppService").unwrap();
+        assert!(
+            class
+                .class_method(objc2::sel!(statusForLegacyURL:))
+                .is_some()
+        );
+        let folder = tempfile::tempdir().unwrap();
+        assert!(!is_agent_switched_off(&folder.path().join("a.plist")));
     }
 
     #[test]
@@ -467,27 +506,47 @@ mod tests {
         assert!(all * size > ram / 10 * 8, "{pages:?}");
     }
 
+    /// Together with a time that they are not older than. macOS counts all cores anew only a few times
+    /// per second for all programs together, and else answers with numbers that are up to a second old.
+    fn new_ticks() -> (Instant, Ticks) {
+        let mut asked = Instant::now();
+        let old = ticks().unwrap();
+        loop {
+            let now = Instant::now();
+            let new = ticks().unwrap();
+            if new.since(old) > Duration::ZERO {
+                return (asked, new);
+            }
+            asked = now;
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn work_is_seen_in_the_time_of_the_process_and_of_all_cores() {
         let own = std::process::id();
-        let (all, before) = (ticks().unwrap(), processor_time(own).unwrap());
-        let start = std::time::Instant::now();
+        // Around everything else: on a busy Mac, a lot of time can pass between two lines.
+        let (start, first) = new_ticks();
+        let before = processor_time(own).unwrap();
         // Other tests may work at the same time, so there is no upper limit.
         let work = Duration::from_millis(200);
-        while processor_time(own).unwrap().used - before.used < work {
-            assert!(start.elapsed() < Duration::from_secs(60));
-        }
-        let after = processor_time(own).unwrap();
-        assert_eq!(after.started, before.started);
-        // The unit is right: one thread cannot work for longer than the time that has passed.
+        let used = || {
+            let after = processor_time(own).unwrap();
+            assert_eq!(after.started, before.started);
+            after.used - before.used
+        };
+        while used() < work {}
+        // From after the work
+        let all = new_ticks().1.since(first);
+        let used = used();
+        assert!(all >= work / 2, "{all:?}");
+        // The unit is right: one core cannot work for longer than the time that has passed. The
+        // counters of all cores go up in steps.
         let cores = std::thread::available_parallelism().unwrap().get() as u32;
         let most = start.elapsed() * cores;
-        assert!(after.used - before.used <= most, "{after:?}");
-        let all = ticks().unwrap().since(all);
-        assert!(
-            all >= work / 2 && all <= most + Duration::from_millis(100),
-            "{all:?}"
-        );
+        assert!(used <= most, "{used:?} of {most:?}");
+        let step = Duration::from_millis(100) * cores;
+        assert!(all <= most + step, "{all:?} of {most:?}");
 
         assert_eq!(processor_time(u32::MAX), None);
         assert!(pids().contains(&own));

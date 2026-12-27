@@ -48,6 +48,8 @@ struct Script {
     answers: Vec<(String, Reply)>,
     /// Requests with one of these texts in their path wait.
     held: Vec<String>,
+    /// Paths of requests that have waited or still do
+    waited: Vec<String>,
 }
 
 #[derive(Default)]
@@ -64,6 +66,9 @@ impl Shared {
     fn answer(&self, path: &str) -> Reply {
         let is_in_path = |text: &String| path.contains(text.as_str());
         let mut script = self.script();
+        if script.held.iter().any(is_in_path) {
+            script.waited.push(path.to_owned());
+        }
         while script.held.iter().any(is_in_path) {
             let woken = self.changed.wait(script);
             script = woken.unwrap_or_else(PoisonError::into_inner);
@@ -179,6 +184,12 @@ impl Hub {
     /// Requests with this text in their path wait until [`Self::release`].
     pub fn hold(&self, text: &str) {
         self.shared.script().held.push(text.to_owned());
+    }
+
+    /// Whether a request with this text has come and was held
+    pub fn has_held(&self, text: &str) -> bool {
+        let script = self.shared.script();
+        script.waited.iter().any(|path| path.contains(text))
     }
 
     /// Lets only the requests with this text go on.

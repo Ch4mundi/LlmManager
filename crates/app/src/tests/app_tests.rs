@@ -4,7 +4,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use dioxus::prelude::Key;
-use llm_core::control::Occupant;
+use llm_core::control::{Failure, Occupant, Reason};
 use llm_core::registry::{Entry, Registry, Runner};
 use llm_core::results::{self, Results};
 use llm_core::system::Shortage;
@@ -212,10 +212,10 @@ fn pages(language: Language, write: impl Fn(&str, &str)) {
         number: 4,
         of: 10,
     });
-    let done = done(&result(&app, "qwen3.5", 9, 45.0));
+    let ready = done(&result(&app, "qwen3.5", 9, 45.0));
     let running = queue(
         &[
-            (keys[0], Some(done.clone())),
+            (keys[0], Some(ready.clone())),
             (keys[1], None),
             (keys[2], None),
         ],
@@ -241,7 +241,7 @@ fn pages(language: Language, write: impl Fn(&str, &str)) {
     let mut former = in_queue(2, &keys, Some(Progress::Stopping));
     former.in_queue.as_mut().unwrap().pause = Some(Pause::StartsFormer);
     let ended = [
-        (keys[0], Some(done.clone())),
+        (keys[0], Some(ready.clone())),
         (keys[1], Some(failed())),
         (keys[2], Some(asks())),
     ];
@@ -263,6 +263,28 @@ fn pages(language: Language, write: impl Fn(&str, &str)) {
     write("40-summary-other-screen", &html);
     let html = app.change(|mut state| state.screen.set(Screen::Tests));
     write("41-summary", &html);
+    let two = [
+        result(&app, keys[0], 9, 45.0),
+        result(&app, keys[1], 9, 17.4),
+    ];
+    show_results(&mut app, two.to_vec(), 0);
+    let failure = Failure::from(Reason::NotStopped);
+    for (name, outcome) in [
+        ("42-summary-with-compare", Former::Unknown),
+        ("43-summary-not-started-again", Former::NotStarted(failure)),
+    ] {
+        let turns = [
+            (keys[0], Some(done(&two[0]))),
+            (keys[1], Some(done(&two[1]))),
+        ];
+        let mut over = queue(&turns, Some("gemma"));
+        over.outcome = Some(outcome);
+        app.change_tests(|mut tests| tests.queue.set(Some(over)));
+        write(name, &show(&mut app, None));
+    }
+    let html = app.click(texts.compare_tested);
+    write("44-compared-from-the-summary", &html);
+    app.change_tests(|mut tests| tests.is_comparing.set(false));
 
     // Names as long as they get
     let long = TestHome::new();
@@ -869,6 +891,7 @@ fn the_summary_says_who_has_no_result_and_why() {
         for (outcome, words) in [
             (Former::Started, Some((texts.former_started)("gemma"))),
             (Former::LeftAlone, Some((texts.former_left_alone)("gemma"))),
+            (Former::Unknown, Some((texts.former_unknown)("gemma"))),
             (Former::AsBefore, None),
         ] {
             let mut over = queue(&ended, Some("gemma"));
@@ -892,8 +915,62 @@ fn the_summary_says_who_has_no_result_and_why() {
                 None => assert!(!text_of(&summary).ends_with("gemma")),
             }
         }
+        // One result alone cannot be compared.
+        assert!(!html_has_button(&app.html(), texts.compare));
         let html = app.click(texts.close);
         assert!(!html.contains("summary-title"));
+    }
+}
+
+fn html_has_button(html: &str, label: &str) -> bool {
+    let summary = part(html, r#"aria-labelledby="summary-title""#, "</section>");
+    shows(&summary, label)
+}
+
+#[test]
+fn the_summary_leads_to_the_comparison() {
+    let home = home_with_entries();
+    for (language, texts) in LANGUAGES {
+        let mut app = open(&home, language);
+        let keys = ["qwen3.5", "qwen3.8", "qwen4"];
+        let reports: Vec<Report> = (0..)
+            .zip(keys)
+            .map(|(at, key)| result(&app, key, at, 20.0))
+            .collect();
+        show_results(&mut app, reports.clone(), 0);
+        let mut over = queue(
+            &[
+                (keys[0], Some(done(&reports[0]))),
+                (keys[1], Some(failed())),
+                (keys[2], Some(done(&reports[2]))),
+            ],
+            None,
+        );
+        // Not while the tests are running
+        let html = app.change_tests(|mut tests| tests.queue.set(Some(over.clone())));
+        assert!(!html.contains("summary-title"));
+        over.outcome = Some(Former::AsBefore);
+        let html = app.change_tests(|mut tests| {
+            tests.queue.set(Some(over));
+            // Something else was chosen in the meantime.
+            tests.chosen.set(vec![id_of(&reports[1].subject)]);
+        });
+        assert!(html_has_button(&html, texts.compare));
+        let html = app.click(texts.compare_tested);
+        let comparison = part(&html, "comparison", "</thead>");
+        let compares = |key: &str| {
+            let name = &reports[keys.iter().position(|k| *k == key).unwrap()]
+                .subject
+                .name;
+            text_of(&comparison).contains(name.as_str())
+        };
+        assert!(compares("qwen3.5") && compares("qwen4") && !compares("qwen3.8"));
+
+        // Back leads to the summary. A result that was deleted cannot be compared any more.
+        let html = app.click(texts.back);
+        assert!(html_has_button(&html, texts.compare));
+        let html = show_results(&mut app, reports[..2].to_vec(), 0);
+        assert!(!html_has_button(&html, texts.compare));
     }
 }
 

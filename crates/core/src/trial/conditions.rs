@@ -16,8 +16,17 @@ use super::load::{Load, Meter, Work};
 use crate::mac;
 use crate::system::{MUCH_SWAP, Memory, Sample};
 
-/// Swap grows in steps, and less than this makes no difference.
-const MORE_SWAP: u64 = 250_000_000;
+/// How much more swap says that the memory was not enough for the test. The next round number above
+/// what is known to be harmless, because macOS also moves away what nobody uses. Measured in December
+/// 2026 on a Mac with 24 GB:
+///
+/// - Qwen3-VL-8B, 0.8 GB more (2.1 to 2.9 GB): as fast as the day before, within 3 %
+/// - Gemma 4 26B, 3.6 GB more (5.2 to 8.8 GB): nobody knows, because other programs were busy too
+/// - Qwen3.8 27B with about 10 GB of swap, in August: 3.1 in place of 7.85 tokens per second
+///
+/// Nothing is known between 0.8 and 3.6 GB, and nothing about models of 20 GB, which push other
+/// programs out in any case. How much there is altogether counts too, see [`MUCH_SWAP`].
+const MORE_SWAP: u64 = 1_000_000_000;
 
 /// Two cores that work all the time, in percent of one core. Not measured with a model, but chosen
 /// so that it says something: this Mac with an IDE and two browsers that nobody uses is at 70 to 150
@@ -460,6 +469,37 @@ mod tests {
         // It does not grow, but a lot of it slows down the test all the same.
         let much = seen(vec![(with_swap(10 * GB), quiet()); 2]);
         assert_eq!(much.doubts(), [Doubt::MuchSwap(10 * GB)]);
+    }
+
+    /// The numbers of the first four real results, all of December 26, 2026
+    #[test]
+    fn swap_that_changed_nothing_is_no_doubt() {
+        let doubts = |before: u64, most: u64, percent| {
+            let load = Load {
+                percent,
+                busiest: None,
+            };
+            let conditions = Conditions {
+                before: Moment {
+                    swap: Some(before * GB / 100),
+                    ..Moment::default()
+                },
+                most_swap: Some(most * GB / 100),
+                others: Some(load),
+                ..Conditions::default()
+            };
+            let doubts = conditions.doubts().into_iter();
+            let names = doubts.map(|doubt| match doubt {
+                Doubt::MoreSwap { .. } => "more swap",
+                Doubt::Load(_) => "load",
+                _ => "something else",
+            });
+            names.collect::<Vec<_>>()
+        };
+        assert_eq!(doubts(214, 214, 100), [""; 0], "Qwen3.5-9B");
+        assert_eq!(doubts(211, 289, 100), [""; 0], "Qwen3-VL-8B");
+        assert_eq!(doubts(292, 292, 100), [""; 0], "gpt-oss-20b");
+        assert_eq!(doubts(523, 884, 223), ["more swap", "load"], "Gemma 4 26B");
     }
 
     #[test]

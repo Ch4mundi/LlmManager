@@ -5,6 +5,7 @@ use llm_core::i18n::Language;
 
 use crate::downloads::DownloadStatus;
 use crate::find::FindScreen;
+use crate::login::OpenAtLogin;
 use crate::models::ModelsScreen;
 use crate::server::ServerStatus;
 use crate::state::{AppState, Screen};
@@ -130,6 +131,7 @@ fn SettingsScreen() -> Element {
             }
             p { id: "language-hint", class: "hint", {texts.language_hint} }
         }
+        OpenAtLogin {}
     }
 }
 

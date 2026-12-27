@@ -23,6 +23,7 @@ use llm_core::hugging_face::{self, HuggingFace};
 use llm_core::i18n::{Language, Texts};
 use llm_core::llama_server::{self, LlamaServer};
 use llm_core::lm_studio::{self, LmStudio};
+use llm_core::login::Login;
 use llm_core::paths::Paths;
 use llm_core::registry::{Entry, Registry, Runner};
 use llm_core::removal::{self, Running, Trash};
@@ -41,7 +42,7 @@ use crate::server::{Pace, ServerAccess, ServerState};
 use crate::state::AppState;
 use crate::status::MemoryState;
 use crate::tests_state::{TestAccess, TestsState};
-use crate::window::{Order, Window, WindowState};
+use crate::window::{Opening, Order, Window, WindowState};
 use crate::{App, AppProps};
 
 /// The programs that stand in for the real ones
@@ -60,6 +61,13 @@ pub struct Programs {
     pub running: Running,
     /// `None` for a folder `.Trash` in the home folder of the test
     pub trash: Option<Trash>,
+    /// How long LM Studio may go on with a load that was cancelled
+    pub late: Duration,
+    pub opening: Opening,
+    /// The program that runs, for "Open at login". `None` stands for one in the terminal.
+    pub program: Option<PathBuf>,
+    /// The user has switched off the LaunchAgent in System Settings.
+    pub is_switched_off: bool,
 }
 
 /// Moves everything into a folder of the test, like macOS does with the real one.
@@ -143,6 +151,10 @@ impl Default for Programs {
             memory: Memory::new(|| ROOMY),
             running: Running::new(Vec::new),
             trash: None,
+            late: Duration::from_secs(1),
+            opening: Opening::Window,
+            program: None,
+            is_switched_off: false,
         }
     }
 }
@@ -216,7 +228,7 @@ impl TestApp {
             lm_studio::Timing {
                 poll,
                 appear: Duration::from_secs(2),
-                late: Duration::from_secs(1),
+                late: programs.late,
                 ..lm_studio::Timing::default()
             },
         );
@@ -251,12 +263,17 @@ impl TestApp {
                 ..removal::Timing::default()
             },
         };
+        let login = Login::new(paths, programs.program.as_deref(), move |_| {
+            programs.is_switched_off
+        });
         let timing = hugging_face::Timing::default();
         let hugging_face = HuggingFace::new(&programs.hugging_face, timing);
         let orders = Rc::new(RefCell::new(Vec::new()));
         let window = {
             let orders = Rc::clone(&orders);
-            Window::new(move |order| orders.borrow_mut().push(order))
+            Window::new(programs.opening, move |order| {
+                orders.borrow_mut().push(order)
+            })
         };
         // Without the menus, which only macOS itself can show
         let mut dom = VirtualDom::new_with_props(
@@ -266,6 +283,7 @@ impl TestApp {
             },
         )
         .with_root_context(paths.clone())
+        .with_root_context(login)
         .with_root_context(access)
         .with_root_context(hugging_face)
         .with_root_context(programs.downloads)
@@ -684,7 +702,7 @@ fn listeners(changes: Mutations) -> Vec<(String, ElementId)> {
 
 /// Compares whole text nodes, because "Find" is also part of "Finden".
 pub fn shows(html: &str, text: &str) -> bool {
-    html.contains(&format!(">{text}<"))
+    html.contains(&format!(">{}<", text.replace('&', "&#38;")))
 }
 
 /// Fields get their text from a script in the window. A page without one needs it in the HTML.

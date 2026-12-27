@@ -84,6 +84,8 @@ textarea {
 }
 
 .sidebar {
+  /* See .scroll */
+  position: relative;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -460,6 +462,36 @@ fieldset .hint {
   margin: 6px 0 0;
 }
 
+/* Settings */
+
+.login {
+  margin-top: 24px;
+}
+
+.login label {
+  width: fit-content;
+  font-weight: 600;
+}
+
+.login label:has(:disabled) {
+  color: var(--text-soft);
+}
+
+.login p {
+  margin: 6px 0 0;
+  overflow-wrap: anywhere;
+}
+
+/* A whole sentence, unlike the short remarks next to a field */
+.login .wrong {
+  font-size: 14px;
+  font-weight: 400;
+}
+
+.login .button {
+  margin-top: 8px;
+}
+
 /* Models screen: the header stays, the list and the details scroll on their own. */
 
 .content.fixed {
@@ -700,6 +732,8 @@ fieldset .hint {
 }
 
 .scroll {
+  /* Else hidden texts for screen readers further down would make the whole page taller. */
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -1085,7 +1119,8 @@ fieldset .hint {
 }
 
 /* Stop and Cancel are on the right, away from Start. */
-.running .button {
+.running > .button,
+.running > .buttons {
   flex: none;
   margin-left: auto;
 }

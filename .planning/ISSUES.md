@@ -35,6 +35,7 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Impact:** Unknown, probably rare. Quitting and starting again helps
 - **Effort:** Medium
 - **Suggested phase:** 5 (05-02, together with the start without a window, or as soon as it happens again)
+- **Since 05-02:** it did not come back in more than 30 starts, and the cause is still unknown. As a precaution, a timer of macOS wakes the page four times per second until its first drawing. Stays open to watch
 
 ### ISS-015: Context checkpoints may be missing in the estimate
 - **Discovered:** Phase 2 Plan 4 Task 1 (2026-12-24)
@@ -120,16 +121,6 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Quick
 - **Suggested phase:** Future
 
-### ISS-035: Some tests of the code depend on time
-- **Discovered:** Phase 4 Plan 2 (2026-12-26)
-- **Type:** Maintenance
-- **Description:** `a_restarted_app_knows_the_cancelled_load` fails sometimes if four test programs run at once, also before 04-02. `lm_studio_only_opens_for_a_start` failed once in a normal run (LM Studio did not count as closed) and not again in 300 runs alone and 10 full runs. Perhaps another test had got the same port. `quitting_waits_for_a_load_that_was_cancelled` looked the same and was a real bug (ISS-032), so these deserve a look too
-- **Impact:** Low
-- **Effort:** Quick
-- **Suggested phase:** 5 (05-02)
-- **Since 04-03:** `a_check_that_nobody_waits_for_ends` fails too if four test programs run at once, also before 04-03. It should wait for the first request before the next step
-- **Since 05-01:** with four test programs at once, these fail nearly every time, also before 05-01: `a_cancelled_load_that_goes_on_is_unloaded_later`, `a_load_that_never_ends`, `cancelling_a_load`, `the_next_start_waits_for_a_cancelled_load`, `quitting_waits_for_a_load_that_was_cancelled`. All of them are about a cancelled load. `work_is_seen_in_the_time_of_the_process_and_of_all_cores` failed once
-
 ### ISS-036: With large models, swap often keeps the speeds out of the comparison
 - **Discovered:** Phase 4 Plan 3, test by the user (2026-12-26)
 - **Type:** Accuracy
@@ -137,6 +128,7 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Impact:** Medium (the comparison is meant for exactly these models)
 - **Effort:** Quick
 - **Suggested phase:** 5 (05-02), with the results of Qwen3.6 and Qwen4 if they are there
+- **Since 05-02:** the limit is 1 GB, so Qwen3-VL-8B counts and Gemma 4 26B does not. Nothing is known between 0.8 and 3.6 GB. Stays open until there are results of Qwen3.6 and Qwen4
 
 ### ISS-037: Small things on the Tests page
 - **Discovered:** Phase 4 Plan 3 (2026-12-26)
@@ -145,6 +137,7 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Impact:** Low (works correctly, this would enhance)
 - **Effort:** Quick
 - **Suggested phase:** 1 and 2 in 05-02, the rest Future
+- **Since 05-02:** (1) and (2) are done
 
 ### ISS-038: Quitting waits while the own Ollama server starts
 - **Discovered:** Phase 4 Plan 4 (2026-12-26)
@@ -170,7 +163,42 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Quick
 - **Suggested phase:** 5 (05-03, look at it after the first real deletion that stays)
 
+### ISS-041: The load of other programs can be slightly off
+- **Discovered:** Phase 5 Plan 2 (2026-12-27)
+- **Type:** Accuracy
+- **Description:** macOS counts the work of all cores only a few times per second, and its numbers can be up to a second old. In a short measurement, the share of other programs is therefore slightly wrong
+- **Impact:** Low (the limit is two whole cores)
+- **Effort:** Quick
+- **Suggested phase:** Future
+
+### ISS-042: One more test has a limit of a second
+- **Discovered:** Phase 5 Plan 2 (2026-12-27)
+- **Type:** Maintenance
+- **Description:** `no_order_of_clicks_loads_two_models` could fail on a very busy Mac. It has not failed so far
+- **Impact:** Low
+- **Effort:** Quick
+- **Suggested phase:** Future
+
+### ISS-043: The finished program contains paths of the Mac that built it
+- **Discovered:** Phase 5 Plan 1 (2026-12-27)
+- **Type:** Privacy
+- **Description:** The messages of the Rust libraries contain the full path of their source files, and so the name of the home folder. `--remap-path-prefix` would replace it
+- **Impact:** None on this Mac. Matters only if the app is ever passed on
+- **Effort:** Quick
+- **Suggested phase:** Future, before the app is given to anybody
+
 ## Closed Enhancements
+
+### ISS-035: Some tests of the code depend on time
+- **Discovered:** Phase 4 Plan 2 (2026-12-26)
+- **Type:** Maintenance
+- **Description:** `a_restarted_app_knows_the_cancelled_load` fails sometimes if four test programs run at once, also before 04-02. `lm_studio_only_opens_for_a_start` failed once in a normal run (LM Studio did not count as closed) and not again in 300 runs alone and 10 full runs. Perhaps another test had got the same port. `quitting_waits_for_a_load_that_was_cancelled` looked the same and was a real bug (ISS-032), so these deserve a look too
+- **Impact:** Low
+- **Effort:** Quick
+- **Suggested phase:** 5 (05-02)
+- **Since 04-03:** `a_check_that_nobody_waits_for_ends` fails too if four test programs run at once, also before 04-03. It should wait for the first request before the next step
+- **Since 05-01:** with four test programs at once, these fail nearly every time, also before 05-01: `a_cancelled_load_that_goes_on_is_unloaded_later`, `a_load_that_never_ends`, `cancelling_a_load`, `the_next_start_waits_for_a_cancelled_load`, `quitting_waits_for_a_load_that_was_cancelled`. All of them are about a cancelled load. `work_is_seen_in_the_time_of_the_process_and_of_all_cores` failed once
+- **Closed:** 2026-12-27 in 05-02. The app was right in all of them. Most failed because the simulated `lms` did not notice Control-C, the others had limits that were too short. 40 of 40 runs with four processes at once pass
 
 ### ISS-018: macOS adds English items to the Edit menu
 - **Discovered:** Phase 2 Plan 5 Task 2 (2026-12-24)

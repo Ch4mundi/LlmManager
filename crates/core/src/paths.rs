@@ -26,6 +26,8 @@ pub struct Paths {
     pub launch_agents: PathBuf,
     /// The app's own files, the only folder here that belongs to LlmManager
     pub app_support: PathBuf,
+    /// Apps for all users of this Mac
+    pub all_applications: PathBuf,
     /// llama-server from Homebrew. The app only asks it for its help text; `llama-serve` starts it.
     pub llama_server: PathBuf,
     /// The command line tool of Ollama. The app only starts it to delete a model, and only if Ollama
@@ -38,6 +40,7 @@ impl Paths {
     pub fn real() -> Result<Self, NoHomeFolder> {
         match std::env::home_dir() {
             Some(home) if home.is_absolute() => Ok(Self {
+                all_applications: "/Applications".into(),
                 llama_server: "/opt/homebrew/bin/llama-server".into(),
                 ollama: "/usr/local/bin/ollama".into(),
                 ..Self::under(&home)
@@ -57,6 +60,7 @@ impl Paths {
             llm_serve: root.join(".config/llm-serve"),
             launch_agents: root.join("Library/LaunchAgents"),
             app_support: root.join("Library/Application Support/LlmManager"),
+            all_applications: root.join("all-users/Applications"),
             llama_server: root.join("homebrew/bin/llama-server"),
             ollama: root.join("bin/ollama"),
         }
@@ -68,6 +72,20 @@ impl Paths {
             Ok(rest) => Path::new("~").join(rest).display().to_string(),
             Err(_) => path.display().to_string(),
         }
+    }
+
+    /// The folders in which an app stays where it is
+    pub fn applications(&self) -> [PathBuf; 2] {
+        [
+            self.all_applications.clone(),
+            self.home.join("Applications"),
+        ]
+    }
+
+    /// The LaunchAgent with which macOS opens the app after the login. The only file in this folder
+    /// that belongs to LlmManager
+    pub fn login_agent(&self) -> PathBuf {
+        self.launch_agents.join("local.llm-manager.plist")
     }
 
     pub fn settings_file(&self) -> PathBuf {
@@ -167,6 +185,9 @@ mod tests {
             &paths.llm_serve,
             &paths.launch_agents,
             &paths.app_support,
+            &paths.applications()[0],
+            &paths.applications()[1],
+            &paths.login_agent(),
             &paths.llama_server,
             &paths.ollama,
             &paths.settings_file(),

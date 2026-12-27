@@ -20,6 +20,7 @@ mod llama_log;
 pub mod llama_server;
 pub mod lm_studio;
 mod lm_studio_names;
+pub mod login;
 mod mac;
 pub mod measure;
 pub mod memory;

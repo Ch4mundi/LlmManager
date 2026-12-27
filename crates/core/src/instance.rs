@@ -1,5 +1,6 @@
 //! Only one copy of the app for each home folder, whether it was started from the Finder or in the
-//! terminal. A second copy asks the first one to open its window and ends.
+//! terminal. A second copy asks the first one to open its window and ends. Only a copy that was opened
+//! after the login ends without a word, because nobody has asked for a window then.
 //!
 //! A lock decides which copy is the first. macOS frees it however the app ends, so a crash never
 //! locks the user out. The question goes through a socket next to it, which only the same user may
@@ -57,9 +58,20 @@ impl Default for Timing {
     }
 }
 
+/// Why this copy was started
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wish {
+    /// Somebody wants to see the app.
+    Window,
+    /// The app only has to be there.
+    Presence,
+}
+
 pub enum Start {
     /// There is no other copy.
     First(First),
+    /// There is one, and it was left alone.
+    AlreadyThere,
     /// The first copy has opened its window.
     Opened,
     /// The first copy is there but does not react.
@@ -69,7 +81,7 @@ pub enum Start {
 /// Decides whether this copy may go on. Has to come before everything else that the app does.
 ///
 /// Waits for a copy that is just starting, and takes the place of one that is just ending.
-pub fn start(paths: &Paths, timing: Timing) -> io::Result<Start> {
+pub fn start(paths: &Paths, wish: Wish, timing: Timing) -> io::Result<Start> {
     let until = Instant::now() + timing.limit;
     loop {
         if let Some(lock) = lock_file(&paths.instance_lock())? {
@@ -78,6 +90,9 @@ pub fn start(paths: &Paths, timing: Timing) -> io::Result<Start> {
                 timing,
                 _lock: lock,
             }));
+        }
+        if wish == Wish::Presence {
+            return Ok(Start::AlreadyThere);
         }
         match ask(&paths.instance_socket(), timing, until) {
             Ok(IS_OPEN) => return Ok(Start::Opened),

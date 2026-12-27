@@ -2,6 +2,7 @@
 //! what has become of each model.
 
 use dioxus::prelude::*;
+use llm_core::compare::AT_MOST;
 use llm_core::control::Occupant;
 use llm_core::i18n::Language;
 use llm_core::paths::Paths;
@@ -186,6 +187,7 @@ pub fn QueueSummary(near: Place) -> Element {
     let tests = use_context::<TestsState>();
     let queue = tests.queue.read();
     let over = queue.as_ref().filter(|queue| queue.is_over());
+    let tested = over.map_or_else(Vec::new, |queue| tests.compared_after(queue));
 
     rsx! {
         // Always present, so screen readers announce it.
@@ -204,15 +206,28 @@ pub fn QueueSummary(near: Place) -> Element {
                                 {texts.test_without_result}
                             }
                         }
-                        button {
-                            r#type: "button",
-                            class: "button",
-                            tabindex: "0",
-                            onclick: move |_| {
-                                focus(near);
-                                tests.close_summary();
-                            },
-                            {texts.close}
+                        div { class: "buttons",
+                            if (2..=AT_MOST).contains(&tested.len()) {
+                                button {
+                                    r#type: "button",
+                                    class: "button",
+                                    tabindex: "0",
+                                    aria_label: texts.compare_tested,
+                                    // The comparison gets the focus by itself.
+                                    onclick: move |_| tests.compare(tested.clone()),
+                                    {texts.compare}
+                                }
+                            }
+                            button {
+                                r#type: "button",
+                                class: "button",
+                                tabindex: "0",
+                                onclick: move |_| {
+                                    focus(near);
+                                    tests.close_summary();
+                                },
+                                {texts.close}
+                            }
                         }
                     }
                     Turns { turns: queue.turns.clone(), current: None }
@@ -221,6 +236,7 @@ pub fn QueueSummary(near: Place) -> Element {
                             Former::AsBefore => rsx! {},
                             Former::Started => rsx! { p { {(texts.former_started)(&name)} } },
                             Former::LeftAlone => rsx! { p { {(texts.former_left_alone)(&name)} } },
+                            Former::Unknown => rsx! { p { {(texts.former_unknown)(&name)} } },
                             Former::NotStarted(failure) => rsx! {
                                 p { {(texts.former_not_started)(&name)} }
                                 Reason { failure: failure.clone() }

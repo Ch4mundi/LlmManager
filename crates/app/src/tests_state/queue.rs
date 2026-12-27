@@ -209,6 +209,35 @@ impl TestsState {
         self.show_outside();
     }
 
+    /// The rows of the models that have a result from these tests, as far as it is still there
+    pub fn compared_after(self, queue: &Queue) -> Vec<String> {
+        let results = self.results.read();
+        let known: Vec<String> = results
+            .reports
+            .iter()
+            .map(|report| id_of(&report.subject))
+            .collect();
+        let mut ids = Vec::new();
+        for turn in &queue.turns {
+            if let Some(ended) = &turn.ended
+                && let Ending::Done { report, .. } = &ended.tested.ending
+            {
+                let id = id_of(&report.subject);
+                // Two entries can stand for the same settings.
+                if known.contains(&id) && !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+        }
+        ids
+    }
+
+    /// Chooses exactly these rows and shows them next to each other.
+    pub fn compare(mut self, ids: Vec<String>) {
+        self.chosen.set(ids);
+        self.is_comparing.set(true);
+    }
+
     fn begin(mut self, before: Before) {
         if self.server.is_busy() {
             return;

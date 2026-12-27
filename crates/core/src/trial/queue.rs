@@ -94,6 +94,8 @@ pub enum Former {
     Started,
     /// Somebody has started or stopped something in the meantime, and knows better what should run.
     LeftAlone,
+    /// It had to make room, but nobody knows how it was started.
+    Unknown,
     NotStarted(Failure),
 }
 
@@ -222,9 +224,9 @@ impl Control {
     /// Tests all of them like [`Control::test`], one after the other. Whatever happens to one of them,
     /// the next one has its turn.
     ///
-    /// `former` is the model of the app that runs now. If it had to make room, it is started again at
-    /// the end, also after a cancellation, but not if somebody else has started or stopped something in
-    /// the meantime.
+    /// `former` is the model of the app that runs now, if it is known how it is started. If it had to
+    /// make room, it is started again at the end, also after a cancellation, but not if somebody else
+    /// has started or stopped something in the meantime.
     pub fn test_all(
         &self,
         items: &[Item],
@@ -277,16 +279,17 @@ impl Control {
         }
 
         round.look();
-        match former {
-            Some(former) if round.made_room => {
-                if round.touched || cancel.gives_way() {
-                    return Former::LeftAlone;
-                }
-                let agreed = items.iter().flat_map(|item| item.agreed.iter().cloned());
-                self.start_former(former, &agreed.collect::<Vec<Occupant>>(), news)
-            }
-            _ => Former::AsBefore,
+        if !round.made_room {
+            return Former::AsBefore;
         }
+        if round.touched || cancel.gives_way() {
+            return Former::LeftAlone;
+        }
+        let Some(former) = former else {
+            return Former::Unknown;
+        };
+        let agreed = items.iter().flat_map(|item| item.agreed.iter().cloned());
+        self.start_former(former, &agreed.collect::<Vec<Occupant>>(), news)
     }
 
     fn start_former(&self, former: &Entry, agreed: &[Occupant], news: &dyn Fn(News)) -> Former {

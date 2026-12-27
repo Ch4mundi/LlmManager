@@ -444,7 +444,12 @@ fn a_start_that_fails_keeps_the_app_open() {
 /// Otherwise LM Studio would finish the load, and nobody would unload the model.
 #[test]
 fn quitting_waits_for_a_load_that_was_cancelled() {
-    let mut both = Both::new(Language::English);
+    let programs = Programs {
+        // On a busy Mac, a second may not be enough.
+        late: Duration::from_secs(60),
+        ..Programs::default()
+    };
+    let mut both = Both::with_programs(Language::English, programs);
     both.wait_for_sidebar("Stopped");
     both.studio.world().load = Load::Never;
     both.studio.world().cancelled = Cancelled::GoesOn(10);

@@ -33,6 +33,22 @@ pub struct Texts {
     pub language: &'static str,
     pub language_hint: &'static str,
 
+    pub open_at_login: &'static str,
+    pub open_at_login_hint: &'static str,
+    /// Where else it can be switched off
+    pub login_where: &'static str,
+    pub login_switched_off: &'static str,
+    pub login_needs_app: &'static str,
+    /// Take the place of an app.
+    pub login_wrong_folder: fn(&str) -> String,
+    pub login_other_copy: fn(&str) -> String,
+    pub login_app_gone: fn(&str) -> String,
+    pub login_correct: &'static str,
+    /// Take the place of the file.
+    pub login_foreign: fn(&str) -> String,
+    pub login_unreadable: fn(&str) -> String,
+    pub login_not_changed: fn(&str) -> String,
+
     pub about: &'static str,
     pub at_most: &'static str,
     pub at_least: &'static str,
@@ -752,6 +768,9 @@ pub struct Texts {
     pub former_started: fn(&str) -> String,
     pub former_left_alone: fn(&str) -> String,
     pub former_not_started: fn(&str) -> String,
+    pub former_unknown: fn(&str) -> String,
+    /// For screen readers, because the button for the chosen models has the same text
+    pub compare_tested: &'static str,
     pub preparing_tests: &'static str,
     pub former_comes_back: fn(&str) -> String,
     pub low_battery: fn(u8) -> String,
@@ -982,6 +1001,35 @@ pub const DE: Texts = Texts {
 
     language: "Sprache",
     language_hint: "Gilt sofort für die ganze App.",
+
+    open_at_login: "Beim Anmelden öffnen",
+    open_at_login_hint: "Nach dem Anmelden erscheint nur das Symbol in der Menüleiste, kein Fenster. Ein Modell startet dabei nie.",
+    login_where: "macOS zeigt den Eintrag auch in den Systemeinstellungen unter „Allgemein“ → „Anmeldeobjekte & Erweiterungen“.",
+    login_switched_off: "In den Systemeinstellungen ist der Eintrag ausgeschaltet, deshalb öffnet sich nach dem Anmelden nichts. Du kannst ihn dort unter „Allgemein“ → „Anmeldeobjekte & Erweiterungen“ wieder einschalten.",
+    login_needs_app: "Das geht nur mit der installierten App. Gerade läuft LlmManager ohne sie, zum Beispiel aus dem Terminal.",
+    login_wrong_folder: |app| {
+        format!(
+            "Das geht nur, wenn die App im Ordner „Programme“ liegt. Diese Kopie liegt hier: {app}"
+        )
+    },
+    login_other_copy: |app| {
+        format!("Nach dem Anmelden öffnet sich eine andere Kopie der App: {app}")
+    },
+    login_app_gone: |app| {
+        format!("Nach dem Anmelden öffnet sich nichts, weil hier keine App mehr liegt: {app}")
+    },
+    login_correct: "Diese App eintragen",
+    login_foreign: |file| {
+        format!(
+            "Diese Datei ist nicht von LlmManager oder wurde geändert, deshalb bleibt sie, wie sie ist: {file}. Wenn du sie nicht brauchst, lösche sie. Dann kannst du hier wieder wählen."
+        )
+    },
+    login_unreadable: |file| {
+        format!("Diese Datei kann nicht gelesen werden, deshalb bleibt sie, wie sie ist: {file}")
+    },
+    login_not_changed: |file| {
+        format!("Das hat nicht geklappt. Diese Datei konnte nicht geändert werden: {file}")
+    },
 
     about: "etwa",
     at_most: "höchstens",
@@ -2017,6 +2065,12 @@ pub const DE: Texts = Texts {
     former_not_started: |name| {
         format!("{name} lief vor den Tests, lässt sich aber nicht wieder starten.")
     },
+    former_unknown: |name| {
+        format!(
+            "{name} lief vor den Tests und wurde für sie gestoppt. LlmManager weiß nicht, wie es gestartet wurde, und startet es deshalb nicht wieder."
+        )
+    },
+    compare_tested: "Getestete Modelle vergleichen",
     preparing_tests: "Schaut nach, ob etwas im Weg ist",
     former_comes_back: |name| {
         format!("{name} läuft gerade. Es wird für die Tests gestoppt und danach wieder gestartet.")
@@ -2365,6 +2419,29 @@ pub const EN: Texts = Texts {
 
     language: "Language",
     language_hint: "Applies to the whole app right away.",
+
+    open_at_login: "Open at login",
+    open_at_login_hint: "After you log in, only the icon in the menu bar appears, and no window. This never starts a model.",
+    login_where: "macOS also shows this entry in System Settings under General → Login Items & Extensions.",
+    login_switched_off: "This entry is switched off in System Settings, so nothing opens after you log in. You can switch it on again there, under General → Login Items & Extensions.",
+    login_needs_app: "This only works with the installed app. LlmManager is running without it now, for example from the terminal.",
+    login_wrong_folder: |app| {
+        format!(
+            "This only works if the app is in the Applications folder. This copy is here: {app}"
+        )
+    },
+    login_other_copy: |app| format!("After you log in, another copy of the app opens: {app}"),
+    login_app_gone: |app| {
+        format!("After you log in, nothing opens, because there is no app here any more: {app}")
+    },
+    login_correct: "Use this app",
+    login_foreign: |file| {
+        format!(
+            "This file is not from LlmManager or was changed, so it stays as it is: {file}. If you do not need it, delete it. Then you can choose here again."
+        )
+    },
+    login_unreadable: |file| format!("This file cannot be read, so it stays as it is: {file}"),
+    login_not_changed: |file| format!("That did not work. This file could not be changed: {file}"),
 
     about: "about",
     at_most: "at most",
@@ -3352,6 +3429,12 @@ pub const EN: Texts = Texts {
         )
     },
     former_not_started: |name| format!("{name} ran before the tests, but cannot be started again."),
+    former_unknown: |name| {
+        format!(
+            "{name} ran before the tests and was stopped for them. LlmManager does not know how it was started, so it does not start it again."
+        )
+    },
+    compare_tested: "Compare the tested models",
     preparing_tests: "Checks whether something is in the way",
     former_comes_back: |name| {
         format!("{name} is running. It is stopped for the tests and started again afterwards.")

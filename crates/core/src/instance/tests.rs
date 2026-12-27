@@ -30,7 +30,7 @@ fn home() -> (tempfile::TempDir, Paths) {
 }
 
 fn first(paths: &Paths, timing: Timing) -> First {
-    match start(paths, timing).unwrap() {
+    match start(paths, Wish::Window, timing).unwrap() {
         Start::First(first) => first,
         other => panic!("{}", name(&other)),
     }
@@ -39,13 +39,14 @@ fn first(paths: &Paths, timing: Timing) -> First {
 fn name(start: &Start) -> &'static str {
     match start {
         Start::First(_) => "first",
+        Start::AlreadyThere => "already there",
         Start::Opened => "opened",
         Start::Silent => "silent",
     }
 }
 
 fn second(paths: &Paths, timing: Timing) -> &'static str {
-    name(&start(paths, timing).unwrap())
+    name(&start(paths, Wish::Window, timing).unwrap())
 }
 
 /// Opens its window each time, and counts how often.
@@ -76,6 +77,25 @@ fn a_second_copy_opens_the_window_of_the_first() {
 }
 
 #[test]
+fn a_copy_that_was_opened_at_login_leaves_the_first_one_alone() {
+    let (_root, paths) = home();
+    let at_login = || start(&paths, Wish::Presence, PATIENT).unwrap();
+    let one = match at_login() {
+        Start::First(first) => first,
+        other => panic!("{}", name(&other)),
+    };
+    // Also while the first one is still starting, or if it does not react at all.
+    assert_eq!(name(&at_login()), "already there");
+    let opened = listen(&one);
+    assert_eq!(name(&at_login()), "already there");
+    assert_eq!(second(&paths, PATIENT), "opened");
+    // The question of the last one is the only one that has arrived.
+    assert_eq!(opened.load(Ordering::SeqCst), 1);
+    drop(one);
+    assert_eq!(name(&at_login()), "first");
+}
+
+#[test]
 fn only_one_of_many_copies_is_the_first() {
     const COPIES: usize = 8;
     let (_root, paths) = home();
@@ -84,7 +104,7 @@ fn only_one_of_many_copies_is_the_first() {
     let results = thread::scope(|scope| {
         let copy = || {
             at_once.wait();
-            let result = start(&paths, PATIENT).unwrap();
+            let result = start(&paths, Wish::Window, PATIENT).unwrap();
             let count = match &result {
                 Start::First(first) => Some(listen(first)),
                 _ => None,
