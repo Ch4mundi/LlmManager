@@ -184,6 +184,22 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Quick
 - **Suggested phase:** Future, before the app is given to anybody
 
+### ISS-044: The app cannot download the draft model of Splash
+- **Discovered:** Planning of phase 6 (2027-01-01)
+- **Type:** UX
+- **Description:** Splash needs `incoai/Qwen4-35B-A3B-DFlash2` (790 MB) in the cache of Hugging Face. The download engine only writes into the folder of LM Studio, so the app can only say that it is missing. On this Mac it is there
+- **Impact:** Low (works correctly, this would enhance)
+- **Effort:** Medium
+- **Suggested phase:** Future
+
+### ISS-045: Files of Splash are not listed
+- **Discovered:** Planning of phase 6 (2027-01-01)
+- **Type:** UX
+- **Description:** The draft in `~/.cache/huggingface/hub` and the cache of Splash on the SSD (up to 32 GB while it runs) do not appear in the list of models and not in the used space
+- **Impact:** Low (works correctly, this would enhance)
+- **Effort:** Medium
+- **Suggested phase:** Future
+
 ## Closed Enhancements
 
 ### ISS-002: WebKit keeps its own folders outside the app support folder

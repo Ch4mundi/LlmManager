@@ -1,0 +1,69 @@
+# Phase 6 Findings: Splash as a Third Program
+
+Checked on 2027-01-01 with Splash 1.9.3 (Homebrew, `incoai/tap/splash`), by reading its installed source, its help and its documents. No model was loaded for it. Items marked **open** must be checked by the plan that needs them.
+
+## Why Splash, and why as its own program
+- Splash is a server by Inco AI for Apple Silicon (M3 or newer, macOS 26.4 or newer). It drafts several tokens at once with a small second model (DFlash 2) and keeps experts that do not fit on the SSD
+- **The Splash engine inside LM Studio is no way around this phase:** it only supports Qwen3.6-35B-A3B and Qwen3.8-27B and asks for 36 GB of memory (blog of LM Studio, 2026-09-18)
+- The documents report Qwen4 `UD-Q4_K_M` with 57 to 72 tokens per second on a 24 GB **M6**. **There are no numbers for an M5 with 24 GB, and none for `UD-IQ3_XXS`.** llama.cpp reached 33.1 on this Mac (02-04)
+- For 24 GB, the list in `install/suggested-models.tsv` suggests `UD-Q4_K_M` (37 GB to download), for 16 GB `UD-Q2_K_XL`. `UD-IQ3_XXS` is not in it, but it runs, see below
+
+## What is already there
+- The user ran Splash by hand on 2027-01-01, on ports 8001 and 8000, with `UD-IQ3_XXS` from the folder of LM Studio. Both runs got to `ready`. With which flags is not known
+- The draft `incoai/Qwen4-35B-A3B-DFlash2` (790 MB) is in `~/.cache/huggingface/hub`
+- `~/.hermes/profiles/splash` exists: `http://127.0.0.1:8000/v1`, context 65536, at most 16384 tokens per answer, no pictures. The default profile still uses Orion
+
+## Start
+- `splash serve --model <owner/repo[:variant]> --model-dir <file> --port 8000 --max-context 65536`. With `--model-dir`, `--model` is only the name in the API, and Splash does not ask Hugging Face
+- `--model-dir` takes one part of a split GGUF file and finds the others next to it
+- Without `--draft-model`, the draft comes from the cache of Hugging Face. **If it is missing, the start fails; nothing is downloaded**
+- `--served-model-name <alias>` adds a second name. `/v1/models` still names the one from `--model` first, and `splash hermes` takes the first one
+- Splash makes symbolic links to the model files in its own folder and copies nothing. So a deletion in the app really frees the space. The first start reads each file once for its checksum
+- The first start after an update can take up to three minutes, because macOS compiles the GPU programs. So a fixed time limit for a start is wrong; the phases below say whether it goes on
+- The launcher replaces itself with the server (`execve`), so **the process id of launchd is the one of the server**
+
+## State
+- `~/Library/Application Support/Splash/runtime/serve-<port>.json`: `{"pid":…,"phase":…}` with `starting`, `loading`, `warming` (plus `warmup.steps_done` and `steps`), `ready`, `recovering`, `failed` (plus `failure.kind` and `message`)
+- **This file stays after the end.** Both files of 2027-01-01 say `ready`, and both processes are gone. It only counts while somebody holds the lock `serve-<port>.lock`
+- `serve-<port>.lock` has `pid`, `model`, `port` and `host`. Splash itself finds out whether it is held with a shared `flock` that does not wait. The folder does not move with `SPLASH_DATA_DIR`
+- Kinds of a failure: `configuration`, `model`, `device`, `internal`, `port`, `upgrade`, `install`, `stopped`. For too little memory there are also `bound`, `required_bytes`, `budget_bytes` and `plan_context_tokens`
+- `GET /ready`: 200 or 503. `GET /health`: 200 also while nothing can be answered yet. `GET /v1/models`: `owned_by` is `splash`, plus `context_length`. `GET /status`: everything else, for example `memory_actual.current_bytes`, `memory_governor.limit_bytes`, `streamed_experts`, `disk.written_last_day_bytes`
+- Exit codes: 0 stopped, 1 start failed, 2 wrong argument, 69 engine failed for good, 130 and 143 stopped before the server ran
+
+## End
+- SIGTERM: running requests get 5 s, then the engine ends. The documents say to wait 30 s before killing it
+- Splash restarts its engine itself and gives up after six failures in a row. So launchd needs no `KeepAlive`
+
+## launchd, tried with a harmless `sleep` and removed again
+- `launchctl bootstrap gui/<uid> <file>` takes a plist from **any folder**. With `RunAtLoad`, this is the start. Outside of `~/Library/LaunchAgents`, nothing of it comes back after a login
+- A second `bootstrap` with the same label fails with code 5. Call `bootout` first
+- After SIGTERM, `launchctl list <label>` keeps `LastExitStatus` until `bootout`. Afterwards the code is 113
+- `bootout` returns at once, also if the process is still ending. So wait until the lock of Splash is free. `ExitTimeOut` decides when launchd kills it
+
+## Memory
+- By default, Splash takes what the GPU limit allows, minus a margin, and leaves a tenth of the memory free. Experts get what 64K of context leaves over, the rest of them is read from the SSD. **So the formulas of `memory.rs` do not fit:** too little memory makes Splash slower, not impossible
+- The N-gram table (11.5 GB) stays on the SSD, as with llama.cpp
+- **After 10 minutes without a request, Splash frees the memory and keeps running** (`--idle-release`). The next request loads the model again; if the memory is not free within 30 s, it fails with `resource_timeout`. **Open:** the field of `/status` for it (`weights.released` in the source), and how long the loading takes
+- If memory is short, old prompts go to the SSD: at most a quarter of the free space and 32 GB. `--max-cache-disk-writes` limits what is written per day
+
+## hermes
+- `splash hermes` needs a server that is ready. It only writes the section `model` in the profile `splash` (`splash-<port>` for another port than 8000) and starts hermes with it. Comments in this one `config.yaml` get lost. The default profile is not touched
+- **So the app shows the command and never calls hermes itself**, as decided in phase 2
+
+## Places in the code that a third program can slip through
+The compiler only complains about a `match` without the new case. These ask with `matches!` or `if let` and would silently be wrong:
+- `zsh_sync.rs`: `is_kept` and the default both mean "LM Studio". **A Splash entry would vanish from `models.toml` as soon as somebody edits `llm-models.zsh`**
+- `removal/plan.rs`: whether a model is in use
+- `app/src/server.rs`, `server/view.rs`, `server/question.rs`, `models/start.rs`, `models/state.rs`, `models/connection.rs`, `downloads/view.rs`, `menu_bar.rs`
+- `Status::occupants(is_lm_studio: bool)`: two programs fit into a `bool`, three do not
+
+LlmManager 1.0.0 cannot read a list with `runner = "splash"`. It reports an error and leaves the file alone.
+
+## Decisions for the whole phase
+- Port 8000, so that the profile of hermes fits. Only 127.0.0.1
+- Splash belongs to launchd under the label `local.llm-manager.splash`, and quitting the app does not stop it. The plist is in the folder of the app
+- One large model at a time, now with three programs. A Splash that the user started in the terminal is only stopped after a yes
+- `qwen4` with llama.cpp stays in the list, next to the new entry
+- Splash entries do not go into `llm-models.zsh`. `llm-start`, `llm-stop` and `llm-status` get to know the running Splash (agreed on 2027-01-01)
+- Only Qwen4-35B-A3B (`general.architecture` = `qwen4exp`) in this phase
+- Real models are only loaded after the user agrees

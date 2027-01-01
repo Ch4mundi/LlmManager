@@ -17,6 +17,12 @@ zsh scripts. It is hard to see what fits into 24 GB, what is broken, and whether
 - [x] `llm-start`, `llm-stop` and `llm-status` keep working with the same model list (02-03; `llm-start -l` and `llm-status` again on 2026-12-27)
 - [x] Interface switches between German and English without a restart (a test for every screen, and the user)
 
+### v1.1: Splash
+
+- [ ] Starts and stops Qwen4 with Splash from the window and the menu bar, never next to another large model
+- [ ] hermes finishes a task with several tool calls on it, with `splash hermes` and 64K context
+- [ ] The Tests page compares Qwen4 in llama.cpp and in Splash
+
 ## Constraints
 
 - Rust, Dioxus 0.7 desktop, one window plus menu bar icon, macOS on Apple Silicon only
@@ -24,9 +30,15 @@ zsh scripts. It is hard to see what fits into 24 GB, what is broken, and whether
 - Servers bind to 127.0.0.1 only; one large model loaded at a time
 - hermes needs at least 64K context; Orion stays the default for hermes and opencode, the app never changes that
 - No telemetry; the only outside service is Hugging Face, used without an account
+- Splash only gets model files that are already on this Mac, and never downloads anything for the app
 
 ## Out of Scope (v1)
 
 - Starting Ollama models (they are listed and can be deleted)
 - Chat interface, fine-tuning, model conversion
 - Remote servers such as Orion, gated Hugging Face models, other operating systems
+
+## Out of Scope (v1.1)
+
+- Other models than Qwen4-35B-A3B in Splash, MLX models in Splash
+- Installing Splash, or starting it with `llm-start`
