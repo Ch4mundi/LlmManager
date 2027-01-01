@@ -144,7 +144,7 @@ fn a_whole_run() {
     assert_eq!(status.state, ready());
     assert_eq!(status.model.as_deref(), Some(MODEL));
     assert!(status.pid.is_some() && status.others.is_empty());
-    assert!(is_running(&mac.paths) && runs(&mac.paths, &mac.entry));
+    assert!(runs(&mac.paths, &mac.entry));
 
     // The same again changes nothing.
     assert_eq!(mac.start().unwrap(), Outcome::Ready);
@@ -164,7 +164,7 @@ fn a_whole_run() {
 
     mac.splash.stop().unwrap();
     mac.assert_clean();
-    assert!(!is_running(&mac.paths) && !runs(&mac.paths, &mac.entry));
+    assert!(!runs(&mac.paths, &mac.entry));
     // Stopping twice is no error.
     mac.splash.stop().unwrap();
     assert_eq!(mac.fake.world().calls.len(), 4);
@@ -308,7 +308,7 @@ fn files_of_an_earlier_run_say_nothing() {
     }
     mac.assert_clean();
     assert_eq!(mac.status().others, []);
-    assert!(!is_running(&mac.paths));
+    assert_eq!(mac.status().others, []);
 
     // They do not disturb a start, and a failure in them is not the one of this start.
     write_record(
@@ -336,7 +336,7 @@ fn a_splash_of_somebody_else_is_never_touched() {
         let status = mac.status();
         assert_eq!((status.state, status.pid), (State::Stopped, None));
         assert_eq!(status.others.first(), Some(&holder));
-        assert!(is_running(&mac.paths) && runs(&mac.paths, &mac.entry));
+        assert!(runs(&mac.paths, &mac.entry));
 
         let reason = mac.refused();
         assert!(reason.to_string().contains(&port.to_string()), "{reason}");

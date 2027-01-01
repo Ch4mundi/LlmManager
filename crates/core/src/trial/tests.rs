@@ -9,13 +9,14 @@ use serde_json::json;
 
 use super::*;
 use crate::fake_chat::{Closed, Dialect, FakeChat, Say, Script, Step, good_answer};
-use crate::fake_launchd::Run as Started;
+use crate::fake_launchd::{Run as Started, free_port};
 use crate::fake_lm_studio::{FakeLmStudio, FakeModel};
 use crate::fake_splash::FakeSplash;
 use crate::llama_server::tests::Mac;
 use crate::lm_studio::{self, LmStudio};
 use crate::model::{ModelFile, Source, Status};
 use crate::registry::Registry;
+use crate::splash::{self, Splash};
 use crate::system::{Memory, Sample, Swap};
 
 mod queue;
@@ -125,7 +126,13 @@ impl Desk {
         let source = Memory::new(move || *sample.lock().unwrap());
         let server = mac.server.clone();
         let paths = mac.paths.clone();
-        let control = Control::new(paths, server, lm_studio, studio.ollama_port, source);
+        let splash = Splash::new(
+            paths.clone(),
+            mac.fake.launchctl.clone(),
+            free_port(),
+            splash::Timing::default(),
+        );
+        let control = Control::new(paths, server, lm_studio, splash, studio.ollama_port, source);
 
         let chat = FakeChat::new(respond);
         let entry = match dialect {

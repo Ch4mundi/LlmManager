@@ -1,4 +1,5 @@
-//! The one place that knows every program that can hold a model: llama-server, LM Studio and Ollama.
+//! The one place that knows every program that can hold a model: llama-server, LM Studio, Splash and
+//! Ollama.
 //!
 //! Two large models do not fit into the memory of this Mac, so every start and stop goes through
 //! [`Control`]. Whatever the app or `llm-start` has loaded is replaced by the next start. Everything
@@ -23,7 +24,7 @@ use crate::memory::Estimate;
 use crate::model::Model;
 use crate::paths::Paths;
 use crate::registry::{Edit, Entry, Registry, Runner};
-use crate::splash;
+use crate::splash::{self, Holder, Splash};
 use crate::system::{self, Leaving, Memory, Shortage};
 use crate::zsh_sync::{self, Saved, SyncError};
 
@@ -286,6 +287,8 @@ pub enum Occupant {
     LmStudio(Instance),
     /// Never stopped by the app. A yes means to start in spite of it.
     Ollama(InOllama),
+    /// Started in the terminal, on whatever port. A start ends it after a yes.
+    Splash(Holder),
     /// Another program on the port of llama-server, maybe with a model. Never stopped either.
     OtherProgram,
     /// The program runs, but it does not say what is loaded.
@@ -299,6 +302,7 @@ pub enum Occupant {
 pub enum Program {
     LmStudio,
     Ollama,
+    Splash,
 }
 
 impl Program {
@@ -307,6 +311,7 @@ impl Program {
         match self {
             Self::LmStudio => "LM Studio",
             Self::Ollama => "Ollama",
+            Self::Splash => "Splash",
         }
     }
 }
@@ -326,7 +331,7 @@ impl Occupant {
     }
 }
 
-/// What the programs other than llama-server have loaded
+/// What LM Studio and Ollama have loaded
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Others {
     pub lm_studio: lm_studio::State,
@@ -378,19 +383,35 @@ pub(crate) fn is_minor(is_embedding: bool, size_bytes: Option<u64>) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Status {
     pub llama: Result<llama_server::Status, Failure>,
+    pub splash: Result<splash::Status, Failure>,
     pub others: Others,
+}
+
+/// Every Splash that the app has not started. One that does not say who it is cannot be ended.
+fn foreign_splash(status: &splash::Status) -> Vec<Occupant> {
+    let others = status.others.iter().cloned();
+    let occupants = others.map(|other| match other.pid {
+        Some(_) => Occupant::Splash(other),
+        None => Occupant::Unclear(Program::Splash),
+    });
+    occupants.collect()
 }
 
 impl Status {
     /// What a start with this runner must neither touch nor ignore without the user's yes.
-    pub fn occupants(&self, is_lm_studio: bool) -> Vec<Occupant> {
+    pub fn occupants(&self, runner: &Runner) -> Vec<Occupant> {
         let mut occupants = self.others.occupants();
-        if is_lm_studio {
-            if !matches!(self.others.lm_studio, lm_studio::State::Running { .. }) {
-                // No question: the start itself fails and says why.
-                occupants.retain(|occupant| *occupant != Occupant::Unclear(Program::LmStudio));
-            }
-            // llama-server could not start at all on a port that is taken.
+        if let Ok(splash) = &self.splash {
+            occupants.extend(foreign_splash(splash));
+        }
+        if matches!(runner, Runner::LmStudio { .. })
+            && !matches!(self.others.lm_studio, lm_studio::State::Running { .. })
+        {
+            // No question: the start itself fails and says why.
+            occupants.retain(|occupant| *occupant != Occupant::Unclear(Program::LmStudio));
+        }
+        // llama-server could not start at all on a port that is taken.
+        if !matches!(runner, Runner::LlamaCpp { .. }) {
             let is_other =
                 |status: &llama_server::Status| status.state == llama_server::State::Other;
             if self.llama.as_ref().is_ok_and(is_other) {
@@ -405,8 +426,13 @@ impl Status {
         let is_ended = |status: &llama_server::Status| {
             status.pid.is_some() && status.state != llama_server::State::Other
         };
+        // Also right if Splash has put its model aside: then nothing of it is wired.
+        let is_splash_ended = |status: &splash::Status| {
+            status.pid.is_some() || status.others.iter().any(|other| other.pid.is_some())
+        };
         let mut leaving = Leaving {
-            llama_server: self.llama.as_ref().is_ok_and(is_ended),
+            server: self.llama.as_ref().is_ok_and(is_ended)
+                || self.splash.as_ref().is_ok_and(is_splash_ended),
             ..Leaving::default()
         };
         if let lm_studio::State::Running { loaded, .. } = &self.others.lm_studio {
@@ -456,12 +482,19 @@ pub enum Target {
         instance: Instance,
         agreed: bool,
     },
+    /// The one of the app
+    Splash,
+    /// Started in the terminal. `agreed`: the user wants to end it.
+    OtherSplash {
+        holder: Holder,
+        agreed: bool,
+    },
 }
 
-/// What [`Control::unload_all`] has done in LM Studio.
+/// What [`Control::make_room`] has done in LM Studio and Splash.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Room {
-    /// Nothing large was loaded.
+    /// Nothing had to go.
     WasThere,
     Made,
     /// Something has appeared that the user has not agreed to unload.
@@ -478,6 +511,7 @@ pub(crate) struct Started {
 pub(crate) enum Undo {
     LlamaServer(Running),
     LmStudio { identifier: String, key: String },
+    Splash { pid: u32 },
 }
 
 impl From<Outcome> for Started {
@@ -494,6 +528,7 @@ pub struct Control {
     paths: Paths,
     llama: LlamaServer,
     lm_studio: LmStudio,
+    splash: Splash,
     ollama_port: u16,
     memory: Memory,
 }
@@ -505,6 +540,7 @@ impl Control {
         paths: Paths,
         llama: LlamaServer,
         lm_studio: LmStudio,
+        splash: Splash,
         ollama_port: u16,
         memory: Memory,
     ) -> Self {
@@ -514,6 +550,7 @@ impl Control {
             paths,
             llama,
             lm_studio,
+            splash,
             ollama_port,
             memory,
         }
@@ -547,6 +584,10 @@ impl Control {
         &self.lm_studio
     }
 
+    pub(crate) fn splash(&self) -> &Splash {
+        &self.splash
+    }
+
     /// Fills in the names of MLX models that only LM Studio knows. Asks LM Studio if it runs, and
     /// never opens it. Without it, the names from the last time count.
     pub fn name_models(&self, models: &mut [Model]) {
@@ -557,6 +598,7 @@ impl Control {
     pub fn status(&self) -> Status {
         Status {
             llama: self.llama_status(),
+            splash: self.splash_status(),
             others: self.others(),
         }
     }
@@ -565,6 +607,12 @@ impl Control {
     /// should not be asked every other second.
     pub fn llama_status(&self) -> Result<llama_server::Status, Failure> {
         self.llama.status()
+    }
+
+    /// Can be asked as often as llama-server: it reads two small files, and Splash does not log the
+    /// question whether it is ready.
+    pub fn splash_status(&self) -> Result<splash::Status, Failure> {
+        self.splash.status()
     }
 
     pub fn others(&self) -> Others {
@@ -598,7 +646,7 @@ impl Control {
     }
 
     /// Starts the model of the entry and waits until it is ready. Whatever the app or `llm-start`
-    /// has loaded before is stopped first, in both runners.
+    /// has loaded before is stopped first, in every program.
     ///
     /// `agreed` is what the user has said yes to. If there is anything else, nothing happens and
     /// the result is [`Outcome::Asks`]. After an error or a cancellation nothing is left loaded.
@@ -644,6 +692,7 @@ impl Control {
                 }
                 _ => Ok(()),
             },
+            Undo::Splash { pid } => self.splash.take_back(*pid),
         }
     }
 
@@ -683,7 +732,9 @@ impl Control {
                 };
                 self.start_lm_studio(&mut lock, plan, wanted, agreed, cancel, progress)
             }
-            Runner::Splash { .. } => Err(Reason::from(splash::Problem::NotYet).into()),
+            Runner::Splash { .. } => {
+                self.start_splash(&mut lock, plan, again, agreed, cancel, progress)
+            }
         }
     }
 
@@ -703,6 +754,7 @@ impl Control {
         };
         let status = Status {
             llama: Ok(llama),
+            splash: Ok(self.splash.status()?),
             others: self.others(),
         };
         if let Some(outcome) = self.not_agreed(&status, plan, agreed) {
@@ -711,7 +763,7 @@ impl Control {
         if self.wait_for_late_load(lock, cancel, progress)? {
             return Ok(Outcome::Cancelled.into());
         }
-        match self.unload_all(agreed, progress)? {
+        match self.make_room(agreed, progress)? {
             Room::Asks(occupants) => return Ok(Outcome::Asks(occupants).into()),
             Room::Made => self.wait_for_memory(),
             Room::WasThere => {}
@@ -739,6 +791,7 @@ impl Control {
         let status = || {
             Ok::<_, Failure>(Status {
                 llama: Ok(self.llama.status_or_stopped()?),
+                splash: Ok(self.splash.status()?),
                 others: self.others(),
             })
         };
@@ -770,24 +823,8 @@ impl Control {
             return Ok(Outcome::Cancelled.into());
         }
 
-        let room = self.unload_all(agreed, progress)?;
-        if let Room::Asks(occupants) = room {
-            return Ok(Outcome::Asks(occupants).into());
-        }
-        // Not the state from above: `llm-start` may have been used in the meantime.
-        let llama = self.llama.status_or_stopped()?;
-        let llama_runs = llama.pid.is_some() || llama.state == llama_server::State::Crashed;
-        if llama_runs {
-            progress(Phase::StoppingOther);
-            if self.llama.end()? == Stopped::Replaced {
-                return Ok(Outcome::TakenOver.into());
-            }
-        }
-        if llama_runs || room == Room::Made {
-            self.wait_for_memory();
-        }
-        if cancel.is_cancelled() {
-            return Ok(Outcome::Cancelled.into());
+        if let Some(outcome) = self.end_everything(agreed, cancel, progress)? {
+            return Ok(outcome.into());
         }
 
         let keeps_lock = lock.for_child().map_err(system)?;
@@ -803,8 +840,70 @@ impl Control {
         Ok(Started { outcome, undo })
     }
 
-    /// Stops what the window shows. Never stops another program, and nothing in LM Studio that
-    /// the app has not loaded without a yes.
+    fn start_splash(
+        &self,
+        lock: &mut Lock,
+        plan: Plan,
+        again: bool,
+        agreed: &[Occupant],
+        cancel: &Cancel,
+        progress: &dyn Fn(Phase),
+    ) -> Result<Started, Failure> {
+        // Everything that can be checked comes first, while the old model is still running.
+        let entry = plan.entry;
+        let Some(splash) = self.splash.check(entry, again)? else {
+            return Ok(Outcome::Ready.into());
+        };
+        let status = Status {
+            llama: Ok(self.llama.status_or_stopped()?),
+            splash: Ok(splash),
+            others: self.others(),
+        };
+        if let Some(outcome) = self.not_agreed(&status, plan, agreed) {
+            return Ok(outcome.into());
+        }
+        if self.wait_for_late_load(lock, cancel, progress)? {
+            return Ok(Outcome::Cancelled.into());
+        }
+        if let Some(outcome) = self.end_everything(agreed, cancel, progress)? {
+            return Ok(outcome.into());
+        }
+        let (outcome, pid) = self.splash.start_checked(entry, cancel, progress)?;
+        Ok(Started {
+            outcome,
+            undo: pid.map(|pid| Undo::Splash { pid }),
+        })
+    }
+
+    /// Ends every large model, also in llama-server, for a start in another program. Says why the
+    /// start must not go on.
+    fn end_everything(
+        &self,
+        agreed: &[Occupant],
+        cancel: &Cancel,
+        progress: &dyn Fn(Phase),
+    ) -> Result<Option<Outcome>, Failure> {
+        let room = self.make_room(agreed, progress)?;
+        if let Room::Asks(occupants) = room {
+            return Ok(Some(Outcome::Asks(occupants)));
+        }
+        // Not the state from before: `llm-start` may have been used in the meantime.
+        let llama = self.llama.status_or_stopped()?;
+        let llama_runs = llama.pid.is_some() || llama.state == llama_server::State::Crashed;
+        if llama_runs {
+            progress(Phase::StoppingOther);
+            if self.llama.end()? == Stopped::Replaced {
+                return Ok(Some(Outcome::TakenOver));
+            }
+        }
+        if llama_runs || room == Room::Made {
+            self.wait_for_memory();
+        }
+        Ok(cancel.is_cancelled().then_some(Outcome::Cancelled))
+    }
+
+    /// Stops what the window shows. Never stops another program, and nothing in LM Studio or Splash
+    /// that the app has not loaded without a yes.
     pub fn stop(&self, target: &Target) -> Result<Outcome, Failure> {
         let _lock = self.lock()?;
         match target {
@@ -816,6 +915,13 @@ impl Control {
                     return Ok(Outcome::Asks(vec![Occupant::LmStudio(instance.clone())]));
                 }
                 self.lm_studio.unload(instance)?;
+            }
+            Target::Splash => self.splash.end()?,
+            Target::OtherSplash { holder, agreed } => {
+                if !agreed {
+                    return Ok(Outcome::Asks(vec![Occupant::Splash(holder.clone())]));
+                }
+                self.splash.end_other(holder)?;
             }
         }
         Ok(Outcome::Stopped)
@@ -879,6 +985,41 @@ impl Control {
         }
     }
 
+    /// Ends everything in LM Studio and Splash, but of the models of others only what the user has
+    /// agreed to. If there is a new one, nothing is ended.
+    fn make_room(&self, agreed: &[Occupant], progress: &dyn Fn(Phase)) -> Result<Room, Failure> {
+        let is_agreed = |occupant: &Occupant| agreed.iter().any(|other| other.is_same(occupant));
+        let foreign = foreign_splash(&self.splash.status()?);
+        if !foreign.iter().all(is_agreed) {
+            return Ok(Room::Asks(foreign));
+        }
+        let mut room = self.unload_all(agreed, progress)?;
+        if matches!(room, Room::Asks(_)) {
+            return Ok(room);
+        }
+        // Again, because LM Studio can take a while.
+        let status = self.splash.status()?;
+        let foreign = foreign_splash(&status);
+        if !foreign.iter().all(is_agreed) {
+            return Ok(Room::Asks(foreign));
+        }
+        if status.pid.is_some() || !foreign.is_empty() {
+            progress(Phase::StoppingOther);
+            room = Room::Made;
+        }
+        for other in &status.others {
+            self.splash.end_other(other)?;
+        }
+        // Also if it has crashed: launchd still knows it then.
+        self.splash.end()?;
+        // Something in the terminal can start it again at once. That one would be next to the new model.
+        let foreign = foreign_splash(&self.splash.status()?);
+        if !foreign.iter().all(is_agreed) {
+            return Ok(Room::Asks(foreign));
+        }
+        Ok(room)
+    }
+
     /// Unloads everything large in LM Studio, but of the models of others only what the user has
     /// agreed to. If there is a new one, nothing is unloaded.
     fn unload_all(&self, agreed: &[Occupant], progress: &dyn Fn(Phase)) -> Result<Room, Failure> {
@@ -920,24 +1061,23 @@ impl Control {
         plan: Plan,
         agreed: &[Occupant],
     ) -> Option<Outcome> {
-        let (is_lm_studio, is_loaded) = match &plan.entry.runner {
-            Runner::LlamaCpp { .. } | Runner::Splash { .. } => (false, false),
+        let is_loaded = match &plan.entry.runner {
+            Runner::LlamaCpp { .. } | Runner::Splash { .. } => false,
             Runner::LmStudio { lms_key } => {
                 let wanted = Wanted {
                     key: lms_key,
                     identifier: &plan.entry.model_name(),
                     context: plan.entry.context,
                 };
-                let is_loaded = match &status.others.lm_studio {
+                match &status.others.lm_studio {
                     lm_studio::State::Running { loaded, .. } => {
                         loaded.iter().any(|instance| wanted.is(instance))
                     }
                     _ => false,
-                };
-                (true, is_loaded)
+                }
             }
         };
-        let mut occupants = status.occupants(is_lm_studio);
+        let mut occupants = status.occupants(&plan.entry.runner);
         // A model that is there already needs no room.
         if !is_loaded {
             let sample = self.memory.sample();
@@ -1102,8 +1242,9 @@ mod tests {
     struct Desk {
         mac: Mac,
         studio: FakeLmStudio,
+        splash: FakeSplash,
         control: Control,
-        /// Of both programs together
+        /// Of all programs together
         journal: Journal,
         /// Says nothing unless a test wants it to.
         memory: Arc<Mutex<Sample>>,
@@ -1146,8 +1287,31 @@ mod tests {
                 move || *memory.lock().unwrap()
             });
             let paths = mac.paths.clone();
-            let control = Control::new(paths, server, lm_studio, studio.ollama_port, source);
+            let splash =
+                FakeSplash::install(&paths.home, &paths.splash_runtime(), &paths.splash_log());
+            splash.world().set_journal(journal.clone());
+            fs::create_dir_all(paths.splash.parent().unwrap()).unwrap();
+            fs::write(&paths.splash, "#!/bin/sh\n").unwrap();
+            let server_of_app = Splash::new(
+                paths.clone(),
+                splash.launchctl.clone(),
+                splash.port,
+                splash::Timing {
+                    poll: Duration::from_millis(5),
+                    stop_poll: Duration::from_millis(5),
+                    ..splash::Timing::default()
+                },
+            );
+            let control = Control::new(
+                paths,
+                server,
+                lm_studio,
+                server_of_app,
+                studio.ollama_port,
+                source,
+            );
             Self {
+                splash,
                 mac,
                 studio,
                 control,
@@ -1167,6 +1331,29 @@ mod tests {
 
         fn gguf(&self, key: &str) -> Entry {
             self.mac.entry(key).clone()
+        }
+
+        /// The file of `big`, but for Splash
+        fn in_splash(&self) -> Entry {
+            let big = self.gguf("big");
+            Entry {
+                key: "in-splash".to_owned(),
+                runner: Runner::Splash {
+                    file: big.runner.file().unwrap().to_owned(),
+                },
+                alias: "in-splash".to_owned(),
+                extra_flags: Vec::new(),
+                ..big
+            }
+        }
+
+        /// What runs, in whatever program
+        fn running(&self) -> Vec<String> {
+            let llama = self.mac.running();
+            let in_splash = self.splash.world().running.is_some();
+            let splash = in_splash.then(|| "in-splash".to_owned());
+            let all = llama.into_iter().chain(self.loaded()).chain(splash);
+            all.collect()
         }
 
         fn journal(&self) -> Vec<String> {
@@ -1234,6 +1421,7 @@ mod tests {
         let names = occupants.iter().map(|occupant| match occupant {
             Occupant::LmStudio(instance) => instance.identifier.as_deref().unwrap(),
             Occupant::Ollama(model) => &model.name,
+            Occupant::Splash(_) => "Splash",
             Occupant::OtherProgram => "other",
             Occupant::Unclear(program) => program.name(),
             Occupant::OtherApps(_) => "apps",
@@ -1362,7 +1550,7 @@ mod tests {
         desk.by_user("maker/gpt", "mine");
         desk.by_user("nomic", "nomic");
         let expected = Leaving {
-            llama_server: true,
+            server: true,
             lm_studio: 12 * GB,
             staying: 84_000_000,
         };
@@ -1598,22 +1786,230 @@ mod tests {
     }
 
     #[test]
-    fn a_model_for_splash_is_refused_and_stops_nothing() {
+    fn splash_changes_places_with_both_others() {
+        let desk = Desk::new();
+        let (big, gemma, splash) = (desk.gguf("big"), mlx("gemma", 65_536), desk.in_splash());
+        let name = |entry: &Entry| match entry.runner {
+            Runner::LmStudio { .. } => entry.model_name(),
+            _ => entry.key.clone(),
+        };
+        // Every change between two of them, in both directions, and each of them once more
+        let order = [
+            &splash, &big, &splash, &gemma, &splash, &splash, &gemma, &big, &big, &gemma, &splash,
+        ];
+        for entry in order {
+            assert_eq!(desk.start(entry), ready(), "{}", entry.key);
+            assert_eq!(desk.running(), [name(entry)]);
+            desk.assert_one_at_a_time();
+        }
+        // The one that runs already was not started again.
+        let starts = desk
+            .journal()
+            .into_iter()
+            .filter(|line| line.starts_with("+ splash"));
+        assert_eq!(starts.count(), 4);
+
+        // Except after a change of its settings
+        let cancel = Cancel::default();
+        let again = desk.control.restart(&splash, &[], &cancel, &|_| {});
+        assert_eq!(again, ready());
+        desk.assert_one_at_a_time();
+        let starts = desk
+            .journal()
+            .into_iter()
+            .filter(|line| line.starts_with("+ splash"));
+        assert_eq!(starts.count(), 5);
+
+        assert_eq!(desk.control.stop(&Target::Splash), Ok(Outcome::Stopped));
+        assert_eq!(desk.running(), [""; 0]);
+        assert_eq!(desk.control.stop(&Target::Splash), Ok(Outcome::Stopped));
+    }
+
+    #[test]
+    fn a_splash_of_the_user_is_only_ended_after_a_yes() {
+        let other_port = crate::fake_launchd::free_port();
+        for (number, is_usual_port) in (0..3).flat_map(|n| [(n, true), (n, false)]) {
+            let desk = Desk::new();
+            let entries = [desk.gguf("big"), mlx("gemma", 65_536), desk.in_splash()];
+            let (entry, other) = (&entries[number], &entries[(number + 1) % 2]);
+            let usual = desk.splash.port;
+            let port = if is_usual_port { usual } else { other_port };
+            let foreign = desk.splash.in_terminal(port, Duration::ZERO);
+            let occupants = desk.asks(entry);
+            assert_eq!(names(&occupants), ["Splash"]);
+            let Occupant::Splash(holder) = &occupants[0] else {
+                panic!();
+            };
+            assert_eq!(holder.port, port);
+            assert!(foreign.is_there());
+
+            assert_eq!(desk.start_after(entry, &occupants), ready());
+            assert!(!foreign.is_there());
+            desk.assert_one_at_a_time();
+
+            // A yes counts once, not for the next one.
+            let next = desk.splash.in_terminal(other_port, Duration::ZERO);
+            let running = desk.running();
+            let outcome = desk.start_after(other, &occupants).unwrap();
+            assert!(matches!(outcome, Outcome::Asks(_)), "{outcome:?}");
+            assert!(next.is_there());
+            assert_eq!(desk.running(), running);
+        }
+    }
+
+    #[test]
+    fn a_splash_of_the_user_can_end_before_the_yes() {
+        let desk = Desk::new();
+        let foreign = desk.splash.in_terminal(desk.splash.port, Duration::ZERO);
+        let occupants = desk.asks(&desk.in_splash());
+        foreign.end();
+        assert_eq!(desk.start_after(&desk.in_splash(), &occupants), ready());
+        assert_eq!(desk.running(), ["in-splash"]);
+
+        // The stop button of the window
+        desk.control.stop(&Target::Splash).unwrap();
+        let foreign = desk
+            .splash
+            .in_terminal(desk.splash.port, Duration::from_millis(30));
+        let holder = desk.control.splash_status().unwrap().others.remove(0);
+        let target = |agreed| Target::OtherSplash {
+            holder: holder.clone(),
+            agreed,
+        };
+        let asked = desk.control.stop(&target(false)).unwrap();
+        assert_eq!(asked, Outcome::Asks(vec![Occupant::Splash(holder.clone())]));
+        assert!(foreign.is_there());
+        assert_eq!(desk.control.stop(&target(true)), Ok(Outcome::Stopped));
+        assert!(!foreign.is_there());
+        // Another one has the place now.
+        let foreign = desk.splash.in_terminal(desk.splash.port, Duration::ZERO);
+        desk.control.stop(&target(true)).unwrap();
+        thread::sleep(Duration::from_millis(20));
+        assert!(foreign.is_there());
+    }
+
+    #[test]
+    fn a_splash_that_does_not_end_keeps_the_others_out() {
+        let desk = Desk::new();
+        let timing = splash::Timing {
+            stop: Duration::from_millis(50),
+            stop_poll: Duration::from_millis(5),
+            ..splash::Timing::default()
+        };
+        let launchctl = desk.splash.launchctl.clone();
+        let paths = desk.control.paths.clone();
+        let control = Control {
+            splash: Splash::new(paths, launchctl, desk.splash.port, timing),
+            ..desk.control.clone()
+        };
+        let foreign = desk
+            .splash
+            .in_terminal(desk.splash.port, Duration::from_secs(5));
+        let agreed: Vec<Occupant> = foreign_splash(&control.splash_status().unwrap());
+        for entry in [desk.gguf("big"), mlx("gemma", 65_536), desk.in_splash()] {
+            let result = control.start(&entry, &agreed, &Cancel::default(), &|_| {});
+            assert_eq!(result.unwrap_err().reason, Reason::NotStopped);
+            assert_eq!(desk.running(), [""; 0]);
+            assert!(foreign.is_there());
+        }
+        drop(foreign);
+    }
+
+    #[test]
+    fn a_start_in_splash_can_be_cancelled_at_any_time() {
+        let phases = Mutex::new(Vec::new());
         let desk = Desk::new();
         desk.start(&desk.gguf("big")).unwrap();
-        let big = desk.gguf("big");
-        let entry = Entry {
-            key: "in-splash".to_owned(),
-            runner: Runner::Splash {
-                file: big.runner.file().unwrap().to_owned(),
-            },
-            ..big
-        };
-        let expected = Reason::Splash(splash::Problem::NotYet);
-        assert_eq!(desk.start(&entry).unwrap_err().reason, expected);
-        assert_eq!(desk.mac.running().as_deref(), Some("big"));
+        let note = |phase| phases.lock().unwrap().push(phase);
+        let splash = desk.in_splash();
+        let outcome = desk.control.start(&splash, &[], &Cancel::default(), &note);
+        assert_eq!(outcome, ready());
+        let phases = phases.into_inner().unwrap();
+        assert!(phases.contains(&Phase::StoppingOther) && phases.contains(&Phase::Loading));
 
-        // It can be added and removed, but not while a Splash runs it.
+        for (at, phase) in phases.iter().enumerate() {
+            let desk = Desk::new();
+            desk.start(&desk.gguf("big")).unwrap();
+            let cancel = Cancel::default();
+            let count = std::cell::Cell::new(0);
+            let outcome = desk.control.start(&desk.in_splash(), &[], &cancel, &|_| {
+                if count.replace(count.get() + 1) == at {
+                    cancel.cancel();
+                }
+            });
+            assert_eq!(outcome, Ok(Outcome::Cancelled), "{phase:?}");
+            assert_eq!(desk.running(), [""; 0]);
+            desk.assert_one_at_a_time();
+        }
+    }
+
+    #[test]
+    fn a_crash_of_splash_leaves_nothing_and_blocks_nobody() {
+        use crate::fake_splash::Step;
+        let desk = Desk::new();
+        desk.start(&mlx("gemma", 65_536)).unwrap();
+        let good = std::mem::take(&mut desk.splash.world().steps);
+        desk.splash.world().steps = vec![Step::phase("loading"), Step::Ends(9)];
+        assert!(desk.start(&desk.in_splash()).is_err());
+        assert_eq!(desk.running(), [""; 0]);
+        assert_eq!(desk.start(&desk.gguf("big")), ready());
+
+        // It crashes later, and launchd still knows it.
+        desk.splash.world().steps = good;
+        desk.start(&desk.in_splash()).unwrap();
+        desk.splash.world().end(6);
+        assert_eq!(desk.start(&desk.gguf("big")), ready());
+        assert!(!desk.splash.world().is_known);
+        desk.assert_one_at_a_time();
+    }
+
+    #[test]
+    fn a_start_in_splash_can_be_taken_back() {
+        let desk = Desk::new();
+        let entry = desk.in_splash();
+        let start = || {
+            let started = desk
+                .control
+                .start_to_undo((&entry).into(), &[], &Cancel::default(), &|_| {})
+                .unwrap();
+            (started.outcome, started.undo)
+        };
+        let (Outcome::Ready, Some(undo)) = start() else {
+            panic!("not started");
+        };
+        // It was there already, so there is nothing to take back.
+        assert!(matches!(start(), (Outcome::Ready, None)));
+        desk.control.take_back(&undo).unwrap();
+        assert_eq!(desk.running(), [""; 0]);
+        // Somebody has started another one since.
+        start();
+        desk.control.take_back(&undo).unwrap();
+        assert_eq!(desk.running(), ["in-splash"]);
+    }
+
+    #[test]
+    fn the_memory_of_splash_becomes_free_with_a_start() {
+        let desk = Desk::new();
+        assert_eq!(desk.control.status().leaving(), Leaving::default());
+        desk.start(&desk.in_splash()).unwrap();
+        let expected = Leaving {
+            server: true,
+            ..Leaving::default()
+        };
+        assert_eq!(desk.control.status().leaving(), expected);
+        let entries = [desk.gguf("big"), desk.in_splash()];
+        let found = desk.control.splash().entry(&entries);
+        assert_eq!(found, Some(&entries[1]));
+        desk.control.stop(&Target::Splash).unwrap();
+        assert_eq!(desk.control.splash().entry(&entries), None);
+        let _foreign = desk.splash.foreign(desk.splash.port);
+        assert_eq!(desk.control.status().leaving(), expected);
+    }
+
+    #[test]
+    fn an_entry_that_splash_runs_stays_in_the_list() {
+        let desk = Desk::new();
+        let entry = desk.in_splash();
         with_list(&desk);
         let edit = |edit| desk.control.edit(&edit);
         let add = Edit::Add {
@@ -1621,12 +2017,8 @@ mod tests {
             is_default: false,
         };
         edit(add).unwrap();
-        let fake = FakeSplash::install(
-            &desk.mac.paths.home,
-            &desk.mac.paths.splash_runtime(),
-            &desk.mac.paths.splash_log(),
-        );
-        let running = fake.foreign_with(fake.port, "local/in-splash");
+        let (port, model) = (desk.splash.port, "local/in-splash");
+        let running = desk.splash.foreign_with(port, model);
         let error = edit(Edit::Remove(entry.clone())).unwrap_err();
         assert!(matches!(error, SyncError::Runs(key) if key == "in-splash"));
         drop(running);

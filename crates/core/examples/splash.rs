@@ -1,9 +1,9 @@
 //! Shows, starts and stops Splash through the same code as the app will:
 //! `cargo run --release -p llm-core --example splash [-- start <key or GGUF file> [context] [flags …] | stop]`
 //!
-//! Without arguments it only looks. `start` loads a real model. It refuses if another program has one
-//! loaded, and it never stops anything but its own Splash. Pressing the Return key while the model
-//! loads cancels the start. `models.toml` is only read: a file without an entry gets one that is not
+//! Without arguments it only looks. `start` loads a real model. It replaces one that the app or
+//! `llm-start` has loaded, and refuses if anything else is in the way. Pressing the Return key while
+//! the model loads cancels the start. `models.toml` is only read: a file without an entry gets one that is not
 //! saved.
 
 use std::error::Error;
@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use std::{io, thread};
 
-use llm_core::control::{Cancel, Control, Failure, Occupant, Outcome};
+use llm_core::control::{Cancel, Control, Failure, Outcome, Target};
 use llm_core::llama_server::{self, LlamaServer};
 use llm_core::lm_studio::{self, LmStudio};
 use llm_core::overview::StartList;
@@ -31,6 +31,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     let launchctl = PathBuf::from(LAUNCHCTL);
     let timing = splash::Timing::default();
     let splash = Splash::new(paths.clone(), launchctl, splash::PORT, timing);
+    let timing = llama_server::Timing::default();
+    let llama = LlamaServer::new(paths.clone(), LAUNCHCTL.into(), LLAMA_PORT, timing);
+    let lm_studio = LmStudio::new(paths.lms(), LM_STUDIO_PORT, lm_studio::Timing::default());
+    let (ours, memory) = (splash.clone(), Memory::of_this_mac());
+    let control = Control::new(paths.clone(), llama, lm_studio, ours, OLLAMA_PORT, memory);
 
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
@@ -46,15 +51,12 @@ fn main() -> Result<(), Box<dyn Error>> {
                 extra_flags: flags.iter().map(|&flag| flag.to_owned()).collect(),
                 ..entry(&paths, name)?
             };
-            if let Some(other) = other_model(&paths) {
-                return Err(format!("another model is loaded: {other}").into());
-            }
-            start(&splash, &entry);
+            start(&control, &entry);
         }
         ["stop"] => {
             let begin = Instant::now();
-            match splash.stop() {
-                Ok(()) => println!("{:>6.1} s  Stopped", begin.elapsed().as_secs_f32()),
+            match control.stop(&Target::Splash) {
+                Ok(_) => println!("{:>6.1} s  Stopped", begin.elapsed().as_secs_f32()),
                 Err(failure) => report(&failure),
             }
         }
@@ -83,28 +85,7 @@ fn entry(paths: &Paths, name: &str) -> Result<Entry, Box<dyn Error>> {
     })
 }
 
-/// Two large models at once do not fit.
-fn other_model(paths: &Paths) -> Option<String> {
-    let timing = llama_server::Timing::default();
-    let llama = LlamaServer::new(paths.clone(), LAUNCHCTL.into(), LLAMA_PORT, timing);
-    let lm_studio = LmStudio::new(paths.lms(), LM_STUDIO_PORT, lm_studio::Timing::default());
-    let memory = Memory::of_this_mac();
-    let status = Control::new(paths.clone(), llama, lm_studio, OLLAMA_PORT, memory).status();
-    if let Ok(llama) = &status.llama
-        && llama.state != llama_server::State::Stopped
-    {
-        return Some(format!("llama-server: {:?}", llama.state));
-    }
-    if let lm_studio::State::Running { loaded, .. } = &status.others.lm_studio
-        && let Some(instance) = loaded.first()
-    {
-        return Some(format!("LM Studio: {instance:?}"));
-    }
-    let occupants: Vec<Occupant> = status.occupants(false);
-    occupants.first().map(|occupant| format!("{occupant:?}"))
-}
-
-fn start(splash: &Splash, entry: &Entry) {
+fn start(control: &Control, entry: &Entry) {
     println!("{entry:#?}\n");
     let begin = Instant::now();
     let seconds = || begin.elapsed().as_secs_f32();
@@ -120,11 +101,13 @@ fn start(splash: &Splash, entry: &Entry) {
             for_input.cancel();
         }
     });
-    let result = splash.start(entry, &cancel, &|phase| {
+    // Without any yes, so nothing of the user is ended.
+    let result = control.start(entry, &[], &cancel, &|phase| {
         println!("{:>6.1} s  {phase:?}", seconds());
     });
     match result {
         Ok(Outcome::Ready) => println!("{:>6.1} s  Ready", seconds()),
+        Ok(Outcome::Asks(occupants)) => println!("Not started, this is in the way: {occupants:#?}"),
         Ok(outcome) => println!("{:>6.1} s  {outcome:?}", seconds()),
         Err(failure) => report(&failure),
     }

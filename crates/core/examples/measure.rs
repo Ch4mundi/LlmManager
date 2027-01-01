@@ -19,6 +19,7 @@ use llm_core::memory::Estimate;
 use llm_core::overview::{Overview, StartList, judge};
 use llm_core::paths::Paths;
 use llm_core::registry::Entry;
+use llm_core::splash::{self, Splash};
 use llm_core::system::{Memory, Sample, lm_studio_processes, process_memory};
 
 const LAUNCHCTL: &str = "/bin/launchctl";
@@ -40,7 +41,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     );
     let lm_studio = LmStudio::new(paths.lms(), LM_STUDIO_PORT, lm_studio::Timing::default());
     let memory = Memory::of_this_mac();
-    let control = Control::new(paths, llama, lm_studio, OLLAMA_PORT, memory);
+    let splash = Splash::new(
+        paths.clone(),
+        PathBuf::from(LAUNCHCTL),
+        splash::PORT,
+        splash::Timing::default(),
+    );
+    let control = Control::new(paths, llama, lm_studio, splash, OLLAMA_PORT, memory);
 
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();

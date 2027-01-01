@@ -183,6 +183,12 @@ impl Paths {
         self.home.join("Library/Application Support/Splash/runtime")
     }
 
+    /// Every model that Splash has prepared, each in a folder of its own
+    pub fn splash_models(&self) -> PathBuf {
+        self.home
+            .join("Library/Application Support/Splash/models/.resolved")
+    }
+
     /// What other programs have loaded from Hugging Face, among it the draft models of Splash. Only
     /// read
     pub fn hugging_face_cache(&self) -> PathBuf {

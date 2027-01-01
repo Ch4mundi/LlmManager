@@ -5,6 +5,7 @@ use std::fs;
 use llm_core::control::{InOllama, Occupant, Others, Program};
 use llm_core::lm_studio::{self, Instance};
 use llm_core::model::Format;
+use llm_core::splash::Holder;
 use llm_core::system::Memory;
 
 use super::fake_lm_studio::{FakeLmStudio, FakeModel, Load};
@@ -298,6 +299,19 @@ fn the_question_names_what_is_unloaded() {
         let asked = ask(vec![Occupant::OtherProgram]);
         let port = (texts.port_is_taken)(1);
         assert_eq!(asked, format!("{port} {anyway} {cancel} {yes}"));
+        // One in the terminal is ended, like a model that is unloaded.
+        let mut holder = Holder {
+            port: 8001,
+            pid: Some(1),
+            model: Some("maker/x:Q4_0".to_owned()),
+        };
+        let and_start = texts.unload_and_start;
+        for name in [Some("maker/x:Q4_0"), None] {
+            let asked = ask(vec![Occupant::Splash(holder.clone())]);
+            let line = (texts.in_foreign_splash)(name, 8001);
+            assert_eq!(asked, format!("{line} {one} {cancel} {and_start}"));
+            holder.model = None;
+        }
         let asked = ask(vec![Occupant::Unclear(Program::LmStudio)]);
         let unclear = (texts.maybe_loaded)("LM Studio");
         assert_eq!(asked, format!("{unclear} {anyway} {cancel} {yes}"));

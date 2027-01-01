@@ -3,13 +3,15 @@
 //! For each port there are two files. They stay when Splash ends, so they only count as long as
 //! Splash holds the lock on the first one and the process in it still exists.
 
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs::{self, File, TryLockError};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
 use rustix::io::Errno;
-use rustix::process::{Pid, test_kill_process};
+use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
@@ -118,6 +120,58 @@ fn is_locked(path: &Path) -> bool {
         Err(TryLockError::WouldBlock) => true,
         // If in doubt, something runs.
         Err(TryLockError::Error(_)) => true,
+    }
+}
+
+/// What Splash writes about a model that it has prepared
+#[derive(Deserialize)]
+struct Prepared {
+    files: BTreeMap<String, Linked>,
+}
+
+#[derive(Deserialize)]
+struct Linked {
+    path: PathBuf,
+}
+
+/// The files of each prepared model that a Splash holds at the moment. The folder keeps models for long
+/// after their last use, but only those in use are locked. `None` if one of them cannot be read.
+pub(super) fn used_models(folder: &Path) -> Option<Vec<Vec<PathBuf>>> {
+    let models = fs::read_dir(folder).into_iter().flatten().flatten();
+    // Held by an installation, not by a server
+    let is_new = |name: &OsStr| name.to_string_lossy().starts_with("installing-");
+    let models = models.filter(|model| !is_new(&model.file_name()));
+    let records = models.map(|model| model.path().join("model.json"));
+    let used = records.filter(|record| is_locked_by_any(record));
+    used.map(|record| {
+        let prepared: Prepared = read(&record)?;
+        Some(prepared.files.into_values().map(|file| file.path).collect())
+    })
+    .collect()
+}
+
+/// Every server has a shared lock on the model that it uses, so only the other kind tells it. It is
+/// gone again at once, and Splash waits for it when it takes its own.
+fn is_locked_by_any(path: &Path) -> bool {
+    let Ok(file) = File::open(path) else {
+        return false;
+    };
+    match file.try_lock() {
+        Ok(()) => {
+            let _ = file.unlock();
+            false
+        }
+        Err(_) => true,
+    }
+}
+
+/// SIGTERM, after which Splash finishes its answers and ends
+pub(super) fn ask_to_stop(pid: u32) -> Result<(), Errno> {
+    let pid = i32::try_from(pid).ok().and_then(Pid::from_raw);
+    match kill_process(pid.ok_or(Errno::SRCH)?, Signal::TERM) {
+        // It has just ended by itself.
+        Err(Errno::SRCH) => Ok(()),
+        result => result,
     }
 }
 

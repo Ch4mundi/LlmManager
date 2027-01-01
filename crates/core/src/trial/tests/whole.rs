@@ -410,6 +410,7 @@ fn problems_after_the_test_do_not_hide_its_result() {
         desk.mac.paths.clone(),
         desk.mac.server.clone(),
         studio,
+        desk.control.splash().clone(),
         desk.studio.ollama_port,
         Memory::new(Sample::default),
     );

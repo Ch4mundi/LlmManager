@@ -271,7 +271,10 @@ impl ServerState {
                     ..view
                 };
                 match target {
-                    Target::LlamaServer => stopping(llama),
+                    // The window has no button for Splash yet.
+                    Target::LlamaServer | Target::Splash | Target::OtherSplash { .. } => {
+                        stopping(llama)
+                    }
                     Target::LmStudio { instance, .. } => {
                         let host = Host::LmStudio(Some(instance.clone()));
                         match rest.iter().position(|view| view.host == host) {

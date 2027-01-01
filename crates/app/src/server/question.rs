@@ -130,7 +130,7 @@ fn describe(asked: &Consent, language: Language, port: u16) -> Asked {
         },
         Consent::Start(wish, occupants) => {
             let key = &wish.entry.key;
-            let count = loaded_in_lm_studio(occupants);
+            let count = to_unload(occupants);
             Asked {
                 lines: in_the_way(wish, occupants, language, port),
                 question: if count > 0 {
@@ -148,7 +148,7 @@ fn describe(asked: &Consent, language: Language, port: u16) -> Asked {
         }
         Consent::Test(wish, occupants) => {
             let key = &wish.wish.entry.key;
-            let count = loaded_in_lm_studio(occupants);
+            let count = to_unload(occupants);
             let mut lines = in_the_way(&wish.wish, occupants, language, port);
             let replaced = wish.replaces.iter();
             lines.extend(replaced.map(|other| (texts.stopped_for_test)(other)));
@@ -209,9 +209,10 @@ fn describe(asked: &Consent, language: Language, port: u16) -> Asked {
     }
 }
 
-/// Number of models that have to be unloaded there
-fn loaded_in_lm_studio(occupants: &[Occupant]) -> usize {
-    let unloads = |occupant: &&Occupant| matches!(occupant, Occupant::LmStudio(_));
+/// Number of models that go with a yes
+fn to_unload(occupants: &[Occupant]) -> usize {
+    let unloads =
+        |occupant: &&Occupant| matches!(occupant, Occupant::LmStudio(_) | Occupant::Splash(_));
     occupants.iter().filter(unloads).count()
 }
 
@@ -223,7 +224,7 @@ fn in_the_way(wish: &Wish, occupants: &[Occupant], language: Language, port: u16
         Occupant::OtherApps(_) => 0,
         Occupant::Ollama(_) | Occupant::OtherProgram | Occupant::Unclear(_) => 1,
         // Next to the question, which says "it"
-        Occupant::LmStudio(_) => 2,
+        Occupant::LmStudio(_) | Occupant::Splash(_) => 2,
     });
     let too_big = wish.too_big.map(|limit| {
         let need = language.estimate(wish.need);
@@ -257,6 +258,7 @@ pub fn sentence(occupant: &Occupant, language: Language, port: u16) -> String {
             let loaded = (texts.is_loaded_in)(&name, "Ollama");
             format!("{loaded} {}", (texts.ollama_hint)(&model.name))
         }
+        Occupant::Splash(holder) => (texts.in_foreign_splash)(holder.model.as_deref(), holder.port),
         Occupant::OtherProgram => (texts.port_is_taken)(port),
         Occupant::Unclear(program) => (texts.maybe_loaded)(program.name()),
         Occupant::OtherApps(short) => {

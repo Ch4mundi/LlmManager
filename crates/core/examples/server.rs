@@ -19,6 +19,7 @@ use llm_core::lm_studio::{self, Instance, LmStudio};
 use llm_core::overview::StartList;
 use llm_core::paths::Paths;
 use llm_core::registry::Entry;
+use llm_core::splash::{self, Splash};
 use llm_core::system::Memory;
 
 const LAUNCHCTL: &str = "/bin/launchctl";
@@ -37,7 +38,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     let timing = llama_server::Timing::default();
     let llama = LlamaServer::new(paths.clone(), launchctl, LLAMA_PORT, timing);
     let lm_studio = LmStudio::new(paths.lms(), LM_STUDIO_PORT, lm_studio::Timing::default());
-    let control = Control::new(paths, llama, lm_studio, OLLAMA_PORT, Memory::of_this_mac());
+    let splash = Splash::new(
+        paths.clone(),
+        PathBuf::from(LAUNCHCTL),
+        splash::PORT,
+        splash::Timing::default(),
+    );
+    let memory = Memory::of_this_mac();
+    let control = Control::new(paths, llama, lm_studio, splash, OLLAMA_PORT, memory);
 
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
@@ -161,7 +169,7 @@ fn is_yes(occupants: &[Occupant], lines: &Receiver<String>) -> bool {
     for occupant in occupants {
         println!("  {occupant:?}");
     }
-    println!("Unload it (in LM Studio) or go on in spite of it (all others)? Type y:");
+    println!("End it (LM Studio, Splash) or go on in spite of it (all others)? Type y:");
     lines.recv().is_ok_and(|line| line.trim() == "y")
 }
 

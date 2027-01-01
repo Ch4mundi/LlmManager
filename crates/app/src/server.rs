@@ -23,6 +23,7 @@ use llm_core::lm_studio;
 use llm_core::memory::{Estimate, Judgement, MemoryLimit, Verdict};
 use llm_core::paths::Paths;
 use llm_core::registry::{Entry, Registry, RegistryError, Runner};
+use llm_core::splash;
 use llm_core::system::Leaving;
 use tokio::sync::Notify;
 use tokio::sync::mpsc::unbounded_channel;
@@ -173,6 +174,8 @@ pub struct ServerState {
     control: Signal<Control>,
     models: ModelsState,
     pub seen: Signal<Option<Seen>>,
+    /// Looked at together with llama-server
+    pub splash: Signal<Option<Result<splash::Status, Failure>>>,
     pub others: Signal<Option<Others>>,
     pub action: Signal<Option<Action>>,
     /// A test uses the model for some minutes. Whatever would end it asks first.
@@ -200,6 +203,7 @@ impl ServerState {
             control: signal(control),
             models,
             seen: signal(None),
+            splash: signal(None),
             others: signal(None),
             action: signal(None),
             test: signal(None),
@@ -301,6 +305,7 @@ impl ServerState {
     pub fn leaving(self) -> Option<Leaving> {
         let status = control::Status {
             llama: self.seen.read().as_ref()?.status.clone(),
+            splash: self.splash.read().clone()?,
             others: self.others.read().clone()?,
         };
         Some(status.leaving())
@@ -378,12 +383,18 @@ impl ServerState {
         let Look {
             status,
             running_for,
+            splash,
             others,
         } = looked.unwrap_or_else(|error| Look {
             status: Err(crashed(&error)),
             running_for: None,
+            splash: Err(crashed(&error)),
             others: None,
         });
+        let splash = Some(splash);
+        if *self.splash.peek() != splash {
+            self.splash.set(splash);
+        }
         // Without a change, nothing has to be drawn again.
         if others.is_some() && *self.others.peek() != others {
             if let Some(others) = &others {
@@ -529,6 +540,14 @@ impl ServerState {
                 let state = others.as_ref().map(|others| &others.lm_studio);
                 matches!(state, Some(lm_studio::State::Running { loaded, .. })
                     if loaded.iter().any(|other| other.identifier == instance.identifier))
+            }
+            Target::Splash | Target::OtherSplash { .. } => {
+                let splash = self.splash.peek();
+                let status = splash.as_ref().and_then(|splash| splash.as_ref().ok());
+                status.is_some_and(|status| match target {
+                    Target::OtherSplash { holder, .. } => status.others.contains(holder),
+                    _ => status.pid.is_some(),
+                })
             }
         }
     }
@@ -721,6 +740,10 @@ impl ServerState {
                     info!("stop");
                     Task::Stop
                 }
+                Target::Splash | Target::OtherSplash { .. } => {
+                    info!("stop of Splash");
+                    Task::Stop
+                }
                 Target::LmStudio { instance, .. } => {
                     info!("unload {:?}", instance.identifier);
                     Task::Unload
@@ -794,14 +817,20 @@ fn agreed(target: Target) -> Target {
             instance,
             agreed: true,
         },
+        Target::Splash => Target::Splash,
+        Target::OtherSplash { holder, .. } => Target::OtherSplash {
+            holder,
+            agreed: true,
+        },
     }
 }
 
-/// llama-server, and from time to time all others
+/// llama-server and Splash, and from time to time all others
 struct Look {
     status: Result<Status, Failure>,
     /// Only for a process that is new
     running_for: Option<Duration>,
+    splash: Result<splash::Status, Failure>,
     others: Option<Others>,
 }
 
@@ -813,8 +842,16 @@ impl Look {
         let new = ready
             .and_then(|status| status.pid)
             .filter(|&pid| Some(pid) != known);
+        let mut splash = control.splash_status();
+        if let Ok(status) = &mut splash
+            && let splash::State::Loading { running_for, .. } = &mut status.state
+        {
+            // Else the time alone would be a change at every look.
+            *running_for = None;
+        }
         Self {
             running_for: new.and_then(launchd::running_for),
+            splash,
             others: with_others.then(|| control.others()),
             status,
         }

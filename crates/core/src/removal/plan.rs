@@ -316,11 +316,7 @@ impl Look<'_> {
             Source::LmStudio => self.in_lm_studio(plan, model),
             Source::Ollama => self.in_ollama(plan, model),
         });
-        // Whatever it has loaded: it reaches the files over links in a folder of its own, and this
-        // does not look into it yet.
-        if splash::is_running(self.control.paths()) {
-            obstacles.push(Obstacle::Unclear(Holder::Splash));
-        }
+        obstacles.extend(self.in_splash(plan, model));
         let is_unfinished = is_unfinished(plan, model);
         let paths = self.control.paths();
         let is_occupied = match crate::download::occupied(paths) {
@@ -373,6 +369,29 @@ impl Look<'_> {
                 None => Some(Obstacle::Unclear(holder)),
             },
         }
+    }
+
+    /// Also for a Splash of the terminal, and for one that has put its model aside: it reads the files
+    /// again for the next question.
+    fn in_splash(&self, plan: &Plan, model: Option<&Model>) -> Option<Obstacle> {
+        let holder = Holder::Splash;
+        let Some(used) = self.control.splash().used_files() else {
+            return Some(Obstacle::Unclear(holder));
+        };
+        let own = || model.into_iter().flat_map(Model::owned_files);
+        let is_it =
+            |file: &PathBuf| plan.uses(file) || own().any(|own| is_same_file(&own.path, file));
+        if !used.iter().any(is_it) {
+            return None;
+        }
+        let is_loading = |status: splash::Status| {
+            matches!(status.state, splash::State::Loading { .. }) && status.others.is_empty()
+        };
+        let status = self.control.splash_status();
+        Some(match status.is_ok_and(is_loading) {
+            true => Obstacle::Loads(holder),
+            false => Obstacle::Runs(holder),
+        })
     }
 
     fn in_lm_studio(&self, plan: &Plan, model: Option<&Model>) -> Option<Obstacle> {

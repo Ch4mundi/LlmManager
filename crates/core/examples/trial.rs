@@ -22,6 +22,7 @@ use llm_core::model::Model;
 use llm_core::overview::{Overview, StartList};
 use llm_core::paths::Paths;
 use llm_core::registry::{Entry, Runner};
+use llm_core::splash::{self, Splash};
 use llm_core::system::Memory;
 use llm_core::trial::{
     CaseOutcome, LongText, Moment, Options, Report, Speed, Surroundings, Timing,
@@ -69,7 +70,14 @@ fn real(paths: Paths) -> Control {
     let timing = llama_server::Timing::default();
     let llama = LlamaServer::new(paths.clone(), launchctl, LLAMA_PORT, timing);
     let lm_studio = LmStudio::new(paths.lms(), LM_STUDIO_PORT, lm_studio::Timing::default());
-    Control::new(paths, llama, lm_studio, OLLAMA_PORT, Memory::of_this_mac())
+    let splash = Splash::new(
+        paths.clone(),
+        PathBuf::from(LAUNCHCTL),
+        splash::PORT,
+        splash::Timing::default(),
+    );
+    let memory = Memory::of_this_mac();
+    Control::new(paths, llama, lm_studio, splash, OLLAMA_PORT, memory)
 }
 
 /// The entry and the files of the model that the app or `llm-start` has started
@@ -374,7 +382,14 @@ mod simulated {
         let lms = studio.lms.clone();
         let lm_studio = LmStudio::new(lms, studio.port, lm_studio::Timing::default());
         let memory = Memory::of_this_mac();
-        let control = Control::new(paths.clone(), llama, lm_studio, studio.ollama_port, memory);
+        let splash = Splash::new(
+            paths.clone(),
+            launchd.launchctl.clone(),
+            super::fake_launchd::free_port(),
+            splash::Timing::default(),
+        );
+        let ollama_port = studio.ollama_port;
+        let control = Control::new(paths.clone(), llama, lm_studio, splash, ollama_port, memory);
 
         let dialect = if is_lm_studio {
             Dialect::LmStudio

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::atomic_file::tests::full_disk_for;
-use crate::fake_launchd::{FakeLaunchd, Run};
+use crate::fake_launchd::{FakeLaunchd, Run, free_port};
 use crate::fake_lm_studio::{Cancelled, FakeLmStudio, FakeModel, Load};
 use crate::fake_ollama::{Delete, FakeOllama, Serve};
 use crate::fake_splash::FakeSplash;
@@ -17,6 +17,7 @@ use crate::lm_studio::{self, LmStudio};
 use crate::mlx::tests::weights;
 use crate::registry::{Entry, Runner};
 use crate::scan::tests::assert_every_file_once;
+use crate::splash::{self, Splash};
 use crate::system::Memory;
 
 const CONFIG: &str = r#"{"model_type": "test", "max_position_embeddings": 4096}"#;
@@ -79,7 +80,14 @@ impl Desk {
         };
         let lm_studio = LmStudio::new(studio.lms.clone(), studio.port, timing);
         let memory = Memory::new(Default::default);
-        let control = Control::new(paths.clone(), llama, lm_studio, studio.ollama_port, memory);
+        let splash = Splash::new(
+            paths.clone(),
+            launchd.launchctl.clone(),
+            free_port(),
+            splash::Timing::default(),
+        );
+        let ollama_port = studio.ollama_port;
+        let control = Control::new(paths.clone(), llama, lm_studio, splash, ollama_port, memory);
 
         let programs: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
         let running = Running::new({
@@ -651,7 +659,7 @@ fn the_default_model_stays() {
 }
 
 #[test]
-fn nothing_is_deleted_while_any_splash_runs() {
+fn a_model_in_any_splash_stays() {
     let desk = Desk::with_list();
     desk.change_entry("b-fast", |entry| {
         let file = desk.path("maker/b-GGUF/b-Q4_K_M.gguf");
@@ -666,14 +674,33 @@ fn nothing_is_deleted_while_any_splash_runs() {
 
     let paths = &desk.paths;
     let fake = FakeSplash::install(&paths.home, &paths.splash_runtime(), &paths.splash_log());
+    // It has just started and does not say what it uses.
     let running = fake.foreign(fake.port);
     for name in ["b", "c"] {
         let unclear = Obstacle::Unclear(Holder::Splash);
         assert_eq!(desk.obstacles(name), [unclear]);
     }
-    // Its files stay, but they do not count any more.
     drop(running);
     assert_eq!(desk.obstacles("b"), []);
+
+    // Whatever its name is, and on whatever port: the file counts.
+    let file = desk.path("maker/b-GGUF/b-Q4_K_M.gguf");
+    let link = desk.path("maker/another-name.gguf");
+    symlink(&file, &link).unwrap();
+    for file in [&file, &link] {
+        fake.world().set_files(&[file]);
+        let running = fake.foreign_with(fake.port, "local/something");
+        assert_eq!(desk.obstacles("b"), [Obstacle::Runs(Holder::Splash)]);
+        assert_eq!(desk.obstacles("c"), []);
+        // A second one that does not say it yet can have any of them.
+        fake.world().set_files(&[]);
+        let second = fake.foreign(free_port());
+        assert_eq!(desk.obstacles("c"), [Obstacle::Unclear(Holder::Splash)]);
+        drop(second);
+        // The folder of the model stays, but it does not count any more.
+        drop(running);
+        assert_eq!(desk.obstacles("b"), []);
+    }
 }
 
 #[test]

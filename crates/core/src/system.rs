@@ -198,7 +198,8 @@ pub struct Shortage {
 /// here: a model in Ollama stays, so its memory does not come back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Leaving {
-    pub llama_server: bool,
+    /// llama-server, Splash or both: all that is wired and belongs to nobody else
+    pub server: bool,
     /// Size of the models that are unloaded in LM Studio
     pub lm_studio: u64,
     /// Size of the models that stay, whoever has loaded them
@@ -217,12 +218,12 @@ impl Leaving {
         let wired_by_lm_studio = held.min(self.lm_studio);
         // MLX has the weights in normal memory, and one half of that counts as available already.
         let rest_of_lm_studio = (self.lm_studio - wired_by_lm_studio).min(usage.apps) / 2;
-        let by_llama_server = if self.llama_server {
+        let by_server = if self.server {
             held - wired_by_lm_studio
         } else {
             0
         };
-        wired_by_lm_studio + rest_of_lm_studio + by_llama_server
+        wired_by_lm_studio + rest_of_lm_studio + by_server
     }
 }
 
@@ -405,7 +406,7 @@ mod tests {
         // Qwen3.6 is loaded and in use: about 5 % free
         let loaded = usage(gb(5), gb(5), gb(223), gb(4));
         let switch = Leaving {
-            llama_server: true,
+            server: true,
             ..Leaving::default()
         };
         assert_eq!(sample(loaded).room_for(QWEN4, switch), Room::Enough);
@@ -445,7 +446,7 @@ mod tests {
         assert_eq!(leaving.bytes(usage(0, 2 * GB, gb(35), 0)), GB);
         // Both at the same time
         let both = Leaving {
-            llama_server: true,
+            server: true,
             ..leaving
         };
         assert_eq!(both.bytes(usage(0, 2 * GB, gb(205), 0)), 17 * GB);

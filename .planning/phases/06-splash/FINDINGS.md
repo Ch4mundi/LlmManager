@@ -89,4 +89,11 @@ MacBook Air M5, 24 GB, on power, 64K context, the model test of the app (questio
 - llama.cpp failed `close_tickets` because it was cut off after 4,000 tokens. One job is too little to call Splash the better one
 - Splash itself says that answers can differ from run to run, also with temperature 0
 - **`UD-Q4_K_M` was downloaded, never loaded and deleted again**: the user decided against it, because the memory is already this tight. Its first file has 23.7 GB instead of 17.2, more than the GPU limit, so many more experts would come from the SSD
-- **Open:** the second start, `--idle-release`, a lower `--max-memory`, a long conversation near 64K
+- Later starts took 4 to 6 s (06-02), probably because the files were still in the memory of macOS
+- **Open:** `--idle-release`, a lower `--max-memory`, a long conversation near 64K
+
+## Three programs (06-02, 2027-01-01)
+- **Every running Splash keeps a shared lock on `model.json` in the folder of its model** (`~/Library/Application Support/Splash/models/.resolved/<hash>/`), which names all files with their paths. Seen with the real one. So the files in use are known, whatever name somebody has given the model
+- The process that launchd starts is the web server; the model is in its child `engine/splash serve-native`
+- Splash does not log `/ready`, `/v1/models` and `/status`
+- SIGTERM ended a Splash that was started by hand and had nothing to do in less than a second

@@ -217,7 +217,7 @@ impl Default for Timing {
 
 /// How waiting for a new server ended.
 enum Ended {
-    Ready,
+    Ready(Option<u32>),
     Cancelled,
     /// Somebody else started another server. Everything belongs to them now.
     TakenOver,
@@ -288,6 +288,18 @@ impl Splash {
         })
     }
 
+    /// Which of these entries the Splash of the app runs. An entry that was changed since the start is
+    /// another one.
+    pub fn entry<'a>(&self, entries: impl IntoIterator<Item = &'a Entry>) -> Option<&'a Entry> {
+        self.service().ok()??.pid?;
+        let agent = fs::read(self.paths.splash_agent()).ok()?;
+        let is_it = |entry: &&Entry| {
+            let plist = self.plist(entry).map(String::into_bytes);
+            plist.as_ref() == Some(&agent)
+        };
+        entries.into_iter().find(is_it)
+    }
+
     fn running_state(&self, pid: u32, has_lock: bool) -> Result<State, Failure> {
         let record = self.record(pid).filter(|_| has_lock);
         let loading = |steps| State::Loading {
@@ -345,11 +357,12 @@ impl Splash {
         let Some(status) = self.check(entry, false)? else {
             return Ok(Outcome::Ready);
         };
-        // On another port, but in the same memory
+        // Before the old model is stopped
         if let Some(other) = status.others.into_iter().next() {
             return Err(Problem::StartedElsewhere(other).into());
         }
-        self.start_checked(entry, cancel, progress)
+        let started = self.start_checked(entry, cancel, progress)?;
+        Ok(started.0)
     }
 
     /// Everything that can be checked while the old model is still running. The result is the
@@ -384,14 +397,11 @@ impl Splash {
         Ok((again || !is_same).then_some(status))
     }
 
-    /// Nobody else may have the port. Splash itself would notice it too, but only after the old model was
-    /// stopped.
+    /// No other program may have the port. Splash itself would notice it too, but only after the old model
+    /// was stopped. Another Splash is a matter of whoever starts this one.
     fn check_port(&self, status: &Status) -> Result<(), Failure> {
-        let mut others = status.others.iter();
-        if let Some(other) = others.find(|other| other.port == self.port) {
-            return Err(Problem::StartedElsewhere(other.clone()).into());
-        }
-        if status.pid.is_none() && self.is_port_taken()? {
+        let is_splash = status.others.iter().any(|other| other.port == self.port);
+        if status.pid.is_none() && !is_splash && self.is_port_taken()? {
             return Err(Reason::PortInUse.into());
         }
         Ok(())
@@ -426,15 +436,20 @@ impl Splash {
     /// The second half of [`Self::start`], after everything else has made room for the model.
     ///
     /// After an error or a cancellation nothing is left running, unless somebody else has started
-    /// something in the meantime.
+    /// something in the meantime. With the process if the model is ready.
     pub(crate) fn start_checked(
         &self,
         entry: &Entry,
         cancel: &Cancel,
         progress: &dyn Fn(Phase),
-    ) -> Result<Outcome, Failure> {
+    ) -> Result<(Outcome, Option<u32>), Failure> {
         // Not the one of the check: making room for the model may have taken a while.
-        self.check_port(&self.status()?)?;
+        let status = self.status()?;
+        self.check_port(&status)?;
+        // On whatever port, it is in the same memory.
+        if let Some(other) = status.others.into_iter().next() {
+            return Err(Problem::StartedElsewhere(other).into());
+        }
         // launchd knows each label only once, also if the process has ended.
         if let Some(service) = self.service()? {
             if service.pid.is_some() {
@@ -444,17 +459,17 @@ impl Splash {
         }
         self.wait_for_port()?;
         if cancel.is_cancelled() {
-            return Ok(Outcome::Cancelled);
+            return Ok((Outcome::Cancelled, None));
         }
 
         let ended = self
             .launch(entry, cancel, progress)
             .unwrap_or_else(Ended::Failed);
         let result = match ended {
-            Ended::Ready => return Ok(Outcome::Ready),
-            Ended::TakenOver => return Ok(Outcome::TakenOver),
-            Ended::StoppedOutside => Ok(Outcome::TakenOver),
-            Ended::Cancelled => Ok(Outcome::Cancelled),
+            Ended::Ready(pid) => return Ok((Outcome::Ready, pid)),
+            Ended::TakenOver => return Ok((Outcome::TakenOver, None)),
+            Ended::StoppedOutside => Ok((Outcome::TakenOver, None)),
+            Ended::Cancelled => Ok((Outcome::Cancelled, None)),
             Ended::Failed(failure) => Err(failure),
         };
         progress(Phase::CleaningUp);
@@ -497,6 +512,46 @@ impl Splash {
             }
             thread::sleep(self.timing.stop_poll);
         }
+    }
+
+    /// Ends the process of a start, but not another one that somebody has started since.
+    pub(crate) fn take_back(&self, pid: u32) -> Result<(), Failure> {
+        let now = self.service()?.and_then(|service| service.pid);
+        if now == Some(pid) { self.end() } else { Ok(()) }
+    }
+
+    /// Ends a Splash that somebody else has started. Only after a yes of the user.
+    ///
+    /// Asks it to stop like Control-C in its terminal, and never forces it. If another one has its
+    /// place by now, that one is left alone.
+    pub(crate) fn end_other(&self, other: &Holder) -> Result<(), Failure> {
+        let folder = self.paths.splash_runtime();
+        let is_there = || runtime::holders(&folder).contains(other);
+        let Some(pid) = other.pid.filter(|_| is_there()) else {
+            return Ok(());
+        };
+        runtime::ask_to_stop(pid).map_err(|error| Reason::System(error.to_string()))?;
+        let start = Instant::now();
+        while is_there() || runtime::is_alive(pid) {
+            if start.elapsed() >= self.timing.stop {
+                return Err(Reason::NotStopped.into());
+            }
+            thread::sleep(self.timing.stop_poll);
+        }
+        Ok(())
+    }
+
+    /// The files of every model that a Splash uses, loads or has only put aside, whoever has started
+    /// it. `None` if not every Splash says it.
+    pub(crate) fn used_files(&self) -> Option<Vec<PathBuf>> {
+        let status = self.status().ok()?;
+        let running = status.others.len() + usize::from(status.pid.is_some());
+        if running == 0 {
+            return Some(Vec::new());
+        }
+        let used = runtime::used_models(&self.paths.splash_models())?;
+        // One that has just started does not say it yet.
+        (used.len() >= running).then(|| used.into_iter().flatten().collect())
     }
 
     /// Tells launchd to start the server and watches it.
@@ -586,7 +641,7 @@ impl Splash {
                             let problem = Problem::SmallerContext { wanted, found };
                             Ended::Failed(problem.into())
                         }
-                        _ => Ended::Ready,
+                        _ => Ended::Ready(pid),
                     });
                 }
                 _ => {}
@@ -628,6 +683,10 @@ impl Splash {
 
     /// `None` if launchd does not know the service, which is normal while nothing runs.
     fn service(&self) -> Result<Option<Service>, Failure> {
+        // Without the file, the app has never started one, and launchd does not have to be asked.
+        if !self.paths.splash_agent().exists() {
+            return Ok(None);
+        }
         let service = match self.launchctl.service(&self.agent()) {
             Ok(service) => service,
             Err(LaunchdError::NotLoaded(_)) => return Ok(None),
@@ -746,11 +805,6 @@ impl Splash {
         }
         Some(arguments)
     }
-}
-
-/// Whether any Splash runs, whoever has started it
-pub(crate) fn is_running(paths: &Paths) -> bool {
-    !runtime::holders(&paths.splash_runtime()).is_empty()
 }
 
 /// Whether a Splash runs the model of this entry, as far as it says so

@@ -184,6 +184,9 @@ enum Own {
         identifier: Option<String>,
         context: Option<u64>,
     },
+    Splash {
+        pid: u32,
+    },
 }
 
 fn running(status: &Status) -> Vec<Own> {
@@ -201,6 +204,8 @@ fn running(status: &Status) -> Vec<Own> {
             context: instance.context,
         }));
     }
+    let splash = status.splash.as_ref().ok().and_then(|splash| splash.pid);
+    running.extend(splash.map(|pid| Own::Splash { pid }));
     running
 }
 
@@ -266,12 +271,13 @@ impl Control {
             let turn = round.turn(number, &items[number], &cancel);
             let status = self.status();
             round.after(&status, &turn.tested);
-            // A yes to unload a model does not count for the same one if somebody loads it again.
-            let there = status.occupants(false);
+            // A yes to end a model does not count for the same one if somebody loads it again.
+            let there = status.occupants(&items[number].entry.runner);
             let is_there = |occupant: &Occupant| there.iter().any(|other| other.is_same(occupant));
             for item in &mut items {
                 item.agreed.retain(|occupant| {
-                    !matches!(occupant, Occupant::LmStudio(_)) || is_there(occupant)
+                    let can_end = matches!(occupant, Occupant::LmStudio(_) | Occupant::Splash(_));
+                    !can_end || is_there(occupant)
                 });
             }
             let turn = Box::new(turn);

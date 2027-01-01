@@ -33,6 +33,7 @@ use llm_core::lm_studio::{self, LmStudio};
 use llm_core::login::{Login, WITHOUT_WINDOW};
 use llm_core::paths::Paths;
 use llm_core::removal::{self, Running, Trash};
+use llm_core::splash::{self, Splash};
 use llm_core::system::Memory;
 
 use crate::desktop::Desktop;
@@ -86,11 +87,18 @@ fn main() {
         llama_server::Timing::default(),
     );
     let lm_studio = LmStudio::new(paths.lms(), LM_STUDIO_PORT, lm_studio::Timing::default());
+    let splash = Splash::new(
+        paths.clone(),
+        PathBuf::from(LAUNCHCTL),
+        splash::PORT,
+        splash::Timing::default(),
+    );
     let access = ServerAccess {
         control: Control::new(
             paths.clone(),
             llama,
             lm_studio,
+            splash,
             OLLAMA_PORT,
             Memory::of_this_mac(),
         ),

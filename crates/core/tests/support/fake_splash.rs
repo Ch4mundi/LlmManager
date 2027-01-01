@@ -5,14 +5,16 @@
 //! Both crates can include this file with `#[path]`, next to `fake_launchd.rs`.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{Seek, Write};
+use std::io::{BufRead, BufReader, Seek, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
-use super::fake_launchd::{Server, Talk, close, free_port, listen};
+use super::fake_launchd::{self, Journal, Server, Talk, close, free_port, listen};
 
 pub const LABEL: &str = "local.llm-manager.splash";
 pub const MODEL: &str = "unsloth/Qwen4-35B-A3B-GGUF:UD-IQ3_XXS";
@@ -58,6 +60,23 @@ impl Process {
         Self(Command::new("/bin/sleep").arg("600").spawn().unwrap())
     }
 
+    /// Needs this long to end after it was asked to
+    fn slow(lasts: Duration) -> Self {
+        let script = "$| = 1; $SIG{TERM} = sub { select undef, undef, undef, $ARGV[0]; exit };
+                      print qq(ready\n); sleep 600 while 1";
+        let mut child = Command::new("/usr/bin/perl")
+            .args(["-e", script, &lasts.as_secs_f64().to_string()])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Before that, the signal would end it at once.
+        let mut line = String::new();
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        output.read_line(&mut line).unwrap();
+        assert_eq!(line, "ready\n");
+        Self(child)
+    }
+
     pub fn id(&self) -> u32 {
         self.0.id()
     }
@@ -87,10 +106,15 @@ pub struct Running {
     /// Who answers the questions to the model
     talk: Arc<Mutex<Option<Talk>>>,
     server: Option<Server>,
+    /// The files of its model, and the lock that says that they are in use
+    files: Vec<PathBuf>,
+    used: Option<File>,
+    journal: Journal,
 }
 
 impl Running {
-    fn new(runtime: &Path, port: u16, context: u64) -> Self {
+    fn new(runtime: &Path, port: u16, context: u64, about: &About) -> Self {
+        fake_launchd::write(&about.journal, format!("+ splash {port}"));
         Self {
             process: Process::start(),
             port,
@@ -100,6 +124,9 @@ impl Running {
             context: Arc::new(AtomicU64::new(context)),
             talk: Arc::default(),
             server: None,
+            files: about.files.clone(),
+            used: None,
+            journal: about.journal.clone(),
         }
     }
 
@@ -120,6 +147,7 @@ impl Running {
             format!(r#"{{"pid": {pid}, "model": "{model}", "port": {port}, "host": "127.0.0.1"}}"#);
         file.write_all(text.as_bytes()).unwrap();
         self.lock = Some(file);
+        self.use_files();
         let (ready, context) = (Arc::clone(&self.ready), Arc::clone(&self.context));
         let answer = move |path: &str, _: &str| match path {
             "/ready" => (ready.load(Ordering::Relaxed) as u16, "{}".to_owned()),
@@ -133,6 +161,24 @@ impl Running {
         let talk = Arc::clone(&self.talk);
         let talk = move || talk.lock().unwrap().clone();
         self.server = Some(Server::with_talk(listen(self.port), answer, talk));
+    }
+
+    /// Like Splash, which prepares a folder for each model and locks it. Without files, it does not say
+    /// what it uses.
+    fn use_files(&mut self) {
+        if self.files.is_empty() {
+            return;
+        }
+        let folder = self.runtime.with_file_name("models/.resolved");
+        let folder = folder.join(format!("of-{}", self.port));
+        fs::create_dir_all(&folder).unwrap();
+        let path = |file: &PathBuf| format!(r#""target/{0}":{{"path":"{0}"}}"#, file.display());
+        let files: Vec<String> = self.files.iter().map(path).collect();
+        let record = folder.join("model.json");
+        fs::write(&record, format!(r#"{{"files":{{{}}}}}"#, files.join(","))).unwrap();
+        let record = File::open(record).unwrap();
+        record.lock_shared().unwrap();
+        self.used = Some(record);
     }
 
     /// Everything behind `"phase":`
@@ -158,10 +204,66 @@ impl Running {
 impl Drop for Running {
     fn drop(&mut self) {
         self.close_port();
-        if let Some(lock) = &self.lock {
+        for lock in self.lock.iter().chain(&self.used) {
             lock.unlock().unwrap();
         }
+        fake_launchd::write(&self.journal, format!("- splash {}", self.port));
     }
+}
+
+/// A Splash in a terminal, which ends by itself when somebody asks its process to
+pub struct Foreign {
+    running: Arc<Mutex<Option<Running>>>,
+    watch: Option<JoinHandle<()>>,
+}
+
+impl Foreign {
+    fn new(running: Running) -> Self {
+        let running = Arc::new(Mutex::new(Some(running)));
+        let watched = Arc::clone(&running);
+        let watch = thread::spawn(move || {
+            loop {
+                thread::sleep(Duration::from_millis(2));
+                let mut running = watched.lock().unwrap();
+                let Some(there) = running.as_mut() else {
+                    return;
+                };
+                if !there.process.is_running() {
+                    running.take();
+                    return;
+                }
+            }
+        });
+        Self {
+            running,
+            watch: Some(watch),
+        }
+    }
+
+    pub fn is_there(&self) -> bool {
+        self.running.lock().unwrap().is_some()
+    }
+
+    /// The user ends it.
+    pub fn end(&self) {
+        self.running.lock().unwrap().take();
+    }
+}
+
+impl Drop for Foreign {
+    fn drop(&mut self) {
+        self.end();
+        if let Some(watch) = self.watch.take() {
+            let _ = watch.join();
+        }
+    }
+}
+
+/// What every new [`Running`] gets
+#[derive(Default)]
+struct About {
+    files: Vec<PathBuf>,
+    journal: Journal,
 }
 
 pub fn write_record(runtime: &Path, port: u16, pid: u32, phase: &str) {
@@ -193,6 +295,7 @@ pub struct World {
     pub calls: Vec<String>,
     /// Happens when launchd is asked this many times after a start.
     pub event: Option<(usize, Event)>,
+    about: About,
     questions: usize,
     left: std::vec::IntoIter<Step>,
     ending: Option<usize>,
@@ -202,6 +305,16 @@ pub struct World {
 }
 
 impl World {
+    /// The files of every model that starts from now on
+    pub fn set_files(&mut self, files: &[&Path]) {
+        self.about.files = files.iter().map(|&file| file.to_owned()).collect();
+    }
+
+    /// Gets a line for each start and each end.
+    pub fn set_journal(&mut self, journal: Journal) {
+        self.about.journal = journal;
+    }
+
     fn launchctl(&mut self, arguments: &[&str]) -> (i32, String) {
         match arguments {
             ["list", LABEL] => {
@@ -234,7 +347,8 @@ impl World {
                 self.wait_status = 0;
                 self.questions = 0;
                 self.left = self.steps.clone().into_iter();
-                self.running = Some(Running::new(&self.runtime, self.port, self.context));
+                let (port, context) = (self.port, self.context);
+                self.running = Some(Running::new(&self.runtime, port, context, &self.about));
                 (0, String::new())
             }
             ["bootout", target] if target.ends_with(&format!("/{LABEL}")) => {
@@ -333,6 +447,7 @@ impl FakeSplash {
             running: None,
             calls: Vec::new(),
             event: None,
+            about: About::default(),
             questions: 0,
             left: Vec::new().into_iter(),
             ending: None,
@@ -373,11 +488,23 @@ impl FakeSplash {
     }
 
     pub fn foreign_with(&self, port: u16, model: &str) -> Running {
-        let mut running = Running::new(&self.runtime, port, 65_536);
+        self.with_process(port, model, None)
+    }
+
+    fn with_process(&self, port: u16, model: &str, process: Option<Process>) -> Running {
+        let mut running = Running::new(&self.runtime, port, 65_536, &self.world().about);
+        if let Some(process) = process {
+            running.process = process;
+        }
         running.take_lock(model);
         running.write(r#""ready""#);
         running.set_ready(true);
         running
+    }
+
+    /// The same, but it ends when its process is asked to. `lasts` is how long that takes.
+    pub fn in_terminal(&self, port: u16, lasts: Duration) -> Foreign {
+        Foreign::new(self.with_process(port, MODEL, Some(Process::slow(lasts))))
     }
 }
 

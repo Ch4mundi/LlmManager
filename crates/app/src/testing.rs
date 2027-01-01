@@ -28,6 +28,7 @@ use llm_core::paths::Paths;
 use llm_core::registry::{Entry, Registry, Runner};
 use llm_core::removal::{self, Running, Trash};
 use llm_core::settings::Settings;
+use llm_core::splash::{self, Splash};
 use llm_core::system::{Memory, Pressure, Sample, Swap, Usage};
 use llm_core::trial::{self, Around, Heat, Power, Surroundings};
 use llm_core::zsh_sync;
@@ -211,6 +212,9 @@ impl TestApp {
 
         Settings::defaults(language).save(paths).unwrap();
         let poll = Duration::from_millis(5);
+        // Never started here, and nothing of the app listens on this port.
+        let (launchctl, timing) = (programs.launchctl.clone(), splash::Timing::default());
+        let splash = Splash::new(paths.clone(), launchctl, 1, timing);
         let llama = LlamaServer::new(
             paths.clone(),
             programs.launchctl,
@@ -237,6 +241,7 @@ impl TestApp {
                 paths.clone(),
                 llama,
                 lm_studio,
+                splash,
                 programs.ollama_port,
                 programs.memory,
             ),

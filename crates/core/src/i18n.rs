@@ -406,6 +406,8 @@ pub struct Texts {
     pub why_not_remembered: &'static str,
     /// Name with size, and program
     pub is_loaded_in: fn(&str, &str) -> String,
+    /// Name of a model, if it is known, and port
+    pub in_foreign_splash: fn(Option<&str>, u16) -> String,
     pub port_is_taken: fn(u16) -> String,
     /// Number of models that go, and key of the one that comes
     pub unload_question: fn(usize, &str) -> String,
@@ -1483,6 +1485,12 @@ pub const DE: Texts = Texts {
     not_remembered: "Das Modell läuft, aber der gewählte Kontext wurde nicht gespeichert.",
     why_not_remembered: "Beim nächsten Mal musst du ihn wieder auswählen. Prüfe, ob die Modellliste beschädigt ist.",
     is_loaded_in: |name, program| format!("{name} ist in {program} geladen."),
+    in_foreign_splash: |name, port| {
+        let name = name.unwrap_or("Ein Modell");
+        format!(
+            "{name} ist in einem Splash geladen, das im Terminal gestartet wurde (Port {port}). Dieses Splash wird dabei beendet."
+        )
+    },
     port_is_taken: |port| {
         format!(
             "Ein anderes Programm benutzt Port {port} und hat vielleicht auch ein Modell geladen."
@@ -2893,6 +2901,12 @@ pub const EN: Texts = Texts {
     not_remembered: "The model is running, but the chosen context was not saved.",
     why_not_remembered: "You have to choose it again next time. Check whether the model list is damaged.",
     is_loaded_in: |name, program| format!("{name} is loaded in {program}."),
+    in_foreign_splash: |name, port| {
+        let name = name.unwrap_or("A model");
+        format!(
+            "{name} is loaded in a Splash that was started in the terminal (port {port}). This Splash will be quit."
+        )
+    },
     port_is_taken: |port| {
         format!("Another program uses port {port} and may have loaded a model too.")
     },
