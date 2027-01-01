@@ -53,6 +53,9 @@ pub struct Programs {
     pub lms: PathBuf,
     pub lm_studio_port: u16,
     pub ollama_port: u16,
+    /// Another one than for llama-server, because both stand in for a single service
+    pub splash_launchctl: PathBuf,
+    pub splash_port: u16,
     pub hugging_face: String,
     pub downloads: DownloadAccess,
     pub tests: TestAccess,
@@ -123,6 +126,8 @@ impl Default for Programs {
             lms: "/nonexistent/lms".into(),
             lm_studio_port: 1,
             ollama_port: 1,
+            splash_launchctl: "/nonexistent/launchctl".into(),
+            splash_port: 1,
             hugging_face: "http://127.0.0.1:1".to_owned(),
             downloads: DownloadAccess {
                 options: Options {
@@ -194,10 +199,13 @@ impl TestApp {
             programs.llama_port,
             programs.lm_studio_port,
             programs.ollama_port,
+            programs.splash_port,
         ];
-        assert!(!ports.iter().any(|port| [8080, 1234, 11434].contains(port)));
+        let real_ports = [8080, 1234, 11434, splash::PORT];
+        assert!(!ports.iter().any(|port| real_ports.contains(port)));
         assert!(programs.hugging_face.starts_with("http://127.0.0.1:"));
         assert!(!programs.launchctl.starts_with("/bin"));
+        assert!(!programs.splash_launchctl.starts_with("/bin"));
         assert!(!programs.lms.starts_with(&real.home));
         assert_ne!(paths.launch_agents, real.launch_agents);
         assert_ne!(paths.llm_serve, real.llm_serve);
@@ -212,9 +220,18 @@ impl TestApp {
 
         Settings::defaults(language).save(paths).unwrap();
         let poll = Duration::from_millis(5);
-        // Never started here, and nothing of the app listens on this port.
-        let (launchctl, timing) = (programs.launchctl.clone(), splash::Timing::default());
-        let splash = Splash::new(paths.clone(), launchctl, 1, timing);
+        let splash = Splash::new(
+            paths.clone(),
+            programs.splash_launchctl,
+            programs.splash_port,
+            splash::Timing {
+                poll,
+                stop_poll: poll,
+                // A test that fails waits for a start that goes on.
+                stall: Duration::from_secs(10),
+                ..splash::Timing::default()
+            },
+        );
         let llama = LlamaServer::new(
             paths.clone(),
             programs.launchctl,

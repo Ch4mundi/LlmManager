@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::hugging_face::Date;
 use crate::memory::{Estimate, EstimateKind};
 use crate::removal::{Holder, Obstacle};
+use crate::splash;
 use crate::trial::{Case, CaseOutcome, Doubt, Heat, Job, JobProblem, Part, TrialError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,6 +138,10 @@ pub struct Texts {
     pub need_of_limit: fn(&str, &str) -> String,
     pub fits_hint: &'static str,
     pub tight_hint: &'static str,
+    /// Instead of "tight" if Splash reads a part of the weights from the SSD
+    pub partly_on_ssd: &'static str,
+    /// Takes the estimate of this part: `about 0.8 GB`.
+    pub partly_on_ssd_hint: fn(&str) -> String,
     pub waiting_hint: &'static str,
     pub late_load_hint: &'static str,
     pub too_big_hint: &'static str,
@@ -144,6 +149,7 @@ pub struct Texts {
     pub why_missing_files: fn(&str) -> String,
     pub why_cache_type: &'static str,
     pub why_missing_values: &'static str,
+    pub why_not_measured: &'static str,
     pub why_maybe_too_big: &'static str,
     pub why_no_limit: &'static str,
     pub context: &'static str,
@@ -177,6 +183,8 @@ pub struct Texts {
     /// Takes the maximum of the model.
     pub context_hint_max: fn(&str) -> String,
     pub flags_hint: &'static str,
+    /// The same for Splash
+    pub flags_hint_splash: &'static str,
     pub description: &'static str,
     pub description_hint: &'static str,
     pub notes_hint: &'static str,
@@ -300,6 +308,8 @@ pub struct Texts {
 
     pub model_list: &'static str,
     pub no_list_entry: &'static str,
+    /// There is only one for Splash.
+    pub no_entry_for_llama_cpp: &'static str,
     pub mlx_without_entry: &'static str,
     pub ollama_only_listed: &'static str,
     pub reading_list: &'static str,
@@ -320,23 +330,38 @@ pub struct Texts {
     pub model_name_copied: &'static str,
     pub text_not_copied: &'static str,
     pub others_use_orion: &'static str,
+    /// What to type in the terminal
+    pub for_hermes: &'static str,
+    pub copy_command: &'static str,
+    pub command_copied: &'static str,
+    pub splash_hermes_hint: &'static str,
 
     pub server: &'static str,
     pub server_checking: &'static str,
     pub server_unknown: &'static str,
     pub server_stopped: &'static str,
     pub server_failed: &'static str,
+    /// It was running before.
+    pub server_ended: &'static str,
     pub server_loading: &'static str,
+    /// Splash prepares the first answer.
+    pub server_warming_up: &'static str,
+    /// Done and all
+    pub steps: fn(u64, u64) -> String,
     pub server_switching: &'static str,
     pub server_stopping: &'static str,
     pub server_cancelling: &'static str,
     pub server_running: &'static str,
+    /// Splash only loads the model again with the next question.
+    pub server_released: &'static str,
     pub server_silent: &'static str,
     pub server_crashed: &'static str,
     pub opening_lm_studio: &'static str,
     /// Takes the port.
     pub server_other: fn(u16) -> String,
     pub in_program: fn(&str) -> String,
+    /// Key and program, where the key alone does not say enough
+    pub key_in_program: fn(&str, &str) -> String,
     /// Name and program
     pub also_loaded: fn(&str, &str) -> String,
     pub maybe_loaded: fn(&str) -> String,
@@ -391,8 +416,15 @@ pub struct Texts {
     pub starts_with_chosen: fn(&str) -> String,
     pub restart_with_context: fn(&str) -> String,
     pub not_from_app: &'static str,
-    /// For a model that is loaded in LM Studio
-    pub start_in_llama_cpp: &'static str,
+    /// Takes the program.
+    pub start_with: fn(&str) -> String,
+    /// Takes the context.
+    pub first_start_in_splash: fn(&str) -> String,
+    pub released_hint: &'static str,
+    /// Nothing of it can be seen from outside.
+    pub long_first_start: &'static str,
+    /// Takes the port.
+    pub splash_from_terminal: fn(u16) -> String,
     pub unload_it_there: &'static str,
     pub ollama_hint: fn(&str) -> String,
     pub other_is_busy: fn(&str) -> String,
@@ -401,6 +433,7 @@ pub struct Texts {
 
     /// Takes the key.
     pub start_failed: fn(&str) -> String,
+    pub run_failed: fn(&str) -> String,
     pub unload_failed: &'static str,
     pub not_remembered: &'static str,
     pub why_not_remembered: &'static str,
@@ -413,6 +446,9 @@ pub struct Texts {
     pub unload_question: fn(usize, &str) -> String,
     pub start_anyway_question: fn(&str) -> String,
     pub unload_foreign_question: fn(&str) -> String,
+    /// Name of a model, if it is known, and port
+    pub end_foreign_splash_question: fn(Option<&str>, u16) -> String,
+    pub end_splash: &'static str,
     pub unload: &'static str,
     pub unload_and_start: &'static str,
     pub stop_failed: &'static str,
@@ -448,7 +484,7 @@ pub struct Texts {
     pub why_lm_studio_failed: &'static str,
     pub why_smaller_context: fn(&str, &str) -> String,
     pub why_not_unloaded: &'static str,
-    pub why_splash: &'static str,
+    pub why_splash: fn(&splash::Problem) -> String,
 
     pub about_model: &'static str,
     pub architecture: &'static str,
@@ -1144,6 +1180,12 @@ pub const DE: Texts = Texts {
     need_of_limit: |need, limit| format!("{need} von {limit}"),
     fits_hint: "Passt mit Reserve: Der Bedarf liegt bei höchstens 80 % des Limits.",
     tight_hint: "Passt nur mit wenig Reserve. Schließe vorher große Apps.",
+    partly_on_ssd: "Passt, teils auf SSD",
+    partly_on_ssd_hint: |size| {
+        format!(
+            "Auf der SSD bleiben {size}, die Splash bei Bedarf liest. Es nutzt fast den ganzen Speicher, also schließe vorher große Apps."
+        )
+    },
     waiting_hint: "macOS lässt zwischen zwei Starts des Servers etwas Zeit vergehen.",
     late_load_hint: "LM Studio lädt das abgebrochene Modell vielleicht noch zu Ende. Erst danach ist Platz für das nächste.",
     too_big_hint: "Das Modell braucht mehr Speicher, als die GPU nutzen darf.",
@@ -1153,6 +1195,7 @@ pub const DE: Texts = Texts {
     },
     why_cache_type: "Die Extra-Flags nennen einen unbekannten Zahlentyp für den Kontext-Cache.",
     why_missing_values: "Den Modelldateien fehlen Angaben, die für die Berechnung nötig sind.",
+    why_not_measured: "Für dieses Modell mit diesen Einstellungen hat noch niemand gemessen, was Splash braucht.",
     why_maybe_too_big: "Bekannt ist nur die Obergrenze, und die liegt über dem Limit. Das Modell kann trotzdem passen.",
     why_no_limit: "Das Speicherlimit dieses Macs konnte nicht gelesen werden.",
     context: "Kontext",
@@ -1184,6 +1227,7 @@ pub const DE: Texts = Texts {
         format!("Anzahl der Tokens, zum Beispiel 65536 oder 64K. Das Modell kann höchstens {max}.")
     },
     flags_hint: "Für llama-server, getrennt durch Leerzeichen.",
+    flags_hint_splash: "Für Splash, getrennt durch Leerzeichen. --max-memory 16G lässt mehr Speicher für andere Apps, dafür kommt mehr von der SSD, und die Antworten werden langsamer. --idle-release 30m hält das Modell nach der letzten Frage länger im Speicher, sonst 10 Minuten.",
     description: "Beschreibung",
     description_hint: "Steht im Menü von llm-start.",
     notes_hint: "Nur für dich.",
@@ -1364,6 +1408,7 @@ pub const DE: Texts = Texts {
 
     model_list: "Modellliste",
     no_list_entry: "Für dieses Modell gibt es noch keinen Eintrag.",
+    no_entry_for_llama_cpp: "Für llama.cpp gibt es noch keinen Eintrag.",
     mlx_without_entry: "Noch kein Eintrag. Der erste Start legt einen mit dem gewählten Kontext an.",
     ollama_only_listed: "Modelle von Ollama zeigt LlmManager nur an.",
     reading_list: "Die Modellliste wird gelesen …",
@@ -1383,22 +1428,31 @@ pub const DE: Texts = Texts {
     model_name_copied: "Modellname kopiert",
     text_not_copied: "Das Kopieren hat nicht funktioniert.",
     others_use_orion: "hermes und opencode verwenden weiterhin Orion. LlmManager ändert ihre Einstellungen nicht.",
+    for_hermes: "hermes damit starten",
+    copy_command: "Befehl kopieren",
+    command_copied: "Befehl kopiert",
+    splash_hermes_hint: "Im Terminal eingeben. Der Befehl benutzt ein eigenes Profil von hermes; hermes allein verwendet weiterhin Orion.",
 
     server: "Lokaler Server",
     server_checking: "Status wird gelesen",
     server_unknown: "Status unbekannt",
     server_stopped: "Gestoppt",
     server_failed: "Start fehlgeschlagen",
+    server_ended: "Unerwartet beendet",
     server_loading: "Wird geladen",
+    server_warming_up: "Wärmt auf",
+    steps: |done, steps| format!("{done} von {steps} Schritten"),
     server_switching: "Startet gleich",
     server_stopping: "Wird gestoppt",
     server_cancelling: "Wird abgebrochen",
     server_running: "Läuft",
+    server_released: "Läuft, Speicher frei",
     server_silent: "Antwortet nicht",
     server_crashed: "Abgestürzt, startet neu",
     opening_lm_studio: "LM Studio wird geöffnet",
     server_other: |port| format!("Port {port} ist belegt"),
     in_program: |program| format!("in {program}"),
+    key_in_program: |key, program| format!("{key} ({program})"),
     also_loaded: |name, program| format!("In {program} geladen: {name}"),
     maybe_loaded: |program| format!("{program} sagt nicht, was geladen ist."),
     with_context: |context| format!("{context} Kontext"),
@@ -1469,7 +1523,17 @@ pub const DE: Texts = Texts {
     starts_with_chosen: |context| format!("Startet mit {context} Kontext, wie unten gewählt."),
     restart_with_context: |context| format!("Mit {context} Kontext neu laden"),
     not_from_app: "In LM Studio geladen, aber nicht von LlmManager.",
-    start_in_llama_cpp: "Mit llama.cpp starten",
+    start_with: |program| format!("Mit {program} starten"),
+    first_start_in_splash: |context| {
+        format!(
+            "Der erste Start mit Splash legt einen Eintrag mit {context} Kontext in der Modellliste an."
+        )
+    },
+    released_hint: "Eine Weile kam keine Frage, darum hat Splash den Speicher freigegeben. Die nächste Frage lädt das Modell wieder.",
+    long_first_start: "Nach einem Update von Splash kann der erste Start bis zu drei Minuten dauern.",
+    splash_from_terminal: |port| {
+        format!("Im Terminal gestartet, nicht von LlmManager (Port {port}).")
+    },
     unload_it_there: "LM Studio nennt keinen Namen dafür. Entlade das Modell deshalb direkt in LM Studio.",
     ollama_hint: |name| {
         format!(
@@ -1481,6 +1545,7 @@ pub const DE: Texts = Texts {
     mlx_without_key: "Für dieses Modell ist kein eindeutiger Name für LM Studio bekannt. Lade es direkt in LM Studio.",
 
     start_failed: |key| format!("{key} wurde nicht gestartet."),
+    run_failed: |key| format!("{key} hat sich unerwartet beendet."),
     unload_failed: "Das Modell wurde nicht entladen.",
     not_remembered: "Das Modell läuft, aber der gewählte Kontext wurde nicht gespeichert.",
     why_not_remembered: "Beim nächsten Mal musst du ihn wieder auswählen. Prüfe, ob die Modellliste beschädigt ist.",
@@ -1501,6 +1566,11 @@ pub const DE: Texts = Texts {
     unload_foreign_question: |name| {
         format!("{name} wurde nicht von LlmManager geladen. Trotzdem entladen?")
     },
+    end_foreign_splash_question: |name, port| {
+        let name = name.unwrap_or("einem unbekannten Modell");
+        format!("Splash mit {name} wurde im Terminal gestartet (Port {port}). Trotzdem beenden?")
+    },
+    end_splash: "Beenden",
     unload: "Entladen",
     unload_and_start: "Entladen und starten",
     stop_failed: "Der Server wurde nicht gestoppt.",
@@ -1573,7 +1643,74 @@ pub const DE: Texts = Texts {
         )
     },
     why_not_unloaded: "LM Studio hat das Modell nicht entladen. Entlade es direkt in LM Studio.",
-    why_splash: "Dieser Eintrag gehört zu Splash. Die App kann ihn noch nicht starten.",
+    why_splash: |problem| {
+        use splash::Problem;
+        let size = |bytes: u64| Language::German.size(bytes);
+        let text = match problem {
+            Problem::ProgramMissing(_) => "Splash ist nicht installiert.",
+            Problem::DraftMissing(name) => {
+                return format!(
+                    "Splash braucht dazu noch das kleine Zusatzmodell {name}. LlmManager lädt es nicht selbst."
+                );
+            }
+            Problem::PortInUse(port) => {
+                return format!(
+                    "Ein anderes Programm benutzt Port {port}, den Splash braucht. Beende es zuerst."
+                );
+            }
+            Problem::StartedElsewhere(holder) => {
+                return format!(
+                    "Inzwischen wurde im Terminal ein anderes Splash gestartet (Port {}). Beende es zuerst.",
+                    holder.port
+                );
+            }
+            Problem::FlagNotAllowed(flag) => {
+                return format!(
+                    "Das Flag {flag} ist für Splash nicht erlaubt. Entferne es aus dem Eintrag."
+                );
+            }
+            Problem::TooLittleMemory {
+                required, budget, ..
+            } => {
+                return format!(
+                    "Splash braucht mindestens {} und darf nur {} nutzen. Wähle einen kleineren Kontext, oder erhöhe --max-memory im Eintrag.",
+                    size(*required),
+                    size(*budget)
+                );
+            }
+            Problem::SmallerContext { wanted, found } => {
+                let context = |tokens| Language::German.context(tokens);
+                return format!(
+                    "Splash bietet nur {} Kontext an statt {}. Wähle im Eintrag einen kleineren.",
+                    context(*found),
+                    context(*wanted)
+                );
+            }
+            Problem::BadSetting => {
+                "Splash versteht eine Einstellung des Eintrags nicht. Die letzten Zeilen des Protokolls nennen sie."
+            }
+            Problem::BadModel => "Splash kann dieses Modell nicht ausführen.",
+            Problem::BadDevice => {
+                "Splash läuft auf diesem Mac nicht. Es braucht einen M3 oder neuer und ein aktuelles macOS."
+            }
+            Problem::Updating => "Splash wird gerade aktualisiert. Versuche es danach noch einmal.",
+            Problem::BadInstallation => {
+                "Splash ist nicht vollständig installiert. Installiere es neu."
+            }
+            Problem::GaveUp => "Splash ist mehrmals hintereinander abgestürzt und hat aufgegeben.",
+            Problem::NotLoaded => {
+                "Splash konnte das Modell nicht laden. Die letzten Zeilen des Protokolls sagen mehr."
+            }
+            Problem::Crashed => {
+                "Splash ist abgestürzt. Oft fehlt dann Speicher: Schließe große Apps, und versuche es noch einmal."
+            }
+            Problem::Ended => {
+                "Splash hat sich ohne bekannten Grund beendet. Vielleicht helfen die letzten Zeilen des Protokolls weiter."
+            }
+            Problem::OtherRunner => "Die App kann das mit Splash nicht.",
+        };
+        text.to_owned()
+    },
 
     about_model: "Modell",
     architecture: "Architektur",
@@ -2240,7 +2377,7 @@ pub const DE: Texts = Texts {
             "Splash lädt das Modell gerade. Brich das zuerst ab, oder stoppe es.".to_owned()
         }
         Obstacle::Unclear(Holder::Splash) => {
-            "Splash läuft, und die App erkennt noch nicht, welche Dateien es benutzt. Beende Splash zuerst.".to_owned()
+            "Splash läuft, sagt aber nicht, welche Dateien es benutzt. Beende Splash zuerst.".to_owned()
         }
         Obstacle::Test => "Gerade läuft ein Test. Warte, bis er fertig ist, oder brich ihn ab.".to_owned(),
         Obstacle::Download => {
@@ -2572,6 +2709,12 @@ pub const EN: Texts = Texts {
     need_of_limit: |need, limit| format!("{need} of {limit}"),
     fits_hint: "Fits with room to spare: the need is at most 80% of the limit.",
     tight_hint: "Fits with little room to spare. Close big apps first.",
+    partly_on_ssd: "Fits, partly on SSD",
+    partly_on_ssd_hint: |size| {
+        format!(
+            "Splash leaves {size} on the SSD and reads it when needed. It uses almost all of the memory, so close big apps first."
+        )
+    },
     waiting_hint: "macOS leaves some time between two starts of the server.",
     late_load_hint: "LM Studio may still finish loading the cancelled model. Only then is there room for the next one.",
     too_big_hint: "The model needs more memory than the GPU may use.",
@@ -2579,6 +2722,7 @@ pub const EN: Texts = Texts {
     why_missing_files: |files| format!("The extra flags name a file that does not exist: {files}"),
     why_cache_type: "The extra flags name an unknown number type for the context cache.",
     why_missing_values: "The model files lack values that the calculation needs.",
+    why_not_measured: "Nobody has measured yet what Splash needs for this model with these settings.",
     why_maybe_too_big: "Only the upper bound is known, and it is above the limit. The model may still fit.",
     why_no_limit: "The memory limit of this Mac could not be read.",
     context: "Context",
@@ -2610,6 +2754,7 @@ pub const EN: Texts = Texts {
         format!("Number of tokens, for example 65536 or 64K. The model can do at most {max}.")
     },
     flags_hint: "For llama-server, separated by spaces.",
+    flags_hint_splash: "For Splash, separated by spaces. --max-memory 16G leaves more memory for other apps, but more comes from the SSD, and the answers get slower. --idle-release 30m keeps the model in memory longer after the last question, otherwise 10 minutes.",
     description: "Description",
     description_hint: "Shown in the menu of llm-start.",
     notes_hint: "Only for you.",
@@ -2784,6 +2929,7 @@ pub const EN: Texts = Texts {
 
     model_list: "Model list",
     no_list_entry: "There is no entry for this model yet.",
+    no_entry_for_llama_cpp: "There is no entry for llama.cpp yet.",
     mlx_without_entry: "There is no entry yet. The first start adds one with the chosen context.",
     ollama_only_listed: "LlmManager only lists the models of Ollama.",
     reading_list: "Reading the model list …",
@@ -2803,22 +2949,31 @@ pub const EN: Texts = Texts {
     model_name_copied: "Model name copied",
     text_not_copied: "Copying did not work.",
     others_use_orion: "hermes and opencode keep using Orion. LlmManager does not change their settings.",
+    for_hermes: "Start hermes with it",
+    copy_command: "Copy command",
+    command_copied: "Command copied",
+    splash_hermes_hint: "Type it in the terminal. The command uses a hermes profile of its own; hermes alone keeps using Orion.",
 
     server: "Local server",
     server_checking: "Reading the status",
     server_unknown: "Status unknown",
     server_stopped: "Stopped",
     server_failed: "Start failed",
+    server_ended: "Ended unexpectedly",
     server_loading: "Loading",
+    server_warming_up: "Warming up",
+    steps: |done, steps| format!("{done} of {steps} steps"),
     server_switching: "Starting next",
     server_stopping: "Stopping",
     server_cancelling: "Cancelling",
     server_running: "Running",
+    server_released: "Running, memory free",
     server_silent: "Not responding",
     server_crashed: "Crashed, restarting",
     opening_lm_studio: "Opening LM Studio",
     server_other: |port| format!("Port {port} is in use"),
     in_program: |program| format!("in {program}"),
+    key_in_program: |key, program| format!("{key} ({program})"),
     also_loaded: |name, program| format!("Loaded in {program}: {name}"),
     maybe_loaded: |program| format!("{program} does not say what is loaded."),
     with_context: |context| format!("{context} context"),
@@ -2885,7 +3040,17 @@ pub const EN: Texts = Texts {
     starts_with_chosen: |context| format!("Starts with {context} context, as chosen below."),
     restart_with_context: |context| format!("Load again with {context} context"),
     not_from_app: "Loaded in LM Studio, but not by LlmManager.",
-    start_in_llama_cpp: "Start with llama.cpp",
+    start_with: |program| format!("Start with {program}"),
+    first_start_in_splash: |context| {
+        format!(
+            "The first start with Splash adds an entry with {context} context to the model list."
+        )
+    },
+    released_hint: "There was no question for a while, so Splash has freed the memory. The next question loads the model again.",
+    long_first_start: "After an update of Splash, the first start can take up to three minutes.",
+    splash_from_terminal: |port| {
+        format!("Started in the terminal, not by LlmManager (port {port}).")
+    },
     unload_it_there: "LM Studio gives no name for it, so unload the model in LM Studio itself.",
     ollama_hint: |name| {
         format!(
@@ -2897,6 +3062,7 @@ pub const EN: Texts = Texts {
     mlx_without_key: "No unique name for LM Studio is known for this model. Load it in LM Studio itself.",
 
     start_failed: |key| format!("{key} was not started."),
+    run_failed: |key| format!("{key} ended unexpectedly."),
     unload_failed: "The model was not unloaded.",
     not_remembered: "The model is running, but the chosen context was not saved.",
     why_not_remembered: "You have to choose it again next time. Check whether the model list is damaged.",
@@ -2918,6 +3084,11 @@ pub const EN: Texts = Texts {
     unload_foreign_question: |name| {
         format!("{name} was not loaded by LlmManager. Unload it anyway?")
     },
+    end_foreign_splash_question: |name, port| {
+        let name = name.unwrap_or("an unknown model");
+        format!("Splash with {name} was started in the terminal (port {port}). Quit it anyway?")
+    },
+    end_splash: "Quit",
     unload: "Unload",
     unload_and_start: "Unload and start",
     stop_failed: "The server was not stopped.",
@@ -2988,7 +3159,72 @@ pub const EN: Texts = Texts {
         )
     },
     why_not_unloaded: "LM Studio has not unloaded the model. Unload it in LM Studio itself.",
-    why_splash: "This entry belongs to Splash. The app cannot start it yet.",
+    why_splash: |problem| {
+        use splash::Problem;
+        let size = |bytes: u64| Language::English.size(bytes);
+        let text = match problem {
+            Problem::ProgramMissing(_) => "Splash is not installed.",
+            Problem::DraftMissing(name) => {
+                return format!(
+                    "Splash also needs the small extra model {name}. LlmManager does not download it itself."
+                );
+            }
+            Problem::PortInUse(port) => {
+                return format!(
+                    "Another program uses port {port}, which Splash needs. Quit it first."
+                );
+            }
+            Problem::StartedElsewhere(holder) => {
+                return format!(
+                    "Meanwhile, another Splash was started in the terminal (port {}). Quit it first.",
+                    holder.port
+                );
+            }
+            Problem::FlagNotAllowed(flag) => {
+                return format!(
+                    "The flag {flag} is not allowed for Splash. Remove it from the entry."
+                );
+            }
+            Problem::TooLittleMemory {
+                required, budget, ..
+            } => {
+                return format!(
+                    "Splash needs at least {} and may only use {}. Choose a smaller context, or raise --max-memory in the entry.",
+                    size(*required),
+                    size(*budget)
+                );
+            }
+            Problem::SmallerContext { wanted, found } => {
+                let context = |tokens| Language::English.context(tokens);
+                return format!(
+                    "Splash only offers a context of {} instead of {}. Choose a smaller one in the entry.",
+                    context(*found),
+                    context(*wanted)
+                );
+            }
+            Problem::BadSetting => {
+                "Splash does not understand a setting of the entry. The last lines of the log name it."
+            }
+            Problem::BadModel => "Splash cannot run this model.",
+            Problem::BadDevice => {
+                "Splash does not run on this Mac. It needs an M3 or newer and a recent macOS."
+            }
+            Problem::Updating => "Splash is being updated. Try again afterwards.",
+            Problem::BadInstallation => "Splash is not installed completely. Install it again.",
+            Problem::GaveUp => "Splash crashed several times in a row and has given up.",
+            Problem::NotLoaded => {
+                "Splash could not load the model. The last lines of the log say more."
+            }
+            Problem::Crashed => {
+                "Splash crashed. Often there is not enough memory then: close big apps and try again."
+            }
+            Problem::Ended => {
+                "Splash ended for an unknown reason. The last lines of the log may help."
+            }
+            Problem::OtherRunner => "The app cannot do this with Splash.",
+        };
+        text.to_owned()
+    },
 
     about_model: "Model",
     architecture: "Architecture",
@@ -3609,7 +3845,7 @@ pub const EN: Texts = Texts {
             "Splash is loading the model. Cancel that first, or stop it.".to_owned()
         }
         Obstacle::Unclear(Holder::Splash) => {
-            "Splash is running, and the app cannot tell yet which files it uses. Quit Splash first.".to_owned()
+            "Splash is running, but it does not say which files it uses. Quit Splash first.".to_owned()
         }
         Obstacle::Test => "A test is running. Wait until it is done, or cancel it.".to_owned(),
         Obstacle::Download => {

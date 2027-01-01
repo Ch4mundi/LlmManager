@@ -35,9 +35,13 @@ pub mod fake_lm_studio;
 #[allow(dead_code)]
 #[path = "../../../core/tests/support/fake_ollama.rs"]
 pub mod fake_ollama;
+#[allow(dead_code)]
+#[path = "../../../core/tests/support/fake_splash.rs"]
+pub mod fake_splash;
 pub mod lm_studio;
 mod memory;
 mod menu_bar;
+pub mod splash;
 pub mod window;
 
 pub const SMALL: &str = "lmstudio:unsloth/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf";
@@ -462,7 +466,10 @@ impl Mac {
 
     /// Only llama-server is replaced in `programs`.
     pub fn with_programs(language: Language, programs: Programs) -> Self {
-        let home = home_with_entries();
+        Self::in_home(home_with_entries(), language, programs)
+    }
+
+    pub fn in_home(home: TestHome, language: Language, programs: Programs) -> Self {
         let paths = &home.paths;
         let fake = FakeLaunchd::install(
             &paths.home,

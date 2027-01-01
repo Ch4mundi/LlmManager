@@ -584,7 +584,7 @@ impl Control {
         &self.lm_studio
     }
 
-    pub(crate) fn splash(&self) -> &Splash {
+    pub fn splash(&self) -> &Splash {
         &self.splash
     }
 

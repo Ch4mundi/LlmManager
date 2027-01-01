@@ -1,5 +1,6 @@
 //! Everything about one model: what it needs, how it starts, and its files.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use dioxus::prelude::*;
@@ -231,11 +232,22 @@ fn Memory(id: String) -> Element {
         return rsx! {};
     };
 
-    let entries = entries_for(&list, model);
-    let used = match &*list {
-        ListState::Open(list) => list.entry_or_main(model, selection.key.as_deref()),
+    // What a start in Splash needs is interesting before the first one too.
+    let new = match &*list {
+        ListState::Open(list) => list.new_splash_entry(model),
         ListState::Reading | ListState::Failed { .. } => None,
     };
+    let new = new.map(|entry| Configured::new(entry, None));
+    let mut entries = entries_for(&list, model);
+    let main = match &*list {
+        ListState::Open(list) => list.main_entry(model),
+        ListState::Reading | ListState::Failed { .. } => None,
+    };
+    entries.extend(&new);
+    let is_chosen =
+        |configured: &&&Configured| Some(&configured.entry.key) == selection.key.as_ref();
+    let used = entries.iter().find(is_chosen).copied().or(main);
+    let programs = programs_of(&entries);
     let used_key = used.map(|configured| configured.entry.key.clone());
     let has_flags = used.is_some_and(|configured| !configured.entry.extra_flags.is_empty());
     let judgement = judge(model, used, selection.context, overview.limit());
@@ -280,7 +292,7 @@ fn Memory(id: String) -> Element {
                 fieldset { class: "segments",
                     legend { {texts.flags_of} }
                     div {
-                        for key in entries.iter().map(|configured| configured.entry.key.clone()) {
+                        for (key, program) in entries.iter().map(|c| (c.entry.key.clone(), c.entry.runner.program())) {
                             label { key: "{key}",
                                 input {
                                     r#type: "radio",
@@ -296,7 +308,13 @@ fn Memory(id: String) -> Element {
                                         }
                                     },
                                 }
-                                span { {key.clone()} }
+                                span {
+                                    if programs > 1 {
+                                        {(texts.key_in_program)(&key, program)}
+                                    } else {
+                                        {key.clone()}
+                                    }
+                                }
                             }
                         }
                     }
@@ -320,6 +338,12 @@ fn entries_for<'a>(list: &'a ListState, model: &Model) -> Vec<&'a Configured> {
         ListState::Open(list) => list.entries_for(model).collect(),
         ListState::Reading | ListState::Failed { .. } => Vec::new(),
     }
+}
+
+/// How many different programs start these entries
+fn programs_of(entries: &[&Configured]) -> usize {
+    let programs: HashSet<&str> = entries.iter().map(|c| c.entry.runner.program()).collect();
+    programs.len()
 }
 
 /// How the model is started: its entries in `models.toml`.
@@ -353,6 +377,10 @@ fn Entries(id: String) -> Element {
         // The message above the list already says it.
         ListState::Failed { .. } => return rsx! {},
     };
+    let programs = programs_of(&entries);
+    // The first start in Splash makes an entry of its own, but llama.cpp needs one too.
+    let is_splash = |c: &&Configured| matches!(c.entry.runner, registry::Runner::Splash { .. });
+    let is_only_splash = !entries.is_empty() && entries.iter().all(is_splash);
 
     rsx! {
         // Gets the keyboard focus when an entry is gone.
@@ -371,6 +399,8 @@ fn Entries(id: String) -> Element {
                 Entry {
                     key: "{configured.entry.key}",
                     title: configured.entry.key.clone(),
+                    program: (programs > 1 || is_only_splash)
+                        .then(|| configured.entry.runner.program()),
                     is_default: configured.is_default,
                     alias: configured.entry.model_name(),
                     context: language.number(configured.entry.context),
@@ -390,6 +420,10 @@ fn Entries(id: String) -> Element {
                     }
                 }
             }
+            if is_only_splash {
+                p { class: "hint", {texts.no_entry_for_llama_cpp} }
+                AddEntry { id: id.clone() }
+            }
         }
     }
 }
@@ -397,6 +431,7 @@ fn Entries(id: String) -> Element {
 #[component]
 fn Entry(
     title: String,
+    program: Option<&'static str>,
     is_default: bool,
     alias: String,
     context: String,
@@ -413,13 +448,19 @@ fn Entry(
         article { class: "entry",
             h4 {
                 code { {title} }
+                if let Some(program) = program {
+                    span { class: "tag program", {program} }
+                }
                 if is_default {
                     span { class: "tag", {texts.default_model} }
                 }
             }
             if let Some(judgement) = judgement {
                 p { class: "entry-verdict",
-                    VerdictLabel { verdict: judgement.verdict }
+                    VerdictLabel {
+                        verdict: judgement.verdict,
+                        is_partly_on_ssd: judgement.moved_to_ssd > 0,
+                    }
                     span { {language.estimate(judgement.need)} }
                 }
             }

@@ -94,7 +94,10 @@ pub fn ModelList() -> Element {
                     }
                 }
                 if model.status == Status::Ready {
-                    VerdictLabel { verdict: row.judgement.verdict }
+                    VerdictLabel {
+                        verdict: row.judgement.verdict,
+                        is_partly_on_ssd: row.judgement.moved_to_ssd > 0,
+                    }
                 } else {
                     span {
                         class: if own.is_some() { "reason own" } else { "reason" },

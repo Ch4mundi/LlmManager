@@ -421,18 +421,23 @@ pub fn EditForm(id: String) -> Element {
     let first = use_hook(|| form.peek().as_ref().map(|form| form.draft.clone()));
 
     // Asked for every form, because an update can bring other flags.
-    let program = paths.llama_server.clone();
+    // The program of an entry never changes.
+    let runner = use_hook(|| form.peek().as_ref().map(|form| form.former.runner.clone()));
+    let (program, kind) = match &runner {
+        Some(Runner::Splash { .. }) => (paths.splash.clone(), Server::Splash),
+        _ => (paths.llama_server.clone(), Server::Llama),
+    };
     let known = use_resource(move || {
         let program = program.clone();
         async move {
-            match spawn_blocking(move || KnownFlags::read(&program, Server::Llama)).await {
+            match spawn_blocking(move || KnownFlags::read(&program, kind)).await {
                 Ok(Ok(known)) => Some(known),
                 Ok(Err(error)) => {
-                    warn!("the flags of llama-server are not known: {error}");
+                    warn!("the flags of {kind:?} are not known: {error}");
                     None
                 }
                 Err(error) => {
-                    error!("reading the flags of llama-server crashed: {error}");
+                    error!("reading the flags of {kind:?} crashed: {error}");
                     None
                 }
             }
@@ -447,8 +452,14 @@ pub fn EditForm(id: String) -> Element {
     });
     // Reads the files that the flags name.
     let setup = use_resource(move || {
-        let flags = flags();
-        async move { spawn_blocking(move || Setup::from_flags(&flags)).await.ok() }
+        let (flags, runner) = (flags(), runner.clone());
+        async move {
+            let read = spawn_blocking(move || match runner {
+                Some(runner) => Setup::of(&runner, &flags),
+                None => Setup::from_flags(&flags),
+            });
+            read.await.ok()
+        }
     });
 
     let overview = models.overview.read();
@@ -472,6 +483,11 @@ pub fn EditForm(id: String) -> Element {
     });
 
     let is_llama_cpp = matches!(form.former.runner, Runner::LlamaCpp { .. });
+    let flags_hint = match form.former.runner {
+        Runner::LlamaCpp { .. } => Some(texts.flags_hint),
+        Runner::Splash { .. } => Some(texts.flags_hint_splash),
+        Runner::LmStudio { .. } => None,
+    };
     let is_running = form.is_known && server.runs(&form.former);
     let is_saving = form.step == Step::Saving;
     let asks = matches!(form.step, Step::Asking(_));
@@ -576,12 +592,12 @@ pub fn EditForm(id: String) -> Element {
                 if let Some(judgement) = judgement {
                     Answer { judgement }
                 }
-                if is_llama_cpp {
+                if let Some(hint) = flags_hint {
                     {field(
                         Input::Flags,
                         texts.extra_flags,
                         &first.flags,
-                        vec![texts.flags_hint.to_owned()],
+                        vec![hint.to_owned()],
                         flag_warnings,
                     )}
                 }

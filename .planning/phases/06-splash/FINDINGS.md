@@ -97,3 +97,14 @@ MacBook Air M5, 24 GB, on power, 64K context, the model test of the app (questio
 - The process that launchd starts is the web server; the model is in its child `engine/splash serve-native`
 - Splash does not log `/ready`, `/v1/models` and `/status`
 - SIGTERM ended a Splash that was started by hand and had nothing to do in less than a second
+
+## Splash in the window (06-03, 2027-01-01)
+- **Memory rule**, from the plan of Splash itself (`memory_plan` in `/status`, 06-01): it stays 1 GiB below the GPU limit, or below `--max-memory`. From that go 1.84 GB working space and the cache of two full contexts (`int8`, 53.9 % of 16 bits). The rest is for the weights with the draft model; what has no room is read from the SSD
+- For `UD-IQ3_XXS` this gives 16.85 GB of weights in memory, as in the plan of Splash, and 0.77 GB on the SSD (really 0.88 GB). Need "at most 20.4 GB"; 18.0 to 18.3 GB were measured. **The constants come from this one file and this Mac**, so this is no independent check, and other files of Qwen4 can be off
+- A number is only shown for `qwen4exp`, if at most a third of the weights comes from the SSD and no flag changes the plan in an unknown way. Otherwise: "unknown"
+- `/status` is the only place that says whether the memory is free (`weights.released`). It is long, so only the window asks for it, not every step of a start
+- **The app does not keep Splash awake.** With the window of the app open and `/status` asked at every look, Splash freed its memory exactly 600 s after the last question: wired memory 21.1 to 3.0 GB. 38 minutes later the next question brought the weights back in 1.0 s, first token after 2.5 s, with 25,408 of 25,437 tokens still in the cache
+- hermes with real work, 6 requests, up to 43,183 tokens: 62 to 81 tokens per second, first token after 0.3 to 7.4 s, no error in the log
+- At most 21.5 GB wired and 0.1 GB free. Swap went from 1.0 to at most 2.5 GB, and macOS reported raised pressure in 54 of 1,648 looks (3 %). It fits, but it stays tight
+- The start from the button took 4 s, the second one from the menu bar 3 s
+- `splash hermes` uses the profile `splash`. hermes itself added a section `telemetry` there, with `enabled: false` and `send: false`. The app has nothing to do with it

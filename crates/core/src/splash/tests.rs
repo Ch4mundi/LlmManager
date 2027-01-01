@@ -372,7 +372,7 @@ fn what_is_missing_is_found_before_anything_is_stopped() {
     mac.entry = entry;
 
     let other = Server::start(listen(mac.fake.port), |_, _| (404, String::new()));
-    assert_eq!(mac.refused(), Reason::PortInUse);
+    assert_eq!(mac.refused(), Problem::PortInUse(mac.fake.port).into());
     drop(other);
 
     let weights = mac.draft("blobs/model.safetensors");
@@ -452,7 +452,6 @@ fn every_kind_of_failure() {
         assert_eq!(failure.log, ["m"]);
         failure.reason
     };
-    assert_eq!(reason("port"), Reason::PortInUse);
     for (kind, problem) in [
         ("configuration", Problem::BadSetting),
         ("model", Problem::BadModel),
@@ -465,6 +464,86 @@ fn every_kind_of_failure() {
     ] {
         assert_eq!(reason(kind), problem.into(), "{kind}");
     }
+}
+
+#[test]
+fn a_port_that_is_taken_during_the_start() {
+    let mac = Mac::new();
+    mac.steps(vec![
+        Step::phase("starting"),
+        Step::failed(r#"{"kind":"port","message":"port 8000 is in use"}"#),
+        Step::Ends(1 << 8),
+    ]);
+    let failure = mac.start().unwrap_err();
+    assert_eq!(failure.reason, Problem::PortInUse(mac.fake.port).into());
+    assert_eq!(failure.log, ["port 8000 is in use"]);
+    mac.assert_clean();
+}
+
+#[test]
+fn what_is_missing_on_this_mac() {
+    let mac = Mac::new();
+    assert_eq!(mac.splash.lacks(), None);
+    fs::remove_file(mac.draft("blobs/model.safetensors")).unwrap();
+    let name = "incoai/Qwen4-35B-A3B-DFlash2".to_owned();
+    assert_eq!(mac.splash.lacks(), Some(Problem::DraftMissing(name)));
+    // One of the two is enough.
+    mac.cache_draft("models--RadixArk--Qwen4-35B-A3B-Dflash2");
+    assert_eq!(mac.splash.lacks(), None);
+    fs::remove_file(&mac.paths.splash).unwrap();
+    let missing = Problem::ProgramMissing(mac.paths.splash.clone());
+    assert_eq!(mac.splash.lacks(), Some(missing));
+}
+
+#[test]
+fn the_entry_that_was_started() {
+    let mac = Mac::new();
+    let entry = |key: &str, context| Entry {
+        key: key.to_owned(),
+        context,
+        ..mac.entry.clone()
+    };
+    let in_llama_cpp = Entry {
+        runner: Runner::LlamaCpp {
+            file: mac.entry.runner.file().unwrap().to_owned(),
+        },
+        ..entry("qwen4", 65_536)
+    };
+    let others = [in_llama_cpp.clone(), entry("other", 32_768)];
+    assert_eq!(mac.splash.started(&others), None);
+    mac.start().unwrap();
+    let list = [&others[0], &others[1], &mac.entry];
+    assert_eq!(mac.splash.started(list), Some((&mac.entry, true)));
+    // It was changed in the list since, so it is no longer the same as the one that runs.
+    assert_eq!(mac.splash.started(&others), Some((&others[1], false)));
+    assert_eq!(mac.splash.started([&in_llama_cpp]), None);
+}
+
+#[test]
+fn released_memory() {
+    let mac = Mac::new();
+    assert!(!mac.splash.has_released());
+    mac.start().unwrap();
+    assert!(!mac.splash.has_released());
+    mac.fake
+        .world()
+        .running
+        .as_ref()
+        .unwrap()
+        .set_released(true);
+    assert!(mac.splash.has_released());
+    // It can answer all the same.
+    assert_eq!(mac.status().state, ready());
+}
+
+#[test]
+fn a_splash_of_somebody_else_that_loads() {
+    let mac = Mac::new();
+    let other = mac.fake.foreign(free_port());
+    assert_eq!(mac.status().others_loading, [0_u16; 0]);
+    other.write(r#""loading""#);
+    let status = mac.status();
+    assert_eq!(status.others_loading, [status.others[0].port]);
 }
 
 #[test]

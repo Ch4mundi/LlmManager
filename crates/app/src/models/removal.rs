@@ -484,21 +484,25 @@ impl RemovalState {
                 Host::LlamaServer => Holder::LlamaServer,
                 Host::LmStudio(_) => Holder::LmStudio,
                 Host::Ollama(_) => Holder::Ollama,
+                Host::Splash(_) => Holder::Splash,
             };
             match view.activity {
-                Activity::Running => Some(Obstacle::Runs(holder)),
+                Activity::Running | Activity::Released => Some(Obstacle::Runs(holder)),
                 Activity::Silent => Some(Obstacle::Unclear(holder)),
                 Activity::Stopping | Activity::Cancelling => Some(Obstacle::Busy),
                 Activity::OpeningLmStudio
                 | Activity::Loading
+                | Activity::WarmingUp
                 | Activity::Switching
                 | Activity::Waiting
                 | Activity::LateLoad
-                | Activity::Crashed => Some(Obstacle::Loads(holder)),
+                | Activity::Crashed
+                | Activity::Recovering => Some(Obstacle::Loads(holder)),
                 Activity::Checking
                 | Activity::Unknown
                 | Activity::Stopped
                 | Activity::Failed
+                | Activity::Ended
                 | Activity::Other => None,
             }
         });

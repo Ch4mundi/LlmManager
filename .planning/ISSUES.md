@@ -200,6 +200,14 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Medium
 - **Suggested phase:** Future
 
+### ISS-046: The memory shown belongs to the main entry, even while another one runs
+- **Discovered:** Phase 6 Plan 3 (2027-01-01)
+- **Type:** UX
+- **Description:** If Qwen4 runs in Splash, its details still start with the calculation for the entry `qwen4` of llama.cpp. One click on `qwen4-splash (Splash)` shows the other one
+- **Impact:** Low (the program stands next to each key)
+- **Effort:** Quick
+- **Suggested phase:** Future
+
 ## Closed Enhancements
 
 ### ISS-002: WebKit keeps its own folders outside the app support folder

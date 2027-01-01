@@ -74,7 +74,7 @@ fn starting_gemma(phase: Phase) -> Option<Action> {
 }
 
 /// The part with the address for other programs
-fn connection(html: &str) -> String {
+pub fn connection(html: &str) -> String {
     let (_, rest) = html
         .split_once(r#"class="part connection""#)
         .unwrap_or_default();
@@ -529,7 +529,7 @@ fn a_gguf_model_in_lm_studio_can_be_unloaded() {
     };
     load(&both);
     let html = both.wait_for_sidebar("Running Qwen3.5 9B in LM Studio Stop");
-    let expected = format!("Running Stop {} {}", EN.not_from_app, EN.start_in_llama_cpp);
+    let expected = format!("Running Stop {} Start with llama.cpp", EN.not_from_app);
     assert_eq!(parts(&html).controls, expected);
     assert!(parts(&html).list.contains("Qwen3.5-9B Running"));
     assert!(connection(&html).contains("Model name qwen3.5-9b Copy Context 4,096"));

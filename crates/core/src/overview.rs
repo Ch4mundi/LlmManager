@@ -15,6 +15,7 @@ use crate::model::{Model, Source, Status};
 use crate::paths::Paths;
 use crate::registry::{Entry, Runner};
 use crate::scan::{Scan, scan};
+use crate::splash;
 
 /// The state of this Mac at one moment.
 #[derive(Debug)]
@@ -61,7 +62,7 @@ impl Configured {
     /// Reads the files that the flags name.
     pub fn new(entry: Entry, default_key: Option<&str>) -> Self {
         Self {
-            setup: Setup::from_flags(&entry.extra_flags),
+            setup: Setup::of_entry(&entry),
             is_default: default_key == Some(&entry.key),
             is_file_missing: entry.is_file_missing(),
             entry,
@@ -123,6 +124,39 @@ impl StartList {
                 Entry::for_lm_studio(lms_key, context, &taken)
             }
         }
+    }
+
+    /// A new entry that starts the model in Splash, which [`crate::registry::Registry::remember`]
+    /// saves. `None` if there is one already, or if Splash is no choice for this model.
+    pub fn new_splash_entry(&self, model: &Model) -> Option<Entry> {
+        if !splash::knows(model) {
+            return None;
+        }
+        let is_splash = |c: &&Configured| matches!(c.entry.runner, Runner::Splash { .. });
+        if self.entries_for(model).any(|c| is_splash(&c)) {
+            return None;
+        }
+        let file = &model.files.first()?.path;
+        let name = self
+            .main_entry(model)
+            .map_or(model.name.as_str(), |main| &main.entry.key);
+        let taken: Vec<&str> = self.entries.iter().map(|c| c.entry.key.as_str()).collect();
+        let context = default_context(model);
+        Some(Entry::for_splash(file, name, context, &taken))
+    }
+
+    /// The program of the entry, if its key alone does not say it: another program can start the same
+    /// model too.
+    pub fn program_of(&self, entry: &Entry) -> Option<&'static str> {
+        let file = entry.runner.file()?;
+        let program = entry.runner.program();
+        let mut others = self
+            .entries
+            .iter()
+            .map(|configured| &configured.entry.runner);
+        others
+            .any(|other| other.file() == Some(file) && other.program() != program)
+            .then_some(program)
     }
 
     /// The entry `key` if it starts this model, else the main entry.
@@ -394,6 +428,45 @@ mod tests {
             sorted(Sort::Verdict),
             ["Zebra", "ollama", "alpha", "Huge", "mystery"]
         );
+    }
+
+    #[test]
+    fn a_model_gets_an_entry_for_splash() {
+        let mut model = model("Qwen4-35B-A3B", 17);
+        model.format = Format::Gguf;
+        let file = model.files[0].path.clone();
+        let entry = |key: &str, runner| Configured {
+            entry: Entry {
+                runner,
+                ..configured(key, "", &[]).entry
+            },
+            ..configured(key, "", &[])
+        };
+        let mut list = StartList::default();
+        assert_eq!(list.new_splash_entry(&model), None);
+        model.architecture = Some("qwen4exp".to_owned());
+        let new = list.new_splash_entry(&model).unwrap();
+        assert_eq!(new.key, "qwen4-35b-a3b-splash");
+
+        // Named after the one that is there, which stays the main one
+        let in_llama_cpp = Runner::LlamaCpp { file: file.clone() };
+        list.entries = vec![entry("qwen4", in_llama_cpp)];
+        let new = list.new_splash_entry(&model).unwrap();
+        let expected = Runner::Splash { file };
+        assert_eq!((new.key.as_str(), &new.runner), ("qwen4-splash", &expected));
+        assert_eq!((new.context, &new.extra_flags[..]), (65_536, &[][..]));
+        assert_eq!(list.program_of(&list.entries[0].entry), None);
+
+        list.entries.push(entry(&new.key, new.runner));
+        assert_eq!(list.new_splash_entry(&model), None);
+        assert_eq!(list.main_entry(&model).unwrap().entry.key, "qwen4");
+        let programs = list.entries.iter().map(|c| list.program_of(&c.entry));
+        let programs: Vec<_> = programs.collect();
+        assert_eq!(programs, [Some("llama.cpp"), Some("Splash")]);
+
+        // Only a file of LM Studio, and nothing that runs there
+        model.source = Source::Ollama;
+        assert_eq!(StartList::default().new_splash_entry(&model), None);
     }
 
     #[test]

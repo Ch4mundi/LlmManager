@@ -1410,8 +1410,14 @@ fieldset .hint {
   gap: 2px;
 }
 
+/* The values are below, so the names can have the whole line. */
+.connection .facts dt {
+  width: auto;
+}
+
 .copyable {
   display: flex;
+  margin: 0;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 8px;

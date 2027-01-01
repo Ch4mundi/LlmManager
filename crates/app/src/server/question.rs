@@ -6,6 +6,7 @@ use dioxus::prelude::*;
 use llm_core::control::{Occupant, Target};
 use llm_core::i18n::Language;
 use llm_core::lm_studio::Instance;
+use llm_core::splash::Holder;
 
 use super::{Place, ServerState, Wish, focus, focus_on};
 use crate::state::AppState;
@@ -19,6 +20,8 @@ pub enum Consent {
     Start(Wish, Vec<Occupant>),
     /// The user has clicked "Stop" for a model that the app has not loaded.
     Unload(Instance),
+    /// The same for a Splash that somebody has started in the terminal
+    EndSplash(Holder),
     /// The same as for a start, for a model that is going to be tested
     Test(Box<TestWish>, Vec<Occupant>),
     /// The test of `tested` would have to end first, or several of them for `None`. `name`: what
@@ -128,6 +131,12 @@ fn describe(asked: &Consent, language: Language, port: u16) -> Asked {
             no: texts.cancel,
             yes: texts.unload,
         },
+        Consent::EndSplash(holder) => Asked {
+            lines: Vec::new(),
+            question: (texts.end_foreign_splash_question)(holder.model.as_deref(), holder.port),
+            no: texts.cancel,
+            yes: texts.end_splash,
+        },
         Consent::Start(wish, occupants) => {
             let key = &wish.entry.key;
             let count = to_unload(occupants);
@@ -191,6 +200,13 @@ fn describe(asked: &Consent, language: Language, port: u16) -> Asked {
                 Next::Stop(Target::LmStudio { instance, .. }) if !instance.is_own() => {
                     let foreign = with_size(instance, language);
                     ((texts.unload_foreign_question)(&foreign), stop)
+                }
+                Next::Stop(Target::OtherSplash { holder, .. }) => {
+                    let model = holder.model.as_deref();
+                    (
+                        (texts.end_foreign_splash_question)(model, holder.port),
+                        stop,
+                    )
                 }
                 Next::Stop(_) if is_one => ((texts.end_test_and_stop_question)(name), stop),
                 Next::Stop(_) => ((texts.end_queue_and_stop_question)(name), stop),

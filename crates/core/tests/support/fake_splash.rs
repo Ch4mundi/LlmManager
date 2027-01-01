@@ -9,7 +9,7 @@ use std::io::{BufRead, BufReader, Seek, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -102,6 +102,8 @@ pub struct Running {
     lock: Option<File>,
     /// What it answers for `/ready`, shared with the web server
     ready: Arc<AtomicUsize>,
+    /// The same for `/status`: its memory is free until somebody asks the model something.
+    released: Arc<AtomicBool>,
     context: Arc<AtomicU64>,
     /// Who answers the questions to the model
     talk: Arc<Mutex<Option<Talk>>>,
@@ -121,6 +123,7 @@ impl Running {
             runtime: runtime.to_owned(),
             lock: None,
             ready: Arc::new(AtomicUsize::new(503)),
+            released: Arc::default(),
             context: Arc::new(AtomicU64::new(context)),
             talk: Arc::default(),
             server: None,
@@ -149,12 +152,18 @@ impl Running {
         self.lock = Some(file);
         self.use_files();
         let (ready, context) = (Arc::clone(&self.ready), Arc::clone(&self.context));
+        let released = Arc::clone(&self.released);
         let answer = move |path: &str, _: &str| match path {
             "/ready" => (ready.load(Ordering::Relaxed) as u16, "{}".to_owned()),
             "/v1/models" => {
                 let context = context.load(Ordering::Relaxed);
                 let body = format!(r#"{{"data":[{{"id":"x","context_length":{context}}}]}}"#);
                 (200, body)
+            }
+            "/status" => {
+                let released = released.load(Ordering::Relaxed);
+                let weights = format!(r#"{{"idle_release_seconds":600,"released":{released}}}"#);
+                (200, format!(r#"{{"ready":true,"weights":{weights}}}"#))
             }
             _ => (404, String::new()),
         };
@@ -193,6 +202,10 @@ impl Running {
     pub fn set_ready(&self, is_ready: bool) {
         let code = if is_ready { 200 } else { 503 };
         self.ready.store(code, Ordering::Relaxed);
+    }
+
+    pub fn set_released(&self, is_released: bool) {
+        self.released.store(is_released, Ordering::Relaxed);
     }
 
     /// Nothing answers any more, but the process is still there.

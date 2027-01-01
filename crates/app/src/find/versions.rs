@@ -427,7 +427,10 @@ fn recommendation(
             texts.barely_fits,
             (texts.barely_fits_hint)(label, &need, &limit),
         ),
-        Advice::Unclear(_) => (texts.no_recommendation, what_to_do(judgement, texts, paths)),
+        Advice::Unclear(_) => (
+            texts.no_recommendation,
+            what_to_do(judgement, language, paths),
+        ),
         Advice::NothingFits(_) => (
             nothing_fits(offers, texts),
             (texts.nothing_fits_hint)(label, &need, &limit),

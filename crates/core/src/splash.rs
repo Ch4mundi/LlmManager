@@ -31,6 +31,7 @@ use crate::http::{self, Answer};
 use crate::launchd::{self, Agent, Exit, Launchctl, LaunchdError, Service};
 use crate::llama_log;
 use crate::llama_server::read_model;
+use crate::model::{Format, Model, Source};
 use crate::paths::Paths;
 use crate::registry::{Entry, Runner};
 use crate::scan::{split_name, stem};
@@ -60,11 +61,17 @@ const DRAFTS: [(&str, &[&str]); 1] = [(
     ],
 )];
 
+/// Whether the app offers this model in Splash: only what was tried with it.
+pub fn knows(model: &Model) -> bool {
+    let architecture = model.architecture.as_deref();
+    model.source == Source::LmStudio
+        && model.format == Format::Gguf
+        && DRAFTS.iter().any(|(name, _)| Some(*name) == architecture)
+}
+
 /// Why Splash does not run a model
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Problem {
-    #[error("the app cannot do this with Splash yet")]
-    NotYet,
     #[error("this entry does not run in Splash")]
     OtherRunner,
     #[error("{} does not exist", .0.display())]
@@ -72,6 +79,9 @@ pub enum Problem {
     /// The name at Hugging Face
     #[error("the draft model {0} is not on this Mac")]
     DraftMissing(String),
+    /// Not the port of llama-server
+    #[error("another program uses port {0}")]
+    PortInUse(u16),
     #[error("somebody else has started Splash: {0}")]
     StartedElsewhere(Holder),
     /// The app sets it itself, or it would open the server to others.
@@ -105,6 +115,20 @@ pub enum Problem {
     /// Every program that uses the model would get less than the user has chosen.
     #[error("Splash only offers a context of {found} instead of {wanted}")]
     SmallerContext { wanted: u64, found: u64 },
+}
+
+impl Problem {
+    /// What to type in the terminal to get what is missing. The app never does that itself.
+    pub fn remedy(&self) -> Option<String> {
+        match self {
+            Self::ProgramMissing(_) => Some("brew install incoai/tap/splash".to_owned()),
+            // Into the cache of Hugging Face, where Splash looks for it
+            Self::DraftMissing(name) if !name.starts_with('/') => {
+                Some(format!("brew install hf && hf download {name}"))
+            }
+            _ => None,
+        }
+    }
 }
 
 fn too_little_memory(required: u64, budget: u64, context: Option<u64>) -> String {
@@ -141,7 +165,6 @@ impl From<Refusal> for Failure {
                 context: refusal.plan_context_tokens.filter(|&context| context > 0),
             }
             .into(),
-            ("port", _) => Reason::PortInUse,
             ("configuration", _) => Problem::BadSetting.into(),
             ("model", _) => Problem::BadModel.into(),
             ("device", _) => Problem::BadDevice.into(),
@@ -186,6 +209,8 @@ pub struct Status {
     pub model: Option<String>,
     /// Every other Splash, on whatever port
     pub others: Vec<Holder>,
+    /// The ports of those among them that cannot answer yet
+    pub others_loading: Vec<u16>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -280,10 +305,16 @@ impl Splash {
             (Some(service), None) => self.ended_state(service),
             (Some(_), Some(pid)) => self.running_state(pid, own.is_some())?,
         };
+        let is_loading = |holder: &&Holder| {
+            let pid = holder.pid;
+            pid.is_some_and(|pid| !is_ready(&self.paths, holder.port, pid))
+        };
+        let loading = others.iter().filter(is_loading);
         Ok(Status {
             state,
             pid,
             model: own.and_then(|own| own.model),
+            others_loading: loading.map(|holder| holder.port).collect(),
             others,
         })
     }
@@ -298,6 +329,41 @@ impl Splash {
             plist.as_ref() == Some(&agent)
         };
         entries.into_iter().find(is_it)
+    }
+
+    /// The entry that the app has started last, and whether it still has the same settings. Only says
+    /// something about the running Splash if the app has one.
+    pub fn started<'a>(
+        &self,
+        entries: impl IntoIterator<Item = &'a Entry>,
+    ) -> Option<(&'a Entry, bool)> {
+        let agent = fs::read_to_string(self.paths.splash_agent()).ok()?;
+        let mut changed = None;
+        for entry in entries {
+            if self.plist(entry).as_ref() == Some(&agent) {
+                return Some((entry, true));
+            }
+            let Some(file) = entry.runner.file().and_then(Path::to_str) else {
+                continue;
+            };
+            // Another program can have the same file.
+            let is_splash = matches!(entry.runner, Runner::Splash { .. });
+            if is_splash && agent.contains(&format!("<string>{}</string>", escaped(file))) {
+                changed = changed.or(Some((entry, false)));
+            }
+        }
+        changed
+    }
+
+    /// Whether the Splash of the app has given the memory of its model back, because nobody has asked
+    /// anything for a while. The next question loads it again. `false` if it does not say it.
+    ///
+    /// Asks Splash for a long text, so this is not a part of [`Self::status`].
+    pub fn has_released(&self) -> bool {
+        let Ok(Answer::Status { code: 200, body }) = http::get(self.port, "/status") else {
+            return false;
+        };
+        body["weights"]["released"].as_bool() == Some(true)
     }
 
     fn running_state(&self, pid: u32, has_lock: bool) -> Result<State, Failure> {
@@ -402,9 +468,22 @@ impl Splash {
     fn check_port(&self, status: &Status) -> Result<(), Failure> {
         let is_splash = status.others.iter().any(|other| other.port == self.port);
         if status.pid.is_none() && !is_splash && self.is_port_taken()? {
-            return Err(Reason::PortInUse.into());
+            return Err(Problem::PortInUse(self.port).into());
         }
         Ok(())
+    }
+
+    /// What is missing on this Mac for every model that the app offers in Splash. Only looks for some
+    /// files, so it can be asked all the time.
+    pub fn lacks(&self) -> Option<Problem> {
+        if !self.paths.splash.is_file() {
+            return Some(Problem::ProgramMissing(self.paths.splash.clone()));
+        }
+        let cache = self.paths.hugging_face_cache();
+        let missing = DRAFTS
+            .iter()
+            .find(|(_, drafts)| !drafts.iter().any(|draft| is_in_cache(&cache, draft)));
+        missing.map(|(_, drafts)| Problem::DraftMissing(drafts[0].to_owned()))
     }
 
     fn check_draft(&self, entry: &Entry, architecture: Option<&str>) -> Result<(), Failure> {
@@ -660,6 +739,10 @@ impl Splash {
     fn why(&self, record: Option<Record>, exit: Option<Exit>, log_start: u64) -> Failure {
         let refusal = record.and_then(|record| record.failure);
         let mut failure = match (refusal, exit) {
+            (Some(refusal), _) if refusal.kind == "port" => Failure {
+                reason: Problem::PortInUse(self.port).into(),
+                log: llama_log::last_lines(&refusal.message),
+            },
             (Some(refusal), _) => Failure::from(refusal),
             // A signal without anybody who has asked for it, mostly because the memory is full
             (None, Some(Exit::Signal(_))) => Problem::Crashed.into(),
@@ -731,7 +814,7 @@ impl Splash {
         let start = Instant::now();
         while self.is_port_taken()? {
             if start.elapsed() >= self.timing.appear {
-                return Err(Reason::PortInUse.into());
+                return Err(Problem::PortInUse(self.port).into());
             }
             thread::sleep(self.timing.stop_poll);
         }
@@ -845,6 +928,17 @@ fn model_id(paths: &Paths, entry: &Entry) -> String {
     let file = entry.runner.file();
     let known = file.and_then(|file| hugging_face_id(&paths.lmstudio_models, file));
     known.unwrap_or_else(|| format!("local/{}", entry.key))
+}
+
+/// Whether a Splash that was started with this name runs the model. Only for a file in the folder of LM
+/// Studio, because only there the path tells the name.
+pub fn has_name(model: &Model, name: &str) -> bool {
+    let file = model.files.first().map(|file| file.path.as_path());
+    let file = file.filter(|_| model.source == Source::LmStudio);
+    // The folder of a model is inside the one of its publisher.
+    let folder = file.and_then(|file| Some((file.ancestors().nth(3)?, file)));
+    let own = folder.and_then(|(folder, file)| hugging_face_id(folder, file));
+    own.is_some_and(|own| own == name)
 }
 
 /// `unsloth/Qwen4-35B-A3B-GGUF:UD-IQ3_XXS` for

@@ -4,6 +4,7 @@
 //! commands, LM Studio and Ollama load models too.
 
 mod question;
+mod splash;
 #[cfg(test)]
 pub mod tests;
 mod view;
@@ -23,7 +24,7 @@ use llm_core::lm_studio;
 use llm_core::memory::{Estimate, Judgement, MemoryLimit, Verdict};
 use llm_core::paths::Paths;
 use llm_core::registry::{Entry, Registry, RegistryError, Runner};
-use llm_core::splash;
+use llm_core::splash::{State as SplashState, Status as SplashStatus};
 use llm_core::system::Leaving;
 use tokio::sync::Notify;
 use tokio::sync::mpsc::unbounded_channel;
@@ -31,6 +32,8 @@ use tokio::task::{JoinError, spawn_blocking};
 use tokio::time::{sleep, timeout};
 
 pub use self::question::{Consent, ServerQuestion, sentence};
+use self::splash::SplashLook;
+pub use self::splash::SplashSeen;
 pub use self::view::{Activity, End, Host, View, Views};
 use crate::models::ModelsState;
 use crate::state::{AppState, Screen, signal, value};
@@ -153,6 +156,8 @@ pub enum Action {
 pub enum Task {
     /// The key is unknown if somebody else has started the model and the log does not name it.
     Start(Option<String>),
+    /// It was running, and then its server ended by itself.
+    Run(Option<String>),
     Stop,
     /// The same in LM Studio
     Unload,
@@ -175,7 +180,7 @@ pub struct ServerState {
     models: ModelsState,
     pub seen: Signal<Option<Seen>>,
     /// Looked at together with llama-server
-    pub splash: Signal<Option<Result<splash::Status, Failure>>>,
+    pub splash: Signal<Option<SplashSeen>>,
     pub others: Signal<Option<Others>>,
     pub action: Signal<Option<Action>>,
     /// A test uses the model for some minutes. Whatever would end it asks first.
@@ -183,7 +188,7 @@ pub struct ServerState {
     pub problem: Signal<Option<Problem>>,
     /// A start or stop that needs a yes
     pub consent: Signal<Option<Consent>>,
-    /// Process of llama-server that still has the former settings of the entry with this key
+    /// Process of llama-server or Splash that still has the former settings of the entry with this key
     outdated: Signal<Option<(u32, String)>>,
     /// Name of the model that the app has loaded in LM Studio, and when. LM Studio does not say it.
     loaded: Signal<Option<(String, Instant)>>,
@@ -226,6 +231,10 @@ impl ServerState {
         self.control.read().lm_studio_port()
     }
 
+    pub fn splash_port(self) -> u16 {
+        self.control.read().splash().port()
+    }
+
     /// Whether LM Studio has answered at the last look
     pub fn is_lm_studio_running(self) -> bool {
         let others = self.others.read();
@@ -255,8 +264,16 @@ impl ServerState {
         })
     }
 
-    /// The process of llama-server that has loaded the entry
+    /// The process of llama-server or Splash that has loaded the entry
     pub fn pid_of(self, entry: &Entry) -> Option<u32> {
+        if let Runner::Splash { .. } = entry.runner {
+            let seen = self.splash.peek();
+            let seen = seen.as_ref()?;
+            let is_it = |(key, _): &(String, bool)| *key == entry.key;
+            return seen
+                .pid()
+                .filter(|_| seen.started.as_ref().is_some_and(is_it));
+        }
         let seen = self.seen.peek();
         let status = seen.as_ref()?.status.as_ref().ok()?;
         let list = self.models.list.peek();
@@ -298,14 +315,19 @@ impl ServerState {
                 .any(|instance| instance.identifier.is_some() && !instance.is_minor()),
             _ => false,
         };
-        in_llama_server || in_lm_studio
+        let in_splash = self
+            .splash
+            .peek()
+            .as_ref()
+            .is_some_and(SplashSeen::is_ready);
+        in_llama_server || in_lm_studio || in_splash
     }
 
     /// What a start would end now. `None` as long as nobody has looked.
     pub fn leaving(self) -> Option<Leaving> {
         let status = control::Status {
             llama: self.seen.read().as_ref()?.status.clone(),
-            splash: self.splash.read().clone()?,
+            splash: self.splash.read().as_ref()?.status.clone(),
             others: self.others.read().clone()?,
         };
         Some(status.leaving())
@@ -362,8 +384,16 @@ impl ServerState {
         });
     }
 
-    /// Whether llama-server loads a model that somebody else has started.
+    /// Whether llama-server or Splash loads a model that somebody else has started.
     fn is_loading(self) -> bool {
+        if self
+            .splash
+            .peek()
+            .as_ref()
+            .is_some_and(SplashSeen::is_loading)
+        {
+            return true;
+        }
         let seen = self.seen.peek();
         seen.as_ref()
             .is_some_and(|seen| seen.loading_since.is_some())
@@ -372,8 +402,8 @@ impl ServerState {
     async fn look(self, with_others: bool) {
         let changes = *self.changes.peek();
         let control = self.control.peek().clone();
-        let known = self.known_process();
-        let looked = spawn_blocking(move || Look::at(&control, known, with_others)).await;
+        let known = self.known();
+        let looked = spawn_blocking(move || Look::at(&control, &known, with_others)).await;
         if *self.changes.peek() == changes {
             self.show(looked);
         }
@@ -388,13 +418,10 @@ impl ServerState {
         } = looked.unwrap_or_else(|error| Look {
             status: Err(crashed(&error)),
             running_for: None,
-            splash: Err(crashed(&error)),
+            splash: SplashLook::failed(crashed(&error)),
             others: None,
         });
-        let splash = Some(splash);
-        if *self.splash.peek() != splash {
-            self.splash.set(splash);
-        }
+        self.show_splash(splash);
         // Without a change, nothing has to be drawn again.
         if others.is_some() && *self.others.peek() != others {
             if let Some(others) = &others {
@@ -426,11 +453,59 @@ impl ServerState {
         }
     }
 
-    /// The process of which the app already knows how long it runs
-    fn known_process(self) -> Option<u32> {
+    fn known(self) -> Known {
         let seen = self.seen.peek();
-        let seen = seen.as_ref()?;
-        seen.process_since().and(seen.pid())
+        let llama = seen
+            .as_ref()
+            .and_then(|seen| seen.process_since().and(seen.pid()));
+        let splash = self.splash.peek();
+        let splash = splash.as_ref().and_then(|seen| seen.since.and(seen.pid()));
+        let list = self.models.list.peek();
+        Known {
+            llama,
+            splash,
+            entries: list.entries().into_iter().cloned().collect(),
+        }
+    }
+
+    fn show_splash(mut self, look: SplashLook) {
+        let seen = look.after(self.splash.peek().as_ref());
+        if self.splash.peek().as_ref() == Some(&seen) {
+            return;
+        }
+        // A message that was closed does not come back, and one about something else stays.
+        let is_new = {
+            let of = |seen: &SplashSeen| {
+                let status = seen.status.as_ref().ok();
+                let is_failed =
+                    |status: &SplashStatus| matches!(status.state, SplashState::Failed(_));
+                status.map(|status| (status.pid, is_failed(status)))
+            };
+            self.splash.peek().as_ref().and_then(of) != of(&seen)
+        };
+        match &seen.status {
+            Ok(status) => {
+                info!("Splash: {}", seen.describe());
+                if !is_new {
+                    // The same process goes on.
+                } else if let SplashState::Failed(failure) = &status.state {
+                    let key = seen.started.as_ref().map(|(key, _)| key.clone());
+                    let has_run = self.splash.peek().as_ref().is_some_and(SplashSeen::runs);
+                    self.problem.set(Some(Problem {
+                        task: if has_run {
+                            Task::Run(key)
+                        } else {
+                            Task::Start(key)
+                        },
+                        failure: failure.clone(),
+                    }));
+                } else if status.pid.is_some() && self.problem.peek().is_some() {
+                    self.problem.set(None);
+                }
+            }
+            Err(failure) => error!("Splash: {failure}"),
+        }
+        self.splash.set(Some(seen));
     }
 
     fn show_llama_server(mut self, status: Result<Status, Failure>, running_for: Option<Duration>) {
@@ -543,7 +618,7 @@ impl ServerState {
             }
             Target::Splash | Target::OtherSplash { .. } => {
                 let splash = self.splash.peek();
-                let status = splash.as_ref().and_then(|splash| splash.as_ref().ok());
+                let status = splash.as_ref().and_then(|seen| seen.status.as_ref().ok());
                 status.is_some_and(|status| match target {
                     Target::OtherSplash { holder, .. } => status.others.contains(holder),
                     _ => status.pid.is_some(),
@@ -575,6 +650,10 @@ impl ServerState {
             }
             Some(Consent::Unload(instance)) => self.stop_now(Target::LmStudio {
                 instance,
+                agreed: true,
+            }),
+            Some(Consent::EndSplash(holder)) => self.stop_now(Target::OtherSplash {
+                holder,
                 agreed: true,
             }),
             None => {}
@@ -623,8 +702,11 @@ impl ServerState {
                     work.start(plan, &agreed, &cancel, &progress)
                 }?;
                 // The entries of llama-server are in the list already.
-                let is_new =
-                    outcome == Outcome::Ready && matches!(wanted.runner, Runner::LmStudio { .. });
+                let is_new = outcome == Outcome::Ready
+                    && matches!(
+                        wanted.runner,
+                        Runner::LmStudio { .. } | Runner::Splash { .. }
+                    );
                 let remembered = is_new.then(|| Registry::remember(work.paths(), &wanted));
                 Ok((outcome, remembered))
             });
@@ -645,6 +727,7 @@ impl ServerState {
                         Phase::Waiting { until } | Phase::LateLoad { until } => {
                             *loading_since = Some(until);
                         }
+                        // The time goes on.
                         Phase::StoppingOther
                         | Phase::StartingLmStudio
                         | Phase::WarmingUp { .. }
@@ -724,6 +807,9 @@ impl ServerState {
             Target::LmStudio { instance, .. } if !instance.is_own() => {
                 self.consent.set(Some(Consent::Unload(instance)));
             }
+            Target::OtherSplash { holder, .. } => {
+                self.consent.set(Some(Consent::EndSplash(holder)));
+            }
             target => self.stop_now(target),
         }
     }
@@ -787,11 +873,11 @@ impl ServerState {
     /// Everything as it is now, after the app itself has changed something
     pub async fn refresh(mut self) {
         let control = self.control();
-        let known = self.known_process();
+        let known = self.known();
         let looked = spawn_blocking(move || {
             // Asked before the look: a load that ends during the look may still be in it.
             let is_late = control.late_load_left().is_some();
-            (is_late, Look::at(&control, known, true))
+            (is_late, Look::at(&control, &known, true))
         });
         let (is_late, looked) = match looked.await {
             Ok((is_late, look)) => (is_late, Ok(look)),
@@ -825,33 +911,34 @@ fn agreed(target: Target) -> Target {
     }
 }
 
+/// What a look does not have to find out again
+struct Known {
+    /// The processes of llama-server and Splash of which the app knows how long they run
+    llama: Option<u32>,
+    splash: Option<u32>,
+    entries: Vec<Entry>,
+}
+
 /// llama-server and Splash, and from time to time all others
 struct Look {
     status: Result<Status, Failure>,
     /// Only for a process that is new
     running_for: Option<Duration>,
-    splash: Result<splash::Status, Failure>,
+    splash: SplashLook,
     others: Option<Others>,
 }
 
 impl Look {
-    fn at(control: &Control, known: Option<u32>, with_others: bool) -> Self {
+    fn at(control: &Control, known: &Known, with_others: bool) -> Self {
         let status = control.llama_status();
         let is_ready = |status: &&Status| matches!(status.state, State::Ready { .. });
         let ready = status.as_ref().ok().filter(is_ready);
         let new = ready
             .and_then(|status| status.pid)
-            .filter(|&pid| Some(pid) != known);
-        let mut splash = control.splash_status();
-        if let Ok(status) = &mut splash
-            && let splash::State::Loading { running_for, .. } = &mut status.state
-        {
-            // Else the time alone would be a change at every look.
-            *running_for = None;
-        }
+            .filter(|&pid| Some(pid) != known.llama);
         Self {
             running_for: new.and_then(launchd::running_for),
-            splash,
+            splash: SplashLook::at(control, &known.entries, known.splash),
             others: with_others.then(|| control.others()),
             status,
         }
@@ -1070,6 +1157,9 @@ pub fn ServerStatus() -> Element {
             if let Some(since) = view.since {
                 Elapsed { since }
             }
+            if let Some(steps) = view.steps {
+                p { class: "server-name hint", {(texts.steps)(steps.0, steps.1)} }
+            }
             // Outside too: the time would be read out every minute.
             if view.context.is_some() || view.runs_since.is_some() {
                 div { class: "runs",
@@ -1093,7 +1183,7 @@ pub fn ServerStatus() -> Element {
                 }
             }
             // The message or the question is above the list of models.
-            if (view.activity == Activity::Failed || server.consent.read().is_some())
+            if (matches!(view.activity, Activity::Failed | Activity::Ended) || server.consent.read().is_some())
                 && screen() != Screen::Models
             {
                 button {
@@ -1165,6 +1255,8 @@ fn problem_title(task: &Task, texts: &Texts) -> String {
     match task {
         Task::Start(Some(key)) => (texts.start_failed)(key),
         Task::Start(None) => format!("{}.", texts.server_failed),
+        Task::Run(Some(key)) => (texts.run_failed)(key),
+        Task::Run(None) => format!("{}.", texts.server_ended),
         Task::Stop => texts.stop_failed.to_owned(),
         Task::Unload => texts.unload_failed.to_owned(),
         Task::Remember => texts.not_remembered.to_owned(),
@@ -1224,7 +1316,7 @@ pub fn reason_text(reason: &Reason, language: Language, paths: &Paths, port: u16
             );
         }
         Reason::NotUnloaded => texts.why_not_unloaded,
-        Reason::Splash(_) => texts.why_splash,
+        Reason::Splash(problem) => return (texts.why_splash)(problem),
     }
     .to_owned()
 }

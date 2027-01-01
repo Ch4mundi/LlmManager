@@ -466,6 +466,7 @@ pub(super) fn is_own(view: &View) -> bool {
     match &view.host {
         Host::LlamaServer => true,
         Host::LmStudio(instance) => instance.as_ref().is_some_and(|i| i.is_own()),
+        Host::Splash(holder) => holder.is_none(),
         Host::Ollama(_) => false,
     }
 }

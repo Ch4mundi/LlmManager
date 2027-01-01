@@ -1,5 +1,7 @@
 //! The buttons that start, switch and stop a model, at the top of its details.
 
+use std::collections::HashSet;
+
 use dioxus::prelude::*;
 use llm_core::memory::{Estimate, Judgement, Setup, Verdict, default_context};
 use llm_core::model::{Format, Model, Source, Status};
@@ -7,6 +9,7 @@ use llm_core::overview::{Overview, StartList, judge};
 use llm_core::registry::{Entry, Runner};
 use llm_core::zsh_sync;
 
+use super::connection::CopyText;
 use super::state::{ListState, ModelsState};
 use crate::server::{Activity, Elapsed, EndButton, Host, Place, ServerState, View, Wish, focus};
 use crate::state::AppState;
@@ -58,8 +61,24 @@ pub fn Controls(id: String) -> Element {
     }
 
     let chosen_context = models.selection.read().as_ref().map(|s| s.context);
-    let candidates = candidates(start_list, model, chosen_context);
+    let mut candidates = candidates(start_list, model, chosen_context);
+    let has_entry = !candidates.is_empty();
+    // The first start in Splash saves it.
+    let in_splash = start_list.new_splash_entry(model);
+    let has_new = in_splash.is_some();
+    candidates.extend(in_splash.map(|entry| Candidate { entry }));
     let entries = candidates.len();
+    let has_programs = {
+        let programs = candidates.iter().map(|c| c.entry.runner.program());
+        programs.collect::<HashSet<_>>().len() > 1
+    };
+    let in_program = |candidate: &Candidate| {
+        let program = candidate.entry.runner.program();
+        let same = candidates
+            .iter()
+            .filter(|other| other.entry.runner.program() == program);
+        (program, same.count())
+    };
     // It runs, but with the settings from before a change.
     let is_outdated = |candidate: &Candidate| {
         let mut views = mine.iter();
@@ -85,14 +104,19 @@ pub fn Controls(id: String) -> Element {
         .filter(|candidate| !is_test_of(candidate))
         .filter(|candidate| {
             !mine.iter().any(|view| candidate.is_running(view))
-                || can_restart && is_outdated(candidate)
+                || (can_restart || candidate.is_splash()) && is_outdated(candidate)
         })
         .collect();
     let can_start_now = |candidate: &Candidate| views.can_start(&candidate.entry);
     let judged = |entry: &Entry| judged(entry, model, start_list, overview);
 
     // What the context above the calculation means: nothing for llama-server, whose entry decides.
-    let context_hint = others.iter().filter(|c| can_start_now(c)).find_map(|c| {
+    let is_saved = |c: &&&Candidate| !(has_new && c.is_splash());
+    let mut startable = others.iter().filter(|c| can_start_now(c));
+    let first_in_splash = startable.clone().find(|c| !is_saved(c));
+    let first_in_splash =
+        first_in_splash.map(|c| (texts.first_start_in_splash)(&language.context(c.entry.context)));
+    let context_hint = startable.by_ref().filter(is_saved).find_map(|c| {
         let context = language.context(c.entry.context);
         if c.is_lm_studio() {
             Some((texts.starts_with_chosen)(&context))
@@ -101,19 +125,23 @@ pub fn Controls(id: String) -> Element {
         }
     });
     let is_tight = |view: &View| {
-        let loads = view.is_own && view.activity == Activity::Loading;
+        let loads = view.is_own && matches!(view.activity, Activity::Loading | Activity::WarmingUp);
         let entry = view.entry.as_ref().filter(|_| loads);
         entry.is_some_and(|entry| judged(entry).verdict == Verdict::Tight)
     };
     let in_lm_studio = |view: &&View| matches!(view.host, Host::LmStudio(Some(_)));
     let is_in_lm_studio = mine.iter().any(in_lm_studio);
     let cannot_start = match model.format {
-        _ if !candidates.is_empty() => None,
+        _ if has_entry => None,
+        Format::Gguf if has_new => Some(texts.no_entry_for_llama_cpp),
         Format::Gguf => Some(texts.gguf_without_entry),
         Format::Mlx if server.is_lm_studio_running() => Some(texts.mlx_without_key),
         Format::Mlx => Some(texts.name_comes_later),
     };
-    let needs_port = others.iter().any(|candidate| !candidate.is_lm_studio());
+    let needs_port = others
+        .iter()
+        .any(|candidate| matches!(candidate.entry.runner, Runner::LlamaCpp { .. }));
+    let lacks = others.iter().find_map(|c| views.lacks(&c.entry));
 
     let can_test_now = |candidate: &Candidate| {
         // Whoever has started it waits for it, and so does the test.
@@ -123,7 +151,11 @@ pub fn Controls(id: String) -> Element {
     };
     let minutes = tests.results.read().usual_seconds(model);
     let minutes = minutes.map(|seconds| (seconds / 60.0).round().max(1.0) as u64);
-    let about_test = if mine.iter().any(|view| view.runs()) {
+    // The Tests page cannot compare results of Splash yet.
+    let testable = || candidates.iter().filter(|candidate| !candidate.is_splash());
+    let runs_as_tested =
+        |view: &&View| view.runs() && testable().any(|candidate| candidate.is_running(view));
+    let about_test = if mine.iter().any(runs_as_tested) {
         texts.test_takes_turns
     } else {
         texts.test_starts_model
@@ -143,10 +175,22 @@ pub fn Controls(id: String) -> Element {
                     if let Some(since) = view.since {
                         Elapsed { since }
                     }
+                    if let Some((done, steps)) = view.steps {
+                        span { class: "elapsed", {(texts.steps)(done, steps)} }
+                    }
                     // On the other side than Start, so a double click there never ends it again.
                     if let Some(end) = view.end() {
                         EndButton { end, name: view.name.clone(), near: place }
                     }
+                }
+                if let (Host::Splash(_), Activity::Loading) = (&view.host, view.activity) {
+                    p { class: "hint", {texts.long_first_start} }
+                }
+                if view.activity == Activity::Released {
+                    p { class: "hint", {texts.released_hint} }
+                }
+                if let Some(other) = view.foreign_splash() {
+                    p { class: "hint", {(texts.splash_from_terminal)(other.port)} }
                 }
                 if view.activity == Activity::Waiting {
                     p { class: "hint", {texts.waiting_hint} }
@@ -203,8 +247,18 @@ pub fn Controls(id: String) -> Element {
                                     let context = language.context(candidate.entry.context);
                                     (texts.restart_with_context)(&context)
                                 }
-                                (_, false) if is_in_lm_studio => {
-                                    texts.start_in_llama_cpp.to_owned()
+                                (_, false) if is_in_lm_studio || candidate.is_splash() => {
+                                    (texts.start_with)(candidate.entry.runner.program())
+                                }
+                                (runs, true) if has_programs => {
+                                    let key = &candidate.entry.key;
+                                    match in_program(candidate) {
+                                        (program, 1) => (texts.start_with)(program),
+                                        (program, _) => {
+                                            let key = (texts.key_in_program)(key, program);
+                                            if runs { (texts.switch_key)(&key) } else { (texts.start_key)(&key) }
+                                        }
+                                    }
                                 }
                                 (false, false) => texts.start.to_owned(),
                                 (false, true) => (texts.start_key)(&candidate.entry.key),
@@ -213,7 +267,7 @@ pub fn Controls(id: String) -> Element {
                             }
                         }
                     }
-                    for candidate in candidates.iter().filter(|_| !is_tested) {
+                    for candidate in testable().filter(|_| !is_tested) {
                         button {
                             key: "test {candidate.entry.key}",
                             r#type: "button",
@@ -231,7 +285,7 @@ pub fn Controls(id: String) -> Element {
                                     tests.start(tests.wish(wish.clone(), model.clone()));
                                 }
                             },
-                            if entries > 1 {
+                            if testable().count() > 1 {
                                 {(texts.test_key)(&candidate.entry.key)}
                             } else {
                                 {texts.test}
@@ -241,11 +295,24 @@ pub fn Controls(id: String) -> Element {
                 }
                 if let Some((_, key)) = tested.as_ref().filter(|_| !is_tested) {
                     p { class: "hint about-test", {(texts.test_is_first)(key)} }
-                } else if candidates.iter().any(can_test_now) {
+                } else if testable().any(can_test_now) {
                     p { class: "hint about-test", {(texts.test_takes)(minutes)} " " {about_test} }
                 }
                 if let Some(hint) = context_hint.filter(|_| !is_in_lm_studio) {
                     p { class: "hint", {hint} }
+                }
+                if let Some(hint) = first_in_splash {
+                    p { class: "hint", {hint} }
+                }
+                if let Some(problem) = lacks {
+                    p { class: "hint", {(texts.why_splash)(problem)} }
+                    if let Some(command) = problem.remedy() {
+                        CopyText {
+                            text: command,
+                            copy: texts.copy_command,
+                            copied: texts.command_copied,
+                        }
+                    }
                 }
                 if views.llama == Activity::Other && needs_port {
                     p { class: "hint", {(texts.why_port_in_use)(server.llama_port())} }
@@ -258,6 +325,11 @@ pub fn Controls(id: String) -> Element {
 }
 
 fn judged(entry: &Entry, model: &Model, list: &StartList, overview: &Overview) -> Judgement {
+    let known = list.entries_for(model).find(|c| c.entry.key == entry.key);
+    if known.is_none() && matches!(entry.runner, Runner::Splash { .. }) {
+        // Not in the list before the first start
+        return Setup::of_entry(entry).judge(model, entry.context, overview.limit());
+    }
     let configured = list.entry_or_main(model, Some(&entry.key));
     judge(model, configured, entry.context, overview.limit())
 }
@@ -298,6 +370,7 @@ impl ModelsState {
             .filter(can_start)
             .flat_map(|model| {
                 let candidates = candidates(start_list, model, None).into_iter();
+                let candidates = candidates.filter(|candidate| !candidate.is_splash());
                 candidates.map(move |Candidate { entry }| {
                     let judgement = judged(&entry, model, start_list, overview);
                     Testable {
@@ -375,6 +448,10 @@ struct Candidate {
 impl Candidate {
     fn is_lm_studio(&self) -> bool {
         matches!(self.entry.runner, Runner::LmStudio { .. })
+    }
+
+    fn is_splash(&self) -> bool {
+        matches!(self.entry.runner, Runner::Splash { .. })
     }
 
     /// Whether this button would change nothing.

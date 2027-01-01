@@ -7,7 +7,7 @@ use dioxus::html::{ScrollBehavior, ScrollLogicalPosition, ScrollToOptions};
 use dioxus::prelude::*;
 use llm_core::i18n::{Language, Texts};
 use llm_core::memory::{
-    DEFAULT_CONTEXT, EstimateKind, Judgement, MemoryLimit, Verdict, WhyUnknown,
+    DEFAULT_CONTEXT, Estimate, EstimateKind, Judgement, MemoryLimit, Verdict, WhyUnknown,
 };
 use llm_core::paths::Paths;
 
@@ -37,13 +37,19 @@ fn verdict_color(verdict: Verdict) -> &'static str {
     }
 }
 
-/// The color only repeats what the word says.
+/// The color only repeats what the word says. `is_partly_on_ssd`: Splash reads the rest of the weights
+/// from there, which says more than "tight".
 #[component]
-pub fn VerdictLabel(verdict: Verdict) -> Element {
+pub fn VerdictLabel(verdict: Verdict, #[props(default)] is_partly_on_ssd: bool) -> Element {
     let texts = use_context::<AppState>().texts();
     let color = verdict_color(verdict);
+    let name = if is_partly_on_ssd {
+        texts.partly_on_ssd
+    } else {
+        verdict_name(verdict, texts)
+    };
     rsx! {
-        span { class: "verdict {color}", {verdict_name(verdict, texts)} }
+        span { class: "verdict {color}", {name} }
     }
 }
 
@@ -85,7 +91,10 @@ pub fn Answer(judgement: Judgement) -> Element {
         // Read out after every change of the context.
         div { class: "answer", role: "status",
             p {
-                VerdictLabel { verdict: judgement.verdict }
+                VerdictLabel {
+                    verdict: judgement.verdict,
+                    is_partly_on_ssd: judgement.moved_to_ssd > 0,
+                }
                 span { class: "numbers", {numbers} }
             }
             if let Some(percent) = percent_of_limit(&judgement) {
@@ -93,7 +102,7 @@ pub fn Answer(judgement: Judgement) -> Element {
                     div { class: "{color}", style: "width: {percent}%" }
                 }
             }
-            p { {what_to_do(&judgement, texts, &paths)} }
+            p { {what_to_do(&judgement, language, &paths)} }
         }
     }
 }
@@ -108,7 +117,14 @@ fn percent_of_limit(judgement: &Judgement) -> Option<u64> {
 }
 
 /// About the verdict, or why there is none
-pub fn what_to_do(judgement: &Judgement, texts: &Texts, paths: &Paths) -> String {
+pub fn what_to_do(judgement: &Judgement, language: Language, paths: &Paths) -> String {
+    let texts = language.texts();
+    if judgement.moved_to_ssd > 0 {
+        return {
+            let moved = Estimate::about(judgement.moved_to_ssd);
+            (texts.partly_on_ssd_hint)(&language.estimate(moved))
+        };
+    }
     let text = match (&judgement.why_unknown, judgement.verdict) {
         (Some(WhyUnknown::MissingFiles(files)), _) => {
             let files: Vec<String> = files.iter().map(|file| paths.short(file)).collect();
@@ -118,6 +134,7 @@ pub fn what_to_do(judgement: &Judgement, texts: &Texts, paths: &Paths) -> String
         (Some(WhyUnknown::CacheType), _) => texts.why_cache_type,
         (Some(WhyUnknown::MaybeTooBig), _) => texts.why_maybe_too_big,
         (Some(WhyUnknown::NoLimit), _) => texts.why_no_limit,
+        (Some(WhyUnknown::NotMeasured), _) => texts.why_not_measured,
         (Some(WhyUnknown::MissingValues), _) | (None, Verdict::Unknown) => texts.why_missing_values,
         (None, Verdict::Fits) => texts.fits_hint,
         (None, Verdict::Tight) => texts.tight_hint,
@@ -147,7 +164,17 @@ pub fn Calculation(judgement: Judgement) -> Element {
             div { class: "total", dt { {texts.need} } dd { {language.estimate(judgement.need)} } }
             div { dt { {limit_name} } dd { {limit} } }
             if judgement.on_ssd_bytes > 0 {
-                div { dt { {texts.stays_on_ssd} } dd { {language.size(judgement.on_ssd_bytes)} } }
+                div {
+                    dt { {texts.stays_on_ssd} }
+                    dd {
+                        // The lookup table has an exact size, but what Splash moves there does not.
+                        if judgement.moved_to_ssd > 0 {
+                            {language.estimate(Estimate::about(judgement.on_ssd_bytes))}
+                        } else {
+                            {language.size(judgement.on_ssd_bytes)}
+                        }
+                    }
+                }
             }
         }
     }

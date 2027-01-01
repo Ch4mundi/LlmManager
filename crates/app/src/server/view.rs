@@ -9,8 +9,10 @@ use llm_core::llama_server::State;
 use llm_core::lm_studio::{self, Instance};
 use llm_core::model::{Model, Source};
 use llm_core::registry::{Entry, Runner};
+use llm_core::splash::{self, Holder};
 
-use super::{Action, Problem, Seen, ServerState, Task};
+use super::splash as splash_view;
+use super::{Action, Seen, ServerState, Task};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Activity {
@@ -18,9 +20,13 @@ pub enum Activity {
     Unknown,
     Stopped,
     Failed,
+    /// It was running and has ended by itself.
+    Ended,
     /// LM Studio was not running.
     OpeningLmStudio,
     Loading,
+    /// Splash has loaded the model and prepares the first answer.
+    WarmingUp,
     Switching,
     /// Until launchd allows the next start
     Waiting,
@@ -29,8 +35,12 @@ pub enum Activity {
     Stopping,
     Cancelling,
     Running,
+    /// Splash runs, but its model is only loaded again by the next question.
+    Released,
     Silent,
     Crashed,
+    /// The same in Splash, which starts again by itself
+    Recovering,
     Other,
 }
 
@@ -41,6 +51,8 @@ pub enum Host {
     /// `None` while the app loads the model
     LmStudio(Option<Instance>),
     Ollama(InOllama),
+    /// `None` for the one of the app, else the one that somebody else has started
+    Splash(Option<Holder>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -58,6 +70,8 @@ pub struct View {
     pub runs_since: Option<Instant>,
     /// Of a model that is running
     pub context: Option<u64>,
+    /// Done and all steps while Splash warms up
+    pub steps: Option<(u64, u64)>,
     /// The app itself is starting or stopping something. Until that ends, nothing else can start.
     pub is_own: bool,
     /// llama-server still has the settings from before a change of the entry.
@@ -71,16 +85,17 @@ pub enum End {
 }
 
 impl View {
-    fn new(activity: Activity) -> Self {
+    pub(super) fn new(activity: Activity, host: Host) -> Self {
         Self {
             activity,
-            host: Host::LlamaServer,
+            host,
             name: None,
             entry: None,
             model_name: None,
             since: None,
             runs_since: None,
             context: None,
+            steps: None,
             is_own: false,
             is_outdated: false,
         }
@@ -92,14 +107,17 @@ impl View {
             Activity::Unknown => texts.server_unknown,
             Activity::Stopped => texts.server_stopped,
             Activity::Failed => texts.server_failed,
+            Activity::Ended => texts.server_ended,
             Activity::OpeningLmStudio => texts.opening_lm_studio,
             Activity::Loading => texts.server_loading,
+            Activity::WarmingUp => texts.server_warming_up,
             Activity::Switching | Activity::Waiting | Activity::LateLoad => texts.server_switching,
             Activity::Stopping => texts.server_stopping,
             Activity::Cancelling => texts.server_cancelling,
             Activity::Running => texts.server_running,
+            Activity::Released => texts.server_released,
             Activity::Silent => texts.server_silent,
-            Activity::Crashed => texts.server_crashed,
+            Activity::Crashed | Activity::Recovering => texts.server_crashed,
             Activity::Other => return (texts.server_other)(port),
         }
         .to_owned()
@@ -108,11 +126,16 @@ impl View {
     /// Only the color of a dot. The word next to it says the same.
     pub fn color(&self) -> &'static str {
         match self.activity {
-            Activity::Running => "on",
+            Activity::Running | Activity::Released => "on",
+            Activity::WarmingUp | Activity::Recovering => "working",
             Activity::Loading | Activity::Switching | Activity::Waiting => "working",
             Activity::OpeningLmStudio | Activity::LateLoad => "working",
             Activity::Stopping | Activity::Cancelling => "working",
-            Activity::Unknown | Activity::Failed | Activity::Silent | Activity::Crashed => "bad",
+            Activity::Unknown
+            | Activity::Failed
+            | Activity::Ended
+            | Activity::Silent
+            | Activity::Crashed => "bad",
             Activity::Checking | Activity::Stopped | Activity::Other => "off",
         }
     }
@@ -122,7 +145,13 @@ impl View {
         !matches!(self.host, Host::Ollama(_))
             && matches!(
                 self.activity,
-                Activity::Loading | Activity::Running | Activity::Silent | Activity::Crashed
+                Activity::Loading
+                    | Activity::WarmingUp
+                    | Activity::Running
+                    | Activity::Released
+                    | Activity::Silent
+                    | Activity::Crashed
+                    | Activity::Recovering
             )
     }
 
@@ -132,6 +161,7 @@ impl View {
             return match self.activity {
                 Activity::OpeningLmStudio
                 | Activity::Loading
+                | Activity::WarmingUp
                 | Activity::Switching
                 | Activity::Waiting
                 | Activity::LateLoad => Some(End::Cancel),
@@ -144,7 +174,13 @@ impl View {
                 instance: instance.clone(),
                 agreed: false,
             },
-            Host::LmStudio(_) | Host::Ollama(_) => return None,
+            Host::Splash(None) => Target::Splash,
+            Host::Splash(Some(holder)) if holder.pid.is_some() => Target::OtherSplash {
+                holder: holder.clone(),
+                agreed: false,
+            },
+            // Nobody can end what does not say who it is.
+            Host::Splash(Some(_)) | Host::LmStudio(_) | Host::Ollama(_) => return None,
         };
         self.runs().then_some(End::Stop(target))
     }
@@ -155,6 +191,15 @@ impl View {
             Host::LlamaServer => None,
             Host::LmStudio(_) => Some(Program::LmStudio),
             Host::Ollama(_) => Some(Program::Ollama),
+            Host::Splash(_) => Some(Program::Splash),
+        }
+    }
+
+    /// The Splash that somebody has started in the terminal
+    pub fn foreign_splash(&self) -> Option<&Holder> {
+        match &self.host {
+            Host::Splash(holder) => holder.as_ref(),
+            _ => None,
         }
     }
 
@@ -162,7 +207,11 @@ impl View {
         let is_started = self.entry.as_ref().is_some_and(|entry| entry.starts(model));
         is_started
             || match &self.host {
-                Host::LlamaServer | Host::LmStudio(None) => false,
+                Host::LlamaServer | Host::LmStudio(None) | Host::Splash(None) => false,
+                Host::Splash(Some(holder)) => {
+                    let name = holder.model.as_deref();
+                    name.is_some_and(|name| splash::has_name(model, name))
+                }
                 Host::LmStudio(Some(instance)) => instance.is_of(model),
                 Host::Ollama(loaded) => model.source == Source::Ollama && model.name == loaded.name,
             }
@@ -180,6 +229,8 @@ pub struct Views {
     pub llama: Activity,
     /// Programs that run, but do not say what is loaded
     pub unclear: Vec<Program>,
+    /// Why Splash cannot start anything. The outer `None`: nobody has looked yet.
+    pub splash_lacks: Option<Option<splash::Problem>>,
 }
 
 impl Views {
@@ -201,13 +252,27 @@ impl Views {
             (_, Activity::Checking) => false,
             // LM Studio works without llama-server and its port.
             (Runner::LmStudio { .. }, _) => true,
-            // The app cannot start anything there yet.
-            (Runner::Splash { .. }, _) => false,
+            (Runner::Splash { .. }, _) => {
+                self.splash_lacks.is_some() && self.lacks(entry).is_none()
+            }
             (Runner::LlamaCpp { .. }, activity) => {
                 !matches!(activity, Activity::Unknown | Activity::Other)
             }
         };
         knows && !self.main.is_own
+    }
+
+    /// What is missing on this Mac for this entry, if it belongs to Splash
+    pub fn lacks(&self, entry: &Entry) -> Option<&splash::Problem> {
+        if !matches!(entry.runner, Runner::Splash { .. }) {
+            return None;
+        }
+        // Such an entry does not need the usual draft model.
+        let mut flags = entry.extra_flags.iter();
+        let has_own_draft = flags.any(|flag| flag.starts_with("--draft-model"));
+        let problem = self.splash_lacks.as_ref()?.as_ref()?;
+        let is_draft = matches!(problem, splash::Problem::DraftMissing(_));
+        (!(is_draft && has_own_draft)).then_some(problem)
     }
 
     /// The model that goes on running without the app, and how to stop it. Only one that the app
@@ -216,7 +281,11 @@ impl Views {
         let Some(End::Stop(target)) = self.main.end() else {
             return None;
         };
-        let is_foreign = matches!(&target, Target::LmStudio { instance, .. } if !instance.is_own());
+        let is_foreign = match &target {
+            Target::LmStudio { instance, .. } => !instance.is_own(),
+            Target::OtherSplash { .. } => true,
+            Target::LlamaServer | Target::Splash => false,
+        };
         (!is_foreign).then_some((self.main.name.as_deref(), target))
     }
 }
@@ -225,23 +294,31 @@ impl ServerState {
     pub fn views(self, entries: &[&Entry]) -> Views {
         let seen = self.seen.read();
         let mut llama = seen.as_ref().map_or_else(
-            || View::new(Activity::Checking),
+            || View::new(Activity::Checking, Host::LlamaServer),
             |seen| of_llama_server(seen, entries, self.outdated.read().as_ref()),
         );
         let llama_activity = llama.activity;
         if llama.activity == Activity::Stopped
-            && let Some(Problem {
-                task: Task::Start(key),
-                ..
-            }) = self.problem.read().as_ref()
+            && let Some(problem) = self.problem.read().as_ref()
         {
-            llama.activity = Activity::Failed;
-            llama.name = key.clone();
+            let failed = match &problem.task {
+                Task::Start(key) => Some((Activity::Failed, key)),
+                Task::Run(key) => Some((Activity::Ended, key)),
+                _ => None,
+            };
+            if let Some((activity, key)) = failed {
+                llama.activity = activity;
+                llama.name = key.clone();
+            }
         }
 
         let others = self.others.read();
         let loaded = self.loaded.read();
-        let mut rest = others.as_ref().map_or_else(Vec::new, |others| {
+        let splash = self.splash.read();
+        let mut rest = splash.as_ref().map_or_else(Vec::new, |seen| {
+            splash_view::views(seen, entries, self.outdated.read().as_ref())
+        });
+        let in_others = others.as_ref().map_or_else(Vec::new, |others| {
             let mut views = of_lm_studio(others, entries);
             for view in &mut views {
                 let is_it = |(name, _): &&(String, Instant)| view.model_name.as_ref() == Some(name);
@@ -250,6 +327,7 @@ impl ServerState {
             views.extend(of_ollama(others));
             views
         });
+        rest.extend(in_others);
         let main = match self.action.read().as_ref() {
             Some(Action::Start {
                 entry,
@@ -268,12 +346,24 @@ impl ServerState {
                     since: None,
                     runs_since: None,
                     context: None,
+                    steps: None,
                     ..view
                 };
                 match target {
-                    // The window has no button for Splash yet.
-                    Target::LlamaServer | Target::Splash | Target::OtherSplash { .. } => {
-                        stopping(llama)
+                    Target::LlamaServer => stopping(llama),
+                    Target::Splash | Target::OtherSplash { .. } => {
+                        let other = match target {
+                            Target::OtherSplash { holder, .. } => Some(holder.clone()),
+                            _ => None,
+                        };
+                        let host = Host::Splash(other.clone());
+                        match rest.iter().position(|view| view.host == host) {
+                            Some(index) => stopping(rest.remove(index)),
+                            None => stopping(match &other {
+                                Some(other) => splash_view::of_other(other, false),
+                                None => View::new(Activity::Stopping, host),
+                            }),
+                        }
                     }
                     Target::LmStudio { instance, .. } => {
                         let host = Host::LmStudio(Some(instance.clone()));
@@ -300,18 +390,22 @@ impl ServerState {
                 unclear.push(Program::Ollama);
             }
         }
+        if splash.as_ref().is_some_and(|seen| seen.status.is_err()) {
+            unclear.push(Program::Splash);
+        }
         Views {
             main,
             rest,
             llama: llama_activity,
             unclear,
+            splash_lacks: splash.as_ref().map(|seen| seen.lacks.clone()),
         }
     }
 }
 
 fn of_llama_server(seen: &Seen, entries: &[&Entry], outdated: Option<&(u32, String)>) -> View {
     let Ok(status) = &seen.status else {
-        return View::new(Activity::Unknown);
+        return View::new(Activity::Unknown, Host::LlamaServer);
     };
     let marked = outdated.filter(|(pid, _)| Some(*pid) == status.pid);
     let marked = marked.and_then(|(_, key)| entries.iter().find(|entry| entry.key == *key));
@@ -347,7 +441,7 @@ fn of_llama_server(seen: &Seen, entries: &[&Entry], outdated: Option<&(u32, Stri
         entry: entry.filter(|_| runs).cloned(),
         model_name: alias,
         since: seen.loading_since,
-        ..View::new(activity)
+        ..View::new(activity, Host::LlamaServer)
     }
 }
 
@@ -376,22 +470,20 @@ fn of_instance(instance: &Instance, entries: &[&Entry]) -> View {
     let entry = entry.or_else(|| entries.iter().find(is_file)).copied();
     let name = entry.map(|entry| entry.key.as_str());
     View {
-        host: Host::LmStudio(Some(instance.clone())),
         name: name.or_else(|| instance.name()).map(str::to_owned),
         entry: entry.cloned(),
         model_name: instance.identifier.clone(),
         context: instance.context,
-        ..View::new(Activity::Running)
+        ..View::new(Activity::Running, Host::LmStudio(Some(instance.clone())))
     }
 }
 
 fn of_ollama(others: &Others) -> impl Iterator<Item = View> {
     let models = others.ollama.iter().flatten();
     models.filter(|model| !model.is_minor()).map(|model| View {
-        host: Host::Ollama(model.clone()),
         name: Some(model.name.clone()),
         model_name: Some(model.name.clone()),
-        ..View::new(Activity::Running)
+        ..View::new(Activity::Running, Host::Ollama(model.clone()))
     })
 }
 
@@ -408,23 +500,29 @@ fn of_start(
         Some(Phase::Waiting { .. }) => Activity::Waiting,
         Some(Phase::LateLoad { .. }) => Activity::LateLoad,
         Some(Phase::CleaningUp) => Activity::Stopping,
-        Some(Phase::Loading | Phase::WarmingUp { .. }) | None => Activity::Loading,
+        Some(Phase::WarmingUp { .. }) => Activity::WarmingUp,
+        Some(Phase::Loading) | None => Activity::Loading,
     };
     let host = match entry.runner {
-        Runner::LlamaCpp { .. } | Runner::Splash { .. } => Host::LlamaServer,
+        Runner::LlamaCpp { .. } => Host::LlamaServer,
         Runner::LmStudio { .. } => Host::LmStudio(None),
+        Runner::Splash { .. } => Host::Splash(None),
+    };
+    let steps = match phase {
+        Some(Phase::WarmingUp { done, steps }) if !is_cancelled => Some((done, steps)),
+        _ => None,
     };
     let has_time = matches!(
         activity,
-        Activity::Loading | Activity::Waiting | Activity::LateLoad
+        Activity::Loading | Activity::WarmingUp | Activity::Waiting | Activity::LateLoad
     );
     View {
-        host,
+        steps,
         name: Some(entry.key.clone()),
         entry: Some(entry.clone()),
         // Everything else is short.
         since: loading_since.filter(|_| has_time),
         is_own: true,
-        ..View::new(activity)
+        ..View::new(activity, host)
     }
 }

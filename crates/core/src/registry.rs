@@ -64,6 +64,15 @@ pub enum Runner {
 }
 
 impl Runner {
+    /// The name of the program for the user
+    pub fn program(&self) -> &'static str {
+        match self {
+            Self::LlamaCpp { .. } => "llama.cpp",
+            Self::LmStudio { .. } => "LM Studio",
+            Self::Splash { .. } => "Splash",
+        }
+    }
+
     /// Whether `llm-start` can start it. Only such an entry is in the list of the terminal commands,
     /// so an edit of that list says nothing about the others.
     pub fn is_for_llm_start(&self) -> bool {
@@ -108,6 +117,14 @@ impl Entry {
             extra_flags: NEW_FLAGS.map(str::to_owned).into(),
             ..Self::new(runner, name, "gguf", context, taken)
         }
+    }
+
+    /// The same file, but in Splash. `name` belongs to the entry of llama.cpp, if there is one.
+    pub fn for_splash(file: &Path, name: &str, context: u64, taken: &[&str]) -> Self {
+        let runner = Runner::Splash {
+            file: file.to_owned(),
+        };
+        Self::new(runner, &format!("{name}-splash"), "splash", context, taken)
     }
 
     /// `otherwise` is the key if the name has no character that a key may have.

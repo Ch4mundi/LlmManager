@@ -15,7 +15,8 @@ use std::{fs, io};
 use crate::gguf::{GgufInfo, PerLayer};
 use crate::mlx::{LayerType, MlxLayout};
 use crate::model::{Format, Model, Source, Status};
-use crate::system;
+use crate::registry::{Entry, Runner};
+use crate::{splash, system};
 
 /// hermes does not work with less.
 pub const DEFAULT_CONTEXT: u64 = 65_536;
@@ -29,6 +30,38 @@ const MIN_WORKING_SPACE: u64 = 500_000_000;
 const LLAMA_BATCH: u64 = 512;
 /// The largest step in which MLX reads a prompt
 const MLX_BATCH: u64 = 2048;
+
+/// What Splash 1.9.3 takes, from its own plan for Qwen4-35B-A3B (`memory_plan` in `/status`, 06-01)
+mod in_splash {
+    /// It stays this far below the limit of the GPU.
+    pub const MARGIN: u64 = 1 << 30;
+    /// The model that guesses the next tokens
+    pub const DRAFT: u64 = 406_208_512;
+    /// Everything that is there without any prompt
+    pub const WORKING_SPACE: u64 = 1_838_844_232;
+    /// Kept free for the state of a prompt, besides the cache
+    pub const STATE: u64 = 263_639_720;
+    /// It reserves the cache of two full contexts.
+    pub const CONTEXTS: u64 = 2;
+    /// Cache of the format `int8` in 1000 parts of a cache with 16 bits, with its scales
+    pub const CACHE_PER_MILLE: u64 = 539;
+    /// At most one part in this many of the weights may come from the SSD. Measured was 1 in 20, and
+    /// the documents of Splash show about 1 in 3. Nobody knows what becomes of less.
+    pub const LARGEST_PART: u64 = 3;
+    /// These flags change the plan in a way that nobody has measured.
+    pub const UNKNOWN_EFFECT: [&str; 10] = [
+        "--mmproj",
+        "--lora",
+        "--loop-adapter",
+        "--draft-model",
+        "--weights",
+        "--kv-format",
+        "--expert-memory",
+        "--ple-memory",
+        "--sparse-kv-memory",
+        "--state-format",
+    ];
+}
 
 /// The context for the first estimate of a model.
 pub fn default_context(model: &Model) -> u64 {
@@ -205,8 +238,11 @@ pub struct MemoryEstimate {
     pub context: u64,
     /// Everything that is loaded, including a draft model and a projector from the extra flags
     pub weights: Estimate,
-    /// Lookup table that stays on the SSD. Not part of `weights` and `need`.
+    /// Lookup table that stays on the SSD, and [`Self::moved_to_ssd`]. Not part of `weights` and
+    /// `need`.
     pub on_ssd_bytes: u64,
+    /// Weights that would be in memory if there were more of it. Only Splash can do that.
+    pub moved_to_ssd: u64,
     pub cache: Estimate,
     pub working_space: Estimate,
     pub need: Estimate,
@@ -229,6 +265,8 @@ pub enum WhyUnknown {
     MaybeTooBig,
     /// The limit of this Mac could not be read.
     NoLimit,
+    /// Nobody has measured what Splash needs for this model or with these flags.
+    NotMeasured,
 }
 
 /// An estimate that also says why it gives no verdict, and that works without a limit.
@@ -236,6 +274,8 @@ pub enum WhyUnknown {
 pub struct Judgement {
     pub weights: Estimate,
     pub on_ssd_bytes: u64,
+    /// See [`MemoryEstimate::moved_to_ssd`]
+    pub moved_to_ssd: u64,
     pub cache: Estimate,
     pub working_space: Estimate,
     pub need: Estimate,
@@ -279,7 +319,67 @@ impl CacheType {
 /// Number types of keys and values. `None` if the flags name an unknown type.
 type CacheTypes = Option<(CacheType, CacheType)>;
 
-/// What the extra flags of llama-server mean for the memory. Without flags: [`Setup::default`].
+/// What Splash may use. It chooses the rest itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SplashBudget {
+    Automatic,
+    /// `--max-memory`
+    AtMost(u64),
+    /// The flags name something else than what was measured.
+    Unknown,
+}
+
+impl SplashBudget {
+    fn from_flags(flags: &[String]) -> Self {
+        let mut budget = Self::Automatic;
+        let mut flags = flags.iter().peekable();
+        while let Some(flag) = flags.next() {
+            let (name, value) = match flag.split_once('=') {
+                Some((name, value)) => (name, Some(value)),
+                None => (flag.as_str(), flags.peek().map(|value| value.as_str())),
+            };
+            if in_splash::UNKNOWN_EFFECT.contains(&name) {
+                return Self::Unknown;
+            }
+            if name == "--max-memory" {
+                budget = match value {
+                    Some("auto") => Self::Automatic,
+                    value => match value.and_then(splash_size) {
+                        Some(bytes) => Self::AtMost(bytes),
+                        None => return Self::Unknown,
+                    },
+                };
+            }
+        }
+        budget
+    }
+
+    fn bytes(self, limit: MemoryLimit) -> u64 {
+        let automatic = limit.bytes.saturating_sub(in_splash::MARGIN);
+        match self {
+            Self::AtMost(bytes) => bytes.min(automatic),
+            Self::Automatic | Self::Unknown => automatic,
+        }
+    }
+}
+
+/// Bytes, or a number with K, M or G, as `splash serve --help` explains it
+fn splash_size(text: &str) -> Option<u64> {
+    let (number, unit) = match text.strip_suffix(['K', 'k', 'M', 'm', 'G', 'g']) {
+        Some(number) => (number, text.chars().last()?.to_ascii_uppercase()),
+        None => (text, 'B'),
+    };
+    let factor = match unit {
+        'K' => 1 << 10,
+        'M' => 1 << 20,
+        'G' => 1 << 30,
+        _ => 1,
+    };
+    let number: f64 = number.parse().ok()?;
+    (number.is_finite() && number > 0.0).then_some((number * f64::from(factor)) as u64)
+}
+
+/// What the extra flags of the server mean for the memory. Without flags: [`Setup::default`].
 ///
 /// Reads the files that the flags name, so the estimates themselves are only arithmetic and can
 /// follow every change of the context at once.
@@ -292,6 +392,8 @@ pub struct Setup {
     projector: Option<Estimate>,
     draft: Option<Draft>,
     missing_files: Vec<PathBuf>,
+    /// Set if Splash runs the model and not llama-server
+    splash: Option<SplashBudget>,
 }
 
 #[derive(Debug, Clone)]
@@ -311,11 +413,28 @@ impl Default for Setup {
             projector: None,
             draft: None,
             missing_files: Vec::new(),
+            splash: None,
         }
     }
 }
 
 impl Setup {
+    /// For the program of this entry
+    pub fn of(runner: &Runner, flags: &[String]) -> Self {
+        match runner {
+            Runner::Splash { .. } => Self {
+                splash: Some(SplashBudget::from_flags(flags)),
+                ..Self::default()
+            },
+            Runner::LlamaCpp { .. } | Runner::LmStudio { .. } => Self::from_flags(flags),
+        }
+    }
+
+    pub fn of_entry(entry: &Entry) -> Self {
+        Self::of(&entry.runner, &entry.extra_flags)
+    }
+
+    /// For llama-server
     pub fn from_flags(flags: &[String]) -> Self {
         // Like in llama.cpp, the last one counts if a flag appears twice.
         let value = |names: &[&str]| {
@@ -365,6 +484,7 @@ impl Setup {
             projector: projector_path.map(|path| size_of(Path::new(path))),
             draft,
             missing_files,
+            splash: None,
         }
     }
 
@@ -374,6 +494,9 @@ impl Setup {
     }
 
     pub fn estimate(&self, model: &Model, context: u64, limit: MemoryLimit) -> MemoryEstimate {
+        if let Some(budget) = self.splash {
+            return self.estimate_in_splash(budget, model, context, limit);
+        }
         let on_ssd_bytes = self.lookup_table_on_ssd(model);
         let mut weights = weights(model, on_ssd_bytes);
         let mut cache = self.cache(model, context);
@@ -396,6 +519,65 @@ impl Setup {
             context,
             weights,
             on_ssd_bytes,
+            moved_to_ssd: 0,
+            cache,
+            working_space,
+            need,
+            limit,
+            verdict: Verdict::new(need, limit),
+        }
+    }
+
+    /// Splash does not need a certain amount: it takes what it may use, and reads the experts for which
+    /// nothing is left from the SSD. So a model is never too big here. Either it is known to work, or
+    /// nobody knows.
+    fn estimate_in_splash(
+        &self,
+        budget: SplashBudget,
+        model: &Model,
+        context: u64,
+        limit: MemoryLimit,
+    ) -> MemoryEstimate {
+        let table = self.lookup_table_on_ssd(model);
+        let all = weights(model, table) + Estimate::about(in_splash::DRAFT);
+        let working_space = Estimate::about(in_splash::WORKING_SPACE);
+        // Only used when a long prompt comes, so the lower end is nothing.
+        let cache = self.cache(model, context).high.map(|bytes| {
+            let bytes = bytes / 1000 * in_splash::CACHE_PER_MILLE;
+            bytes * in_splash::CONTEXTS + in_splash::STATE
+        });
+        let budget_bytes = budget.bytes(limit);
+        let room = cache.map(|cache| budget_bytes.saturating_sub(cache + in_splash::WORKING_SPACE));
+        let moved = all
+            .high
+            .zip(room)
+            .map(|(all, room)| all.saturating_sub(room));
+        let is_measured = splash::knows(model)
+            && budget != SplashBudget::Unknown
+            && moved
+                .zip(all.high)
+                .is_some_and(|(moved, all)| moved <= all / in_splash::LARGEST_PART);
+        let (Some(cache), Some(moved), true) = (cache, moved, is_measured) else {
+            return MemoryEstimate {
+                context,
+                weights: all,
+                on_ssd_bytes: table,
+                moved_to_ssd: 0,
+                cache: Estimate::UNKNOWN,
+                working_space: Estimate::UNKNOWN,
+                need: Estimate::UNKNOWN,
+                limit,
+                verdict: Verdict::Unknown,
+            };
+        };
+        let weights = all.map(|bytes| bytes.saturating_sub(moved));
+        let cache = Estimate::at_most(cache);
+        let need = weights + cache + working_space;
+        MemoryEstimate {
+            context,
+            weights,
+            on_ssd_bytes: table + moved,
+            moved_to_ssd: moved,
             cache,
             working_space,
             need,
@@ -418,6 +600,7 @@ impl Setup {
         Judgement {
             weights: estimate.weights,
             on_ssd_bytes: estimate.on_ssd_bytes,
+            moved_to_ssd: estimate.moved_to_ssd,
             cache: estimate.cache,
             working_space: estimate.working_space,
             need: estimate.need,
@@ -438,6 +621,8 @@ impl Setup {
                 Some(_) => WhyUnknown::MaybeTooBig,
                 None => WhyUnknown::NoLimit,
             }
+        } else if self.splash.is_some() {
+            WhyUnknown::NotMeasured
         } else if self.has_unknown_cache_type(model) {
             WhyUnknown::CacheType
         } else {
@@ -871,6 +1056,84 @@ mod tests {
             };
             assert!(context_choices(&model).contains(&default_context(&model)));
         }
+    }
+
+    fn in_splash(size: u64, text: &str) -> MemoryEstimate {
+        let mut model = qwen4();
+        model.architecture = Some("qwen4exp".to_owned());
+        model.files[0].size_bytes = size;
+        let runner = Runner::Splash {
+            file: "file".into(),
+        };
+        let flags: Vec<String> = text.split_whitespace().map(str::to_owned).collect();
+        Setup::of(&runner, &flags).estimate(&model, DEFAULT_CONTEXT, limit())
+    }
+
+    #[test]
+    fn splash_takes_what_it_gets() {
+        // What Splash itself has said about this file (06-01), in bytes
+        let (planned, budget) = (16_851_575_824, 20_401_094_656);
+        let measured = in_splash(17_214_963_808, "");
+        let weights = measured.weights.high().unwrap();
+        assert!(weights.abs_diff(planned) < GB / 100, "{weights}");
+        // Without the cache, as it was measured: 18.0 to 18.7 GB
+        assert!(measured.need.low().abs_diff(18_690_420_056) < GB / 100);
+        assert!(measured.need.high().unwrap().abs_diff(budget) < GB / 100);
+        assert_eq!(measured.verdict, Verdict::Tight);
+        // 625 of 10,240 experts with about 1.4 MB each were on the SSD.
+        assert!((7 * GB / 10..GB).contains(&measured.moved_to_ssd));
+        let table = measured.on_ssd_bytes - measured.moved_to_ssd;
+        assert_eq!(table, 11_520_258_048);
+
+        // `UD-Q4_K_M`, which the makers of Splash have run with this much memory
+        let larger = in_splash(23_700_000_000, "");
+        assert_eq!(larger.verdict, Verdict::Tight);
+        assert!(larger.moved_to_ssd > 7 * GB);
+        // With little left in memory, nobody has tried it.
+        let huge = in_splash(40_000_000_000, "");
+        assert_eq!(
+            (huge.verdict, huge.need, huge.moved_to_ssd),
+            (Verdict::Unknown, Estimate::UNKNOWN, 0)
+        );
+        // Everything has room.
+        let small = in_splash(12_000_000_000, "");
+        assert_eq!((small.verdict, small.moved_to_ssd), (Verdict::Fits, 0));
+    }
+
+    #[test]
+    fn splash_with_flags() {
+        let all = in_splash(17_214_963_808, "");
+        let less = in_splash(17_214_963_808, "--idle-release 30m --max-memory 16G");
+        assert_eq!(less.need.high(), Some(16 << 30));
+        assert!(less.moved_to_ssd > all.moved_to_ssd + 3 * GB);
+        assert_eq!(in_splash(17_214_963_808, "--max-memory=16G"), less);
+        // Splash itself never takes more than the GPU may use.
+        for same in [
+            "--max-memory auto",
+            "--max-memory 30G",
+            "--max-memory 24576M",
+        ] {
+            assert_eq!(in_splash(17_214_963_808, same), all, "{same}");
+        }
+        for unknown in [
+            "--max-memory",
+            "--max-memory lots",
+            "--kv-format bf16",
+            "--max-memory 8G",
+        ] {
+            let estimate = in_splash(17_214_963_808, unknown);
+            assert_eq!(estimate.need, Estimate::UNKNOWN, "{unknown}");
+        }
+
+        let runner = Runner::Splash {
+            file: "file".into(),
+        };
+        let why = |model: &Model| {
+            let judgement = Setup::of(&runner, &[]).judge(model, DEFAULT_CONTEXT, Some(limit()));
+            judgement.why_unknown
+        };
+        // Nobody knows anything about another architecture.
+        assert_eq!(why(&qwen4()), Some(WhyUnknown::NotMeasured));
     }
 
     #[test]

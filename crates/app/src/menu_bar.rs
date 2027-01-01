@@ -42,20 +42,23 @@ impl Form {
 
     fn of(activity: Activity) -> Self {
         match activity {
-            Activity::Running | Activity::Silent => Self::Running,
+            Activity::Running | Activity::Released | Activity::Silent => Self::Running,
             Activity::OpeningLmStudio
             | Activity::Loading
+            | Activity::WarmingUp
             | Activity::Switching
             | Activity::Waiting
             | Activity::LateLoad
             | Activity::Stopping
             | Activity::Cancelling
             // launchd is about to start it again.
-            | Activity::Crashed => Self::Working,
+            | Activity::Crashed
+            | Activity::Recovering => Self::Working,
             Activity::Checking
             | Activity::Unknown
             | Activity::Stopped
             | Activity::Failed
+            | Activity::Ended
             | Activity::Other => Self::Stopped,
         }
     }
@@ -182,6 +185,9 @@ impl Description {
 /// `Läuft: gemma in LM Studio`
 fn status_line(view: &View, texts: &Texts, port: u16) -> String {
     let mut line = view.word(texts, port);
+    if let Some((done, steps)) = view.steps {
+        line = format!("{line} ({})", (texts.steps)(done, steps));
+    }
     if let Some(name) = &view.name {
         line = format!("{line}: {name}");
         if let Some(program) = view.program() {
@@ -213,10 +219,15 @@ fn entries(list: &ListState, views: &Views, texts: &Texts, is_judged: bool) -> V
         let runs = all.find(is_it).is_some_and(|view| {
             !view.is_own && view.runs() && !matches!(view.host, Host::Ollama(_))
         });
+        // Two entries of the same model only differ in the program.
+        let name = match start_list.program_of(entry) {
+            Some(program) => (texts.key_in_program)(&entry.key, program),
+            None => entry.key.clone(),
+        };
         let label = if configured.is_file_missing {
-            format!("{} ({})", entry.key, texts.file_missing)
+            format!("{name} ({})", texts.file_missing)
         } else {
-            entry.key.clone()
+            name
         };
         let can_start = is_judged && !configured.is_file_missing && views.can_start(entry);
         Row::Item(Item {
