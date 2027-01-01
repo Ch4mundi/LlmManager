@@ -193,6 +193,7 @@ pub struct Speed {
 pub enum Program {
     LlamaServer,
     LmStudio,
+    Splash,
 }
 
 /// What was tested, as it was at that time. The entry can be changed or removed later, and so can the
@@ -230,6 +231,7 @@ impl Subject {
                 Program::LmStudio,
                 model.location().map(PathBuf::from).unwrap_or_default(),
             ),
+            Runner::Splash { file } => (Program::Splash, file.clone()),
         };
         Self {
             key: entry.key.clone(),
@@ -518,6 +520,8 @@ impl Run<'_> {
                 let build = reply.fingerprint.as_deref();
                 return Ok(known.or_else(|| build.map(server::llama_engine)));
             }
+            // Does not say it over the network
+            Server::Splash { .. } => return Ok(known),
             server @ Server::LmStudio { .. } => {
                 let limit = self.chat.timing.next_token.min(Duration::from_secs(30));
                 server.lm_studio_engine(self.chat.port, limit, self.cancel)

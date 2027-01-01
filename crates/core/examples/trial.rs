@@ -1,14 +1,15 @@
 //! Tests the model that is running, through the same code as the window. Starts and stops nothing:
-//! `cargo run --release -p llm-core --example trial [-- --json] [-- --simulated [lm-studio]]`
+//! `cargo run --release -p llm-core --example trial [-- --json] [-- --simulated [lm-studio] | --splash <name> <GGUF file>]`
 //!
-//! Without a running model, it only says so. Pressing the Return key cancels the test. `--json` also
+//! Without a running model, it only says so. `--splash` tests the one that the example `splash` has
+//! started with this name and file. Pressing the Return key cancels the test. `--json` also
 //! prints the result as the one line in which it can be stored.
 //!
 //! `--simulated` tests a made-up model in a made-up server on a free port, to see what this program
 //! prints. No real server is asked then, and only a temporary folder is used.
 
 use std::error::Error;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 use std::{io, thread};
@@ -20,7 +21,7 @@ use llm_core::lm_studio::{self, LmStudio};
 use llm_core::model::Model;
 use llm_core::overview::{Overview, StartList};
 use llm_core::paths::Paths;
-use llm_core::registry::Entry;
+use llm_core::registry::{Entry, Runner};
 use llm_core::system::Memory;
 use llm_core::trial::{
     CaseOutcome, LongText, Moment, Options, Report, Speed, Surroundings, Timing,
@@ -52,9 +53,14 @@ fn main() -> Result<(), Box<dyn Error>> {
             let (entry, model) = running(&control)?;
             test(&control, &entry, &model, Timing::default(), is_json)
         }
+        ["--splash", name, file] => {
+            let control = real(Paths::real()?);
+            let (entry, model) = in_splash(&control, name, Path::new(file))?;
+            test(&control, &entry, &model, Timing::default(), is_json)
+        }
         ["--simulated"] => simulated::test(false, is_json),
         ["--simulated", "lm-studio"] => simulated::test(true, is_json),
-        _ => Err("usage: trial [--json] [--simulated [lm-studio]]".into()),
+        _ => Err("usage: trial [--json] [--simulated [lm-studio] | --splash <name> <file>]".into()),
     }
 }
 
@@ -86,6 +92,19 @@ fn running(control: &Control) -> Result<(Entry, Model), Box<dyn Error>> {
     let model = models.into_iter().find(|model| entry.starts(model));
     let model = model.ok_or("the files of the running model were not found")?;
     Ok((entry, model))
+}
+
+fn in_splash(control: &Control, name: &str, file: &Path) -> Result<(Entry, Model), Box<dyn Error>> {
+    let entry = Entry {
+        runner: Runner::Splash {
+            file: file.to_owned(),
+        },
+        ..Entry::for_llama_cpp(file, name, 65_536, &[])
+    };
+    let models = Overview::read(control.paths()).scan.models;
+    let has_file = |model: &Model| model.files.iter().any(|part| part.path == file);
+    let model = models.into_iter().find(has_file);
+    Ok((entry, model.ok_or("there is no model with this file")?))
 }
 
 /// Says when Return was pressed. Not at the end of the input, so it also works without a terminal.
@@ -331,7 +350,6 @@ fn show_speed(name: &str, speed: &Speed) {
 /// A made-up model that gives the right answers, except for two
 mod simulated {
     use llm_core::model::{Format, ModelFile, Source, Status};
-    use llm_core::registry::Runner;
     use serde_json::json;
 
     use super::fake_chat::{Dialect, FakeChat, Say, good_answer};
@@ -420,7 +438,9 @@ mod simulated {
 
     fn model(paths: &Paths, entry: &Entry) -> Model {
         let (format, path, lms_key) = match &entry.runner {
-            Runner::LlamaCpp { file } => (Format::Gguf, file.clone(), None),
+            Runner::LlamaCpp { file } | Runner::Splash { file } => {
+                (Format::Gguf, file.clone(), None)
+            }
             Runner::LmStudio { lms_key } => {
                 let file = paths
                     .lmstudio_models

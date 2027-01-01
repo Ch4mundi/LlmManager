@@ -53,6 +53,7 @@ pub fn is_setting_of(subject: &Subject, entry: &Entry) -> bool {
     let program = match entry.runner {
         Runner::LlamaCpp { .. } => Program::LlamaServer,
         Runner::LmStudio { .. } => Program::LmStudio,
+        Runner::Splash { .. } => Program::Splash,
     };
     subject.program == program
         && subject.flags == entry.extra_flags

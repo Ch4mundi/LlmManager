@@ -812,21 +812,24 @@ fn check_files(entry: &Entry) -> Result<(), Failure> {
     let Runner::LlamaCpp { file } = &entry.runner else {
         return Err(Reason::NotLlamaCpp.into());
     };
-    match GgufInfo::read(file) {
-        Ok(_) => {}
-        Err(GgufError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-            return Err(Reason::FileMissing(file.clone()).into());
-        }
-        Err(error) => {
-            return Err(Failure {
-                reason: Reason::FileDamaged,
-                log: vec![format!("{}: {error}", file.display())],
-            });
-        }
-    }
+    read_model(file)?;
     match Setup::from_flags(&entry.extra_flags).missing_files() {
         [] => Ok(()),
         [missing, ..] => Err(Reason::FileMissing(missing.clone()).into()),
+    }
+}
+
+/// Reads the beginning of a model file, which finds the most common damage.
+pub(crate) fn read_model(file: &Path) -> Result<GgufInfo, Failure> {
+    match GgufInfo::read(file) {
+        Ok(info) => Ok(info),
+        Err(GgufError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+            Err(Reason::FileMissing(file.to_owned()).into())
+        }
+        Err(error) => Err(Failure {
+            reason: Reason::FileDamaged,
+            log: vec![format!("{}: {error}", file.display())],
+        }),
     }
 }
 

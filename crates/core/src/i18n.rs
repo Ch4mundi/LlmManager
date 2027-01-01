@@ -446,6 +446,7 @@ pub struct Texts {
     pub why_lm_studio_failed: &'static str,
     pub why_smaller_context: fn(&str, &str) -> String,
     pub why_not_unloaded: &'static str,
+    pub why_splash: &'static str,
 
     pub about_model: &'static str,
     pub architecture: &'static str,
@@ -1564,6 +1565,7 @@ pub const DE: Texts = Texts {
         )
     },
     why_not_unloaded: "LM Studio hat das Modell nicht entladen. Entlade es direkt in LM Studio.",
+    why_splash: "Dieser Eintrag gehört zu Splash. Die App kann ihn noch nicht starten.",
 
     about_model: "Modell",
     architecture: "Architektur",
@@ -2222,6 +2224,15 @@ pub const DE: Texts = Texts {
         }
         Obstacle::Unclear(Holder::Ollama) => {
             "Ollama läuft, sagt aber nicht, welche Modelle geladen sind. Beende Ollama, und versuche es dann noch einmal.".to_owned()
+        }
+        Obstacle::Runs(Holder::Splash) => {
+            "Das Modell läuft in Splash. Stoppe es zuerst.".to_owned()
+        }
+        Obstacle::Loads(Holder::Splash) => {
+            "Splash lädt das Modell gerade. Brich das zuerst ab, oder stoppe es.".to_owned()
+        }
+        Obstacle::Unclear(Holder::Splash) => {
+            "Splash läuft, und die App erkennt noch nicht, welche Dateien es benutzt. Beende Splash zuerst.".to_owned()
         }
         Obstacle::Test => "Gerade läuft ein Test. Warte, bis er fertig ist, oder brich ihn ab.".to_owned(),
         Obstacle::Download => {
@@ -2963,6 +2974,7 @@ pub const EN: Texts = Texts {
         )
     },
     why_not_unloaded: "LM Studio has not unloaded the model. Unload it in LM Studio itself.",
+    why_splash: "This entry belongs to Splash. The app cannot start it yet.",
 
     about_model: "Model",
     architecture: "Architecture",
@@ -3575,6 +3587,15 @@ pub const EN: Texts = Texts {
         }
         Obstacle::Unclear(Holder::Ollama) => {
             "Ollama is running, but it does not say which models are loaded. Quit Ollama and try again.".to_owned()
+        }
+        Obstacle::Runs(Holder::Splash) => {
+            "The model is running in Splash. Stop it first.".to_owned()
+        }
+        Obstacle::Loads(Holder::Splash) => {
+            "Splash is loading the model. Cancel that first, or stop it.".to_owned()
+        }
+        Obstacle::Unclear(Holder::Splash) => {
+            "Splash is running, and the app cannot tell yet which files it uses. Quit Splash first.".to_owned()
         }
         Obstacle::Test => "A test is running. Wait until it is done, or cancel it.".to_owned(),
         Obstacle::Download => {

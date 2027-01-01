@@ -626,7 +626,10 @@ impl ServerState {
                         Phase::Waiting { until } | Phase::LateLoad { until } => {
                             *loading_since = Some(until);
                         }
-                        Phase::StoppingOther | Phase::StartingLmStudio | Phase::CleaningUp => {}
+                        Phase::StoppingOther
+                        | Phase::StartingLmStudio
+                        | Phase::WarmingUp { .. }
+                        | Phase::CleaningUp => {}
                     }
                 }
             }
@@ -1184,6 +1187,7 @@ pub fn reason_text(reason: &Reason, language: Language, paths: &Paths, port: u16
             );
         }
         Reason::NotUnloaded => texts.why_not_unloaded,
+        Reason::Splash(_) => texts.why_splash,
     }
     .to_owned()
 }

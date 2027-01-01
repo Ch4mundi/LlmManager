@@ -13,6 +13,7 @@ use crate::model::{Model, Source, Status};
 use crate::paths::Paths;
 use crate::registry::{Entry, Runner};
 use crate::scan::{Scan, finished_name};
+use crate::splash;
 
 /// Whoever still loads a file has written to it more recently than this.
 const STILL_LOADING: Duration = Duration::from_secs(10 * 60);
@@ -66,6 +67,7 @@ pub enum Holder {
     LlamaServer,
     LmStudio,
     Ollama,
+    Splash,
 }
 
 /// Why nothing can be deleted at this moment
@@ -283,11 +285,8 @@ fn names(entry: &Entry, file: &Path) -> bool {
         };
         named.is_absolute() && (is_same_file(named, file) || is_near())
     };
-    let starts = match &entry.runner {
-        Runner::LlamaCpp { file: started } => is_same_file(started, file),
-        Runner::LmStudio { .. } => false,
-    };
-    starts
+    let started = entry.runner.file();
+    started.is_some_and(|started| is_same_file(started, file))
         || entry.extra_flags.iter().any(|word| {
             // `--lora=a.gguf`, `a.gguf,b.gguf` and `a.gguf:0.5`
             let value = word
@@ -317,6 +316,11 @@ impl Look<'_> {
             Source::LmStudio => self.in_lm_studio(plan, model),
             Source::Ollama => self.in_ollama(plan, model),
         });
+        // Whatever it has loaded: it reaches the files over links in a folder of its own, and this
+        // does not look into it yet.
+        if splash::is_running(self.control.paths()) {
+            obstacles.push(Obstacle::Unclear(Holder::Splash));
+        }
         let is_unfinished = is_unfinished(plan, model);
         let paths = self.control.paths();
         let is_occupied = match crate::download::occupied(paths) {
@@ -352,7 +356,7 @@ impl Look<'_> {
             let entry = status.entry(self.entries.iter().copied())?;
             match &entry.runner {
                 Runner::LlamaCpp { file } => Some(is_it(file)),
-                Runner::LmStudio { .. } => None,
+                Runner::LmStudio { .. } | Runner::Splash { .. } => None,
             }
         };
         match (&status.state, &status.file) {
@@ -395,7 +399,7 @@ impl Look<'_> {
         let is_it = |instance: &Instance| {
             let has_key = |entry: &Entry| match &entry.runner {
                 Runner::LmStudio { lms_key } => instance.key.as_ref() == Some(lms_key),
-                Runner::LlamaCpp { .. } => false,
+                Runner::LlamaCpp { .. } | Runner::Splash { .. } => false,
             };
             model.is_some_and(|model| instance.is_of(model)) || plan.entries.iter().any(has_key)
         };

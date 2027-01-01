@@ -201,6 +201,8 @@ impl Views {
             (_, Activity::Checking) => false,
             // LM Studio works without llama-server and its port.
             (Runner::LmStudio { .. }, _) => true,
+            // The app cannot start anything there yet.
+            (Runner::Splash { .. }, _) => false,
             (Runner::LlamaCpp { .. }, activity) => {
                 !matches!(activity, Activity::Unknown | Activity::Other)
             }
@@ -365,7 +367,7 @@ fn of_instance(instance: &Instance, entries: &[&Entry]) -> View {
     // The alias of the entry may be another one since.
     let is_file = |entry: &&&Entry| match &entry.runner {
         Runner::LmStudio { lms_key } => instance.is_own() && instance.key.as_ref() == Some(lms_key),
-        Runner::LlamaCpp { .. } => false,
+        Runner::LlamaCpp { .. } | Runner::Splash { .. } => false,
     };
     let entry = entries.iter().find(is_started);
     let entry = entry.or_else(|| entries.iter().find(is_file)).copied();
@@ -403,10 +405,10 @@ fn of_start(
         Some(Phase::Waiting { .. }) => Activity::Waiting,
         Some(Phase::LateLoad { .. }) => Activity::LateLoad,
         Some(Phase::CleaningUp) => Activity::Stopping,
-        Some(Phase::Loading) | None => Activity::Loading,
+        Some(Phase::Loading | Phase::WarmingUp { .. }) | None => Activity::Loading,
     };
     let host = match entry.runner {
-        Runner::LlamaCpp { .. } => Host::LlamaServer,
+        Runner::LlamaCpp { .. } | Runner::Splash { .. } => Host::LlamaServer,
         Runner::LmStudio { .. } => Host::LmStudio(None),
     };
     let has_time = matches!(

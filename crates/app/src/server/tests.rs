@@ -480,7 +480,7 @@ impl Mac {
         .into();
         let entries = Registry::load(paths).unwrap().unwrap().entries.into_iter();
         let files = entries.filter_map(|entry| match entry.runner {
-            Runner::LlamaCpp { file } => Some((entry.key, file)),
+            Runner::LlamaCpp { file } | Runner::Splash { file } => Some((entry.key, file)),
             Runner::LmStudio { .. } => None,
         });
         fake.world().files = files.collect();

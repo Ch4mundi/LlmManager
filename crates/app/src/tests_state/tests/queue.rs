@@ -198,7 +198,7 @@ fn a_question_that_comes_up_later_leaves_models_out() {
         world.thinking = Some(r#"["off","on"]"#);
     });
     let files = ["qwen3.5", "qwen3.8"].map(|key| match both.app.entry(key).runner {
-        Runner::LlamaCpp { file } => (key.to_owned(), file),
+        Runner::LlamaCpp { file } | Runner::Splash { file } => (key.to_owned(), file),
         Runner::LmStudio { .. } => unreachable!(),
     });
     both.mac.outside(|world| {

@@ -1,6 +1,6 @@
 //! Whole tests of simulated models, through the same code as the app.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -11,6 +11,7 @@ use super::*;
 use crate::fake_chat::{Closed, Dialect, FakeChat, Say, Script, Step, good_answer};
 use crate::fake_launchd::Run as Started;
 use crate::fake_lm_studio::{FakeLmStudio, FakeModel};
+use crate::fake_splash::FakeSplash;
 use crate::llama_server::tests::Mac;
 use crate::lm_studio::{self, LmStudio};
 use crate::model::{ModelFile, Source, Status};
@@ -62,7 +63,7 @@ struct Desk {
 
 fn model(entry: &Entry, file: &Path) -> Model {
     let (format, lms_key) = match &entry.runner {
-        Runner::LlamaCpp { .. } => (Format::Gguf, None),
+        Runner::LlamaCpp { .. } | Runner::Splash { .. } => (Format::Gguf, None),
         Runner::LmStudio { lms_key } => (Format::Mlx, Some(lms_key.clone())),
     };
     Model {
@@ -147,7 +148,7 @@ impl Desk {
             }
         };
         let file = match &entry.runner {
-            Runner::LlamaCpp { file } => file.clone(),
+            Runner::LlamaCpp { file } | Runner::Splash { file } => file.clone(),
             Runner::LmStudio { .. } => mac
                 .paths
                 .lmstudio_models
@@ -745,6 +746,47 @@ fn an_error_of_the_server_ends_the_test() {
     }
 }
 
+/// An entry for Splash with the file of `big`, and the Splash that could run it
+fn in_splash() -> (Desk, FakeSplash) {
+    let desk = Desk::new(Dialect::LlamaServer);
+    let big = desk.mac.entry("big").clone();
+    let file = big.runner.file().unwrap().to_owned();
+    let runner = Runner::Splash { file };
+    let entry = Entry { runner, ..big };
+    let paths = &desk.mac.paths;
+    let fake = FakeSplash::install(&paths.home, &paths.splash_runtime(), &paths.splash_log());
+    (Desk { entry, ..desk }, fake)
+}
+
+#[test]
+fn a_model_in_splash_is_tested() {
+    let (desk, fake) = in_splash();
+    let model = format!("local/{}", desk.entry.key);
+    let other = fake.foreign_with(fake.port, "local/another");
+    assert_eq!(desk.test(), Err(TrialError::NotRunning));
+    drop(other);
+
+    let running = fake.foreign_with(fake.port, &model);
+    running.write(r#""warming","warmup":{"steps_done":1,"steps":2}"#);
+    assert_eq!(desk.test(), Err(TrialError::NotReady));
+    running.write(r#""ready""#);
+    running.set_talk(desk.chat.talk());
+    let report = desk.report();
+    assert_eq!(report.subject.program, Program::Splash);
+    assert_eq!(report.subject.context, 65_536);
+    assert_eq!(report.passed(), report.cases.len());
+    assert_eq!(report.jobs_done(), report.jobs.len());
+
+    // It ends in the middle.
+    let running = Cell::new(Some(running));
+    let result = desk.test_with(&Cancel::default(), &|part| {
+        if matches!(part, Part::ShortText) {
+            drop(running.take());
+        }
+    });
+    assert_eq!(result, Err(TrialError::Stopped));
+}
+
 #[test]
 fn only_a_model_that_is_running_is_tested() {
     for dialect in BOTH {
@@ -765,6 +807,14 @@ fn only_a_model_that_is_running_is_tested() {
         ..Desk::new(Dialect::LlamaServer)
     };
     assert_eq!(other.test(), Err(TrialError::NotRunning));
+
+    // The same file in llama-server is not the one in Splash.
+    let (desk, _) = in_splash();
+    let (file, key) = (desk.entry.runner.file().unwrap(), &desk.entry.key);
+    let runner = Runner::LlamaCpp { file: file.into() };
+    assert!(desk.mac.entry(key).runner == runner);
+    desk.mac.fake.outside(|world| world.llm_start(key));
+    assert_eq!(desk.test(), Err(TrialError::NotRunning));
 
     // `twin` has the file and the alias of `big`, but it is another entry with flags of its own.
     let desk = Desk::new(Dialect::LlamaServer);

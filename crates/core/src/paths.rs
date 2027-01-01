@@ -33,6 +33,8 @@ pub struct Paths {
     /// The command line tool of Ollama. The app only starts it to delete a model, and only if Ollama
     /// does not run.
     pub ollama: PathBuf,
+    /// Splash from Homebrew. launchd starts it with the plist of the app.
+    pub splash: PathBuf,
 }
 
 impl Paths {
@@ -43,6 +45,7 @@ impl Paths {
                 all_applications: "/Applications".into(),
                 llama_server: "/opt/homebrew/bin/llama-server".into(),
                 ollama: "/usr/local/bin/ollama".into(),
+                splash: "/opt/homebrew/bin/splash".into(),
                 ..Self::under(&home)
             }),
             _ => Err(NoHomeFolder),
@@ -63,6 +66,7 @@ impl Paths {
             all_applications: root.join("all-users/Applications"),
             llama_server: root.join("homebrew/bin/llama-server"),
             ollama: root.join("bin/ollama"),
+            splash: root.join("homebrew/bin/splash"),
         }
     }
 
@@ -163,6 +167,28 @@ impl Paths {
         self.app_support.join("test-results.lock")
     }
 
+    /// The service that runs Splash. Not among the other ones of the user, because launchd would start
+    /// it at every login then.
+    pub fn splash_agent(&self) -> PathBuf {
+        self.app_support.join("splash.plist")
+    }
+
+    /// What Splash writes to its console. It names requests by a number and never quotes them.
+    pub fn splash_log(&self) -> PathBuf {
+        self.home.join("Library/Logs/LlmManager/splash.log")
+    }
+
+    /// Where every Splash says on which port it runs and how far it is. Only read
+    pub fn splash_runtime(&self) -> PathBuf {
+        self.home.join("Library/Application Support/Splash/runtime")
+    }
+
+    /// What other programs have loaded from Hugging Face, among it the draft models of Splash. Only
+    /// read
+    pub fn hugging_face_cache(&self) -> PathBuf {
+        self.home.join(".cache/huggingface/hub")
+    }
+
     /// Held while a model is tested, because two tests at once would measure each other
     pub fn trial_lock(&self) -> PathBuf {
         self.app_support.join("trial.lock")
@@ -188,6 +214,11 @@ mod tests {
             &paths.applications()[0],
             &paths.applications()[1],
             &paths.login_agent(),
+            &paths.splash,
+            &paths.splash_agent(),
+            &paths.splash_log(),
+            &paths.splash_runtime(),
+            &paths.hugging_face_cache(),
             &paths.llama_server,
             &paths.ollama,
             &paths.settings_file(),

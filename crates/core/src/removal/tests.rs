@@ -10,6 +10,7 @@ use crate::atomic_file::tests::full_disk_for;
 use crate::fake_launchd::{FakeLaunchd, Run};
 use crate::fake_lm_studio::{Cancelled, FakeLmStudio, FakeModel, Load};
 use crate::fake_ollama::{Delete, FakeOllama, Serve};
+use crate::fake_splash::FakeSplash;
 use crate::gguf::testing::GgufBuilder;
 use crate::llama_server::{self, LlamaServer};
 use crate::lm_studio::{self, LmStudio};
@@ -647,6 +648,32 @@ fn the_default_model_stays() {
 
     desk.list("a", &[("a", "maker/a-GGUF/a-Q4_K_M.gguf")]);
     assert_eq!(desk.obstacles("a"), [default("a", true)]);
+}
+
+#[test]
+fn nothing_is_deleted_while_any_splash_runs() {
+    let desk = Desk::with_list();
+    desk.change_entry("b-fast", |entry| {
+        let file = desk.path("maker/b-GGUF/b-Q4_K_M.gguf");
+        entry.runner = Runner::Splash { file };
+    });
+    // The entry goes with the file that it starts.
+    let keys: Vec<String> = (desk.plan("b").entries.iter())
+        .map(|entry| entry.key.clone())
+        .collect();
+    assert_eq!(keys, ["b", "b-fast"]);
+    assert_eq!(desk.obstacles("b"), []);
+
+    let paths = &desk.paths;
+    let fake = FakeSplash::install(&paths.home, &paths.splash_runtime(), &paths.splash_log());
+    let running = fake.foreign(fake.port);
+    for name in ["b", "c"] {
+        let unclear = Obstacle::Unclear(Holder::Splash);
+        assert_eq!(desk.obstacles(name), [unclear]);
+    }
+    // Its files stay, but they do not count any more.
+    drop(running);
+    assert_eq!(desk.obstacles("b"), []);
 }
 
 #[test]

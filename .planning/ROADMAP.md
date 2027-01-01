@@ -83,7 +83,7 @@ Plans:
 **Plans**: 4 plans
 
 Plans:
-- [ ] 06-01: Splash entries, start, state and stop in the core (ends with a measurement and a decision)
+- [x] 06-01: Splash entries, start, state and stop in the core (ends with a measurement and a decision)
 - [ ] 06-02: One large model at a time with three programs, deletion, `llm-start`, `llm-stop` and `llm-status` (ends with a check by the user)
 - [ ] 06-03: "Start with Splash" in the window and the menu bar, command for hermes (ends with a check by the user)
 - [ ] 06-04: Splash on the Tests page, comparison with llama.cpp, docs, tag v1.1 (ends with a check by the user)
@@ -97,4 +97,4 @@ Plans:
 | 3. Find and download | 4/4 | Complete | 2026-12-25 |
 | 4. Test and clean up | 4/4 | Complete, tests of the large models open | 2026-12-27 |
 | 5. Finish | 3/3 | Complete | 2026-12-27 |
-| 6. Splash | 0/4 | Planned | - |
+| 6. Splash | 1/4 | In progress | - |

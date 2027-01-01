@@ -110,7 +110,7 @@ impl StartList {
     pub fn lm_studio_entry(&self, lms_key: &str, context: u64) -> Entry {
         let starts = |entry: &&Entry| match &entry.runner {
             Runner::LmStudio { lms_key: other } => other == lms_key,
-            Runner::LlamaCpp { .. } => false,
+            Runner::LlamaCpp { .. } | Runner::Splash { .. } => false,
         };
         let entries = || self.entries.iter().map(|configured| &configured.entry);
         match entries().find(starts) {

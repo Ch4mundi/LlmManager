@@ -45,7 +45,7 @@ pub fn generate(registry: &Registry, state_file: &Path) -> Result<String, Regist
         .iter()
         .filter_map(|entry| match &entry.runner {
             Runner::LlamaCpp { file } => Some((entry, file)),
-            Runner::LmStudio { .. } => None,
+            Runner::LmStudio { .. } | Runner::Splash { .. } => None,
         })
         .collect();
 
@@ -85,12 +85,12 @@ pub fn generate(registry: &Registry, state_file: &Path) -> Result<String, Regist
 }
 
 /// The default model of the terminal commands. `llama-serve` falls back to it, so it must be one
-/// that it can start: the one of the app, or the first if that one runs in LM Studio.
+/// that it can start: the one of the app, or the first if that one runs in another program.
 pub(crate) fn default_key(registry: &Registry) -> Option<&str> {
     let mut keys = registry
         .entries
         .iter()
-        .filter(|entry| matches!(entry.runner, Runner::LlamaCpp { .. }))
+        .filter(|entry| entry.runner.is_for_llm_start())
         .map(|entry| entry.key.as_str());
     let first = keys.clone().next();
     let default = registry.default_key.as_deref();
@@ -314,6 +314,28 @@ mod tests {
             entries: keys.iter().map(|key| entry(key)).collect(),
         };
         assert_eq!(round_trip(&registry).1, registry);
+    }
+
+    #[test]
+    fn models_for_splash_are_left_out() {
+        let with = |extra: &[Entry]| Registry {
+            default_key: Some("s".into()),
+            entries: [extra, &[entry("b"), entry("a")]].concat(),
+        };
+        let splash = Entry {
+            runner: Runner::Splash {
+                file: "/models/s.gguf".into(),
+            },
+            ..entry("s")
+        };
+        let text = generate(&with(&[splash]), Path::new("/selected")).unwrap();
+        assert!(!text.contains("s.gguf") && !text.contains("[s]"));
+        // The same file as without the entry
+        let without = Registry {
+            default_key: None,
+            ..with(&[])
+        };
+        assert_eq!(text, generate(&without, Path::new("/selected")).unwrap());
     }
 
     #[test]

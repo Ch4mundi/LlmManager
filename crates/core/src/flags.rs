@@ -1,11 +1,14 @@
 //! The extra flags of an entry: reads what somebody has typed, refuses what must not be there, and
-//! compares the rest with the help text of llama-server.
+//! compares the rest with the help text of the server.
 //!
 //! `llama-serve` puts the extra flags last, so they win over its own ones. Two kinds are
 //! therefore **refused**: flags that say something else than the other fields of the entry (file,
 //! context, alias, address), and flags that give others access to this Mac (network, tools, files).
 //! Everything else is at most a **warning**, because the flags change with every version of
 //! llama.cpp.
+//!
+//! Splash gets its flags from the app itself and has other ones, see [`Server`]. The same two kinds
+//! are refused.
 //!
 //! Only the form for an entry checks this. A list that somebody has written by hand still works.
 
@@ -20,6 +23,14 @@ use crate::import_zsh::collect;
 const HELP_TIMEOUT: Duration = Duration::from_secs(10);
 /// Default of `--cache-ram` in llama-server 1.2.0: 8192 MiB
 pub const OLD_PROMPTS: u64 = 8192 << 20;
+
+/// The program that gets the flags
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Server {
+    #[default]
+    Llama,
+    Splash,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WhyRefused {
@@ -38,10 +49,13 @@ pub enum WhyRefused {
     Tools,
     /// The same with reading the files of a folder.
     Folder,
-    /// llama-server would download a model or choose one itself.
+    /// The server would download a model or choose one itself.
     OtherModel,
-    /// llama-server prints something and ends.
+    /// The server prints something and ends.
     Ends,
+    /// Every program on this Mac could read the value, in the list of processes and in the file for
+    /// launchd.
+    Secret,
     /// `NAME=value` has no effect behind the name of a program.
     Variable,
 }
@@ -151,6 +165,26 @@ const REFUSED: [(WhyRefused, &[&str]); 9] = [
     ),
 ];
 
+/// The flags of Splash 1.9.3 that the app sets itself or that open the server
+const REFUSED_BY_SPLASH: [(WhyRefused, &[&str]); 7] = [
+    (WhyRefused::File, &["--model", "--model-dir"]),
+    (WhyRefused::Context, &["--max-context"]),
+    (WhyRefused::Alias, &["--served-model-name"]),
+    (WhyRefused::Address, &["--port"]),
+    (
+        WhyRefused::Network,
+        &["--host", "--allowed-host", "--allowed-origin"],
+    ),
+    (WhyRefused::Secret, &["--api-key"]),
+    // Only for models that Splash downloads itself. With a file, it does not start with them.
+    (
+        WhyRefused::OtherModel,
+        &["--revision", "--draft-revision", "--offline"],
+    ),
+];
+
+const ENDS_SPLASH: [&str; 3] = ["-h", "--help", "--version"];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WhyUnusual {
     /// `llama-serve` sets it too, and the value here wins.
@@ -210,6 +244,17 @@ const UNUSUAL: [(WhyUnusual, &[&str]); 6] = [
     (WhyUnusual::RunsProgram, &["--video-ffmpeg-dir"]),
 ];
 
+const UNUSUAL_IN_SPLASH: [(WhyUnusual, &[&str]); 2] = [
+    (
+        WhyUnusual::WritesFiles,
+        &["--persistent-cache", "--cache-dir"],
+    ),
+    (
+        WhyUnusual::NotCounted,
+        &["--mmproj", "--lora", "--draft-model", "--loop-adapter"],
+    ),
+];
+
 /// The text cannot be saved like this.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum FlagError {
@@ -228,7 +273,7 @@ pub enum FlagError {
 /// Can be saved, but probably does not do what is expected.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum FlagWarning {
-    /// This version of llama-server does not have the flag and would not start.
+    /// This version of the server does not have the flag and would not start.
     Unknown(String),
     /// llama-server says that it no longer has the flag.
     Removed(String),
@@ -250,9 +295,10 @@ pub struct Checked {
     pub warnings: Vec<FlagWarning>,
 }
 
-/// Splits the text like `llama-serve` does and checks every flag. Without `known`, there are fewer
-/// warnings, but the same errors. `home` is what `~` stands for.
-pub fn check(text: &str, known: Option<&KnownFlags>, home: &Path) -> Checked {
+/// Splits the text like `llama-serve` does and checks every flag. Without `known`, or with that of
+/// another server, there are fewer warnings, but the same errors. `home` is what `~` stands for.
+pub fn check(text: &str, server: Server, known: Option<&KnownFlags>, home: &Path) -> Checked {
+    let known = known.filter(|known| known.server == server);
     let mut checked = Checked {
         flags: text
             .split_whitespace()
@@ -264,7 +310,7 @@ pub fn check(text: &str, known: Option<&KnownFlags>, home: &Path) -> Checked {
     };
     for flag in &checked.flags {
         let error = malformed(flag, home).or_else(|| {
-            let why = why_refused(flag, known)?;
+            let why = why_refused(flag, server, known)?;
             let flag = name_of(flag).to_owned();
             Some(FlagError::Refused { flag, why })
         });
@@ -277,7 +323,11 @@ pub fn check(text: &str, known: Option<&KnownFlags>, home: &Path) -> Checked {
         None => Vec::new(),
     };
     for flag in checked.flags.iter().filter(|flag| flag.starts_with('-')) {
-        if let Some(why) = find(&UNUSUAL, flag) {
+        let unusual = match server {
+            Server::Llama => find(&UNUSUAL, flag),
+            Server::Splash => find(&UNUSUAL_IN_SPLASH, flag),
+        };
+        if let Some(why) = unusual {
             let flag = name_of(flag).to_owned();
             warnings.push(FlagWarning::Unusual { flag, why });
         }
@@ -287,7 +337,7 @@ pub fn check(text: &str, known: Option<&KnownFlags>, home: &Path) -> Checked {
             return false;
         };
         // One message for each flag is enough.
-        why_refused(flag, known).is_some()
+        why_refused(flag, server, known).is_some()
     };
     for warning in warnings {
         if !is_refused(&warning) && !checked.warnings.contains(&warning) {
@@ -329,14 +379,38 @@ fn find<Why: Copy>(table: &[(Why, &[&str])], flag: &str) -> Option<Why> {
 }
 
 /// Looks at every word, also where a value belongs: no value looks like one of these flags.
-fn why_refused(flag: &str, known: Option<&KnownFlags>) -> Option<WhyRefused> {
+fn why_refused(flag: &str, server: Server, known: Option<&KnownFlags>) -> Option<WhyRefused> {
     if is_variable(flag) {
         return Some(WhyRefused::Variable);
     }
-    find(&REFUSED, flag).or_else(|| {
+    let refused = |name: &str| match server {
+        Server::Llama => find(&REFUSED, name),
+        Server::Splash => find_start(name),
+    };
+    refused(flag).or_else(|| {
         // A new version may have a new name for the same flag.
         let names = &known?.get(flag)?.names;
-        names.iter().find_map(|name| find(&REFUSED, name))
+        names.iter().find_map(|name| refused(name))
+    })
+}
+
+/// Whether the app must not give this flag to Splash, wherever it comes from
+pub(crate) fn refused_by_splash(flag: &str) -> bool {
+    find_start(flag).is_some()
+}
+
+/// Also finds the clear beginning of a flag, such as `--hos`. Splash 1.9.3 does not accept that, but
+/// Python does by default, so another version may.
+fn find_start(flag: &str) -> Option<WhyRefused> {
+    let name = normal(flag);
+    if ENDS_SPLASH.contains(&name.as_str()) {
+        return Some(WhyRefused::Ends);
+    }
+    find(&REFUSED_BY_SPLASH, flag).or_else(|| {
+        let is_start = |full: &&str| name.starts_with("--") && full.starts_with(&name);
+        let has_start = |(_, names): &&(WhyRefused, &[&str])| names.iter().any(is_start);
+        let (why, _) = REFUSED_BY_SPLASH.iter().find(has_start)?;
+        Some(*why)
     })
 }
 
@@ -380,23 +454,32 @@ fn malformed(word: &str, home: &Path) -> Option<FlagError> {
     is_cut.then(|| FlagError::Space(word.to_owned()))
 }
 
-/// The flags in the help text of the llama-server on this Mac
+/// The flags in the help text of a server on this Mac
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct KnownFlags(Vec<Known>);
+pub struct KnownFlags {
+    server: Server,
+    flags: Vec<Known>,
+}
 
 /// All names of one flag
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Known {
     names: Vec<String>,
     values: usize,
+    /// One more value may follow, but does not have to.
+    may_have_value: bool,
     is_removed: bool,
 }
 
 impl KnownFlags {
     /// Asks the program for its help text. This starts no server.
-    pub fn read(program: &Path) -> io::Result<Self> {
+    pub fn read(program: &Path, server: Server) -> io::Result<Self> {
+        let arguments: &[&str] = match server {
+            Server::Llama => &["--help"],
+            Server::Splash => &["serve", "--help"],
+        };
         let mut child = Command::new(program)
-            .arg("--help")
+            .args(arguments)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -415,9 +498,13 @@ impl KnownFlags {
         let text = output
             .recv_timeout(HELP_TIMEOUT)
             .map_err(io::Error::other)?;
-        let known = Self::parse(&String::from_utf8_lossy(&text));
+        let text = String::from_utf8_lossy(&text);
+        let (known, context) = match server {
+            Server::Llama => (Self::parse(&text), "--ctx-size"),
+            Server::Splash => (Self::parse_splash(&text), "--max-context"),
+        };
         // Without these, it is no help text, and every flag would be "unknown".
-        let is_help = known.get("--model").is_some() && known.get("--ctx-size").is_some();
+        let is_help = known.get("--model").is_some() && known.get(context).is_some();
         is_help
             .then_some(known)
             .ok_or_else(|| io::Error::other("the help text has an unknown format"))
@@ -461,17 +548,48 @@ impl KnownFlags {
                     count if words.clone().all(is_word) => count,
                     _ => 1,
                 },
+                may_have_value: false,
                 is_removed: false,
             };
             flag.note_description(description);
             flags.push(flag);
         }
-        Self(flags)
+        Self {
+            server: Server::Llama,
+            flags,
+        }
+    }
+
+    /// Python writes `  --max-context TOKENS  context token limit, …` and `  -h, --help   show …`.
+    /// A value in brackets may be missing.
+    fn parse_splash(help: &str) -> Self {
+        let lines = help.lines().filter_map(|line| line.strip_prefix("  "));
+        let flags = lines.filter(|line| line.starts_with('-')).map(|line| {
+            let line = line.split_once("  ").map_or(line, |(flag, _)| flag);
+            let mut names = Vec::new();
+            let mut value = "";
+            for name in line.split(", ") {
+                let (name, rest) = name.split_once(' ').unwrap_or((name, ""));
+                names.push(normal(name));
+                value = rest.trim();
+            }
+            let may_have_value = value.starts_with('[');
+            Known {
+                names,
+                values: usize::from(!value.is_empty() && !may_have_value),
+                may_have_value,
+                is_removed: false,
+            }
+        });
+        Self {
+            server: Server::Splash,
+            flags: flags.collect(),
+        }
     }
 
     fn get(&self, flag: &str) -> Option<&Known> {
         let flag = normal(flag);
-        self.0.iter().find(|known| known.names.contains(&flag))
+        self.flags.iter().find(|known| known.names.contains(&flag))
     }
 
     fn compare(&self, flags: &[String]) -> Vec<FlagWarning> {
@@ -484,8 +602,12 @@ impl KnownFlags {
                 continue;
             }
             let name = name_of(flag).to_owned();
-            // llama-server only accepts small letters.
-            let is_exact = |known: &&Known| known.names.contains(&name.replace('_', "-"));
+            // Both servers only accept small letters, and only llama-server takes `_` for `-`.
+            let spelled = match self.server {
+                Server::Llama => name.replace('_', "-"),
+                Server::Splash => name.clone(),
+            };
+            let is_exact = |known: &&Known| known.names.contains(&spelled);
             let Some(known) = self.get(flag).filter(is_exact) else {
                 warnings.push(FlagWarning::Unknown(name));
                 // Its value cannot be told from a stray one.
@@ -496,13 +618,18 @@ impl KnownFlags {
                 warnings.push(FlagWarning::Removed(name.clone()));
             }
             if flag.contains('=') {
-                warnings.push(FlagWarning::EqualsSign(name));
+                if self.server == Server::Llama {
+                    warnings.push(FlagWarning::EqualsSign(name));
+                }
                 continue;
             }
             let has_all = (0..known.values).all(|_| {
                 let is_value = |next: &&String| self.get(next).is_none();
                 flags.next_if(is_value).is_some()
             });
+            if known.may_have_value {
+                flags.next_if(|next| !next.starts_with('-'));
+            }
             if !has_all {
                 warnings.push(FlagWarning::NoValue(name));
             }
@@ -535,8 +662,8 @@ pub(crate) mod tests {
 
     fn check(text: &str) -> Checked {
         let home = Path::new("/home");
-        let with_help = super::check(text, Some(&known()), home);
-        let without = super::check(text, None, home);
+        let with_help = super::check(text, Server::Llama, Some(&known()), home);
+        let without = super::check(text, Server::Llama, None, home);
         // The errors do not depend on the installed version.
         assert_eq!(with_help.errors, without.errors, "{text}");
         with_help
@@ -563,7 +690,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_help_text_is_read_completely() {
-        let KnownFlags(flags) = known();
+        let flags = known().flags;
         let names: Vec<&String> = flags.iter().flat_map(|flag| &flag.names).collect();
         // Counted with grep: lines that start with a flag, and names in them
         let lines = HELP
@@ -669,7 +796,12 @@ pub(crate) mod tests {
     fn a_new_name_for_a_refused_flag() {
         let help = "-c,    --ctx-size, --context-length N   size\n--model FNAME   model\n";
         let known = KnownFlags::parse(help);
-        let checked = super::check("--context-length 5", Some(&known), Path::new("/"));
+        let checked = super::check(
+            "--context-length 5",
+            Server::Llama,
+            Some(&known),
+            Path::new("/"),
+        );
         let [FlagError::Refused { flag, why }] = &checked.errors[..] else {
             panic!("{checked:?}");
         };
@@ -751,7 +883,7 @@ pub(crate) mod tests {
             assert_eq!(warnings(flags), [Unusual { flag, why }], "{flags}");
         }
         // Without a help text, only what is always true
-        let without = super::check("--nope --temp -np 2", None, Path::new("/"));
+        let without = super::check("--nope --temp -np 2", Server::Llama, None, Path::new("/"));
         let flag = text("-np");
         let why = WhyUnusual::SetTwice;
         assert_eq!(without.warnings, [Unusual { flag, why }]);
@@ -772,9 +904,149 @@ pub(crate) mod tests {
             "good",
             &format!("[ \"$*\" = --help ] && cat '{}'", help.display()),
         );
-        assert_eq!(KnownFlags::read(&good).unwrap(), known());
-        let error = KnownFlags::read(&folder.path().join("missing")).unwrap_err();
+        assert_eq!(KnownFlags::read(&good, Server::Llama).unwrap(), known());
+        let error = KnownFlags::read(&folder.path().join("missing"), Server::Llama).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
-        assert!(KnownFlags::read(&program("other", "echo hello")).is_err());
+        let other = program("other", "echo hello");
+        for server in [Server::Llama, Server::Splash] {
+            assert!(KnownFlags::read(&other, server).is_err());
+        }
+
+        fs::write(&help, SPLASH_HELP).unwrap();
+        let good = program(
+            "splash",
+            &format!("[ \"$*\" = 'serve --help' ] && cat '{}'", help.display()),
+        );
+        assert_eq!(
+            KnownFlags::read(&good, Server::Splash).unwrap(),
+            in_splash()
+        );
+        // The help of the wrong server
+        assert!(KnownFlags::read(&good, Server::Llama).is_err());
+    }
+
+    /// Printed by Splash 1.9.3
+    const SPLASH_HELP: &str = include_str!("../tests/fixtures/splash-serve-help.txt");
+
+    fn in_splash() -> KnownFlags {
+        KnownFlags::parse_splash(SPLASH_HELP)
+    }
+
+    fn check_splash(text: &str) -> Checked {
+        let home = Path::new("/home");
+        let with_help = super::check(text, Server::Splash, Some(&in_splash()), home);
+        let without = super::check(text, Server::Splash, None, home);
+        assert_eq!(with_help.errors, without.errors, "{text}");
+        // What llama-server knows says nothing here.
+        let with_other = super::check(text, Server::Splash, Some(&known()), home);
+        assert_eq!(with_other, without);
+        with_help
+    }
+
+    #[test]
+    fn flags_that_splash_must_not_get() {
+        use WhyRefused::*;
+        for (flag, why) in [
+            ("--model", File),
+            ("--model-dir", File),
+            ("--max-context", Context),
+            ("--served-model-name", Alias),
+            ("--port", Address),
+            ("--host", Network),
+            ("--allowed-host", Network),
+            ("--allowed-origin", Network),
+            ("--api-key", Secret),
+            ("--revision", OtherModel),
+            ("--draft-revision", OtherModel),
+            ("--offline", OtherModel),
+            ("--help", Ends),
+        ] {
+            let upper = flag.to_uppercase();
+            let underscores = format!("--{}", flag[2..].replace('-', "_"));
+            for spelled in [flag, &upper, &underscores] {
+                for text in [format!("{spelled} 1"), format!("{spelled}=1")] {
+                    let errors = check_splash(&text).errors;
+                    let flag = spelled.to_owned();
+                    assert_eq!(errors, [FlagError::Refused { flag, why }], "{text}");
+                }
+            }
+        }
+        // Clear beginnings, and some that could be several flags
+        for text in [
+            "--hos",
+            "--hos=0.0.0.0",
+            "--por",
+            "--api",
+            "--api-k",
+            "--allowed",
+            "--allowed-o",
+            "--max-con",
+            "--served",
+            "--mod",
+            "--a",
+            "--",
+            "-h",
+            "--version",
+        ] {
+            assert!(!check_splash(text).errors.is_empty(), "{text}");
+            assert!(refused_by_splash(text), "{text}");
+        }
+        let variable = check_splash("SPLASH_API_KEY=x").errors;
+        assert!(matches!(
+            variable[..],
+            [FlagError::Refused { why: Variable, .. }]
+        ));
+    }
+
+    #[test]
+    fn flags_that_splash_may_get() {
+        for text in [
+            "",
+            "--max-memory 18G",
+            "--max-memory=18G --idle-release 60s",
+            "--expert-memory 16G --expert-file-cache off --no-webui",
+            // May have a value
+            "--strict-thinking --no-webui",
+            "--strict-thinking auto --no-webui",
+            "--sampling-default temperature=0.6 --sampling-default top_p=0.95",
+            "--gpu-share 90 --allow-idle-sleep",
+        ] {
+            let checked = check_splash(text);
+            assert!(checked.errors.is_empty(), "{text}: {:?}", checked.errors);
+            assert!(
+                checked.warnings.is_empty(),
+                "{text}: {:?}",
+                checked.warnings
+            );
+            assert_eq!(checked.flags.join(" "), text);
+        }
+    }
+
+    #[test]
+    fn warnings_for_splash() {
+        use FlagWarning::*;
+        let text = |text: &str| text.to_owned();
+        let unusual = |flag: &str, why| Unusual {
+            flag: text(flag),
+            why,
+        };
+        for (flags, expected) in [
+            ("--cache-ram 1024", Unknown(text("--cache-ram"))),
+            ("--max_memory 18G", Unknown(text("--max_memory"))),
+            ("--max-memory", NoValue(text("--max-memory"))),
+            ("--max-memory --no-webui", NoValue(text("--max-memory"))),
+            ("--no-webui 1", Stray(text("1"))),
+            ("--strict-thinking on 2", Stray(text("2"))),
+            (
+                "--persistent-cache",
+                unusual("--persistent-cache", WhyUnusual::WritesFiles),
+            ),
+            ("--lora /x", unusual("--lora", WhyUnusual::NotCounted)),
+        ] {
+            assert_eq!(check_splash(flags).warnings, [expected], "{flags}");
+        }
+        // Not one of those of llama-server
+        assert_eq!(check("--jinja").warnings.len(), 1);
+        assert_eq!(check_splash("--jinja").warnings, [Unknown(text("--jinja"))]);
     }
 }

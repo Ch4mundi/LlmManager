@@ -194,7 +194,7 @@ pub(crate) fn stem<'a>(name: &'a str, extension: &str) -> Option<&'a str> {
 }
 
 /// Divides `model-00001-of-00003` into `model`, 1 and 3.
-fn split_name(stem: &str) -> Option<(&str, u32, u32)> {
+pub(crate) fn split_name(stem: &str) -> Option<(&str, u32, u32)> {
     let number = |digits: &str| {
         let valid = digits.len() == 5 && digits.bytes().all(|byte| byte.is_ascii_digit());
         valid.then(|| digits.parse::<u32>().ok()).flatten()

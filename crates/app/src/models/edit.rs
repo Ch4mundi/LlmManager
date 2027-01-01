@@ -7,7 +7,7 @@ use std::rc::Rc;
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use llm_core::draft::{Checked, Draft, Input, Wrong};
-use llm_core::flags::{FlagError, FlagWarning, KnownFlags, WhyRefused, WhyUnusual};
+use llm_core::flags::{FlagError, FlagWarning, KnownFlags, Server, WhyRefused, WhyUnusual};
 use llm_core::i18n::{Language, Texts};
 use llm_core::memory::{Setup, default_context};
 use llm_core::model::{Format, Model, Source, Status};
@@ -425,7 +425,7 @@ pub fn EditForm(id: String) -> Element {
     let known = use_resource(move || {
         let program = program.clone();
         async move {
-            match spawn_blocking(move || KnownFlags::read(&program)).await {
+            match spawn_blocking(move || KnownFlags::read(&program, Server::Llama)).await {
                 Ok(Ok(known)) => Some(known),
                 Ok(Err(error)) => {
                     warn!("the flags of llama-server are not known: {error}");
@@ -516,7 +516,7 @@ pub fn EditForm(id: String) -> Element {
         texts.key_hint_lm_studio
     };
     let alias_hint = match form.former.runner {
-        Runner::LlamaCpp { .. } => texts.alias_hint.to_owned(),
+        Runner::LlamaCpp { .. } | Runner::Splash { .. } => texts.alias_hint.to_owned(),
         Runner::LmStudio { .. } => (texts.alias_in_lm_studio)(&checked.entry.model_name()),
     };
     let context_hints = vec![match model.max_context {
@@ -792,6 +792,7 @@ fn wrong_text(wrong: &Wrong, language: Language) -> String {
                 WhyRefused::OtherModel => texts.flag_loads_other_model,
                 WhyRefused::Ends => texts.flag_only_prints,
                 WhyRefused::Variable => texts.flag_is_variable,
+                WhyRefused::Secret => texts.flag_is_secret,
             };
             return text(flag);
         }

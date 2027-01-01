@@ -5,6 +5,7 @@
 //! calls it on another thread, which a cancellation does not have to wait for.
 
 use std::collections::HashSet;
+use std::process::Command;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -16,10 +17,12 @@ use crate::http::{self, Answer};
 use crate::llama_server::State as Llama;
 use crate::lm_studio;
 use crate::registry::{Entry, Registry, Runner};
+use crate::splash;
 use crate::system::{lm_studio_processes, process_memory};
 
 /// What was running at the start of the test
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(clippy::enum_variant_names, reason = "that is the name of the program")]
 pub(super) enum Server {
     /// One process never changes its model.
     LlamaServer {
@@ -28,6 +31,11 @@ pub(super) enum Server {
     LmStudio {
         identifier: String,
         key: String,
+    },
+    /// One process never changes its model. The part that computes is a child of it.
+    Splash {
+        pid: u32,
+        port: u16,
     },
 }
 
@@ -81,6 +89,11 @@ impl Server {
                     _ => Err(TrialError::NotRunning),
                 }
             }
+            Runner::Splash { .. } => match splash::serving(control.paths(), entry) {
+                Some((port, pid, true)) => Ok(Self::Splash { pid, port }),
+                Some(_) => Err(TrialError::NotReady),
+                None => Err(TrialError::NotRunning),
+            },
         }
     }
 
@@ -88,6 +101,7 @@ impl Server {
         match self {
             Self::LlamaServer { .. } => control.llama_port(),
             Self::LmStudio { .. } => control.lm_studio_port(),
+            Self::Splash { port, .. } => *port,
         }
     }
 
@@ -117,6 +131,7 @@ impl Server {
                     }),
                 }
             }
+            Self::Splash { pid, port } => Self::look_at_splash(control, *port, *pid),
             Self::LmStudio { identifier, key } => match control.lm_studio().status() {
                 lm_studio::State::Silent | lm_studio::State::Unclear => Look::Unclear,
                 lm_studio::State::Closed => Look::Gone(TrialError::Stopped),
@@ -141,6 +156,19 @@ impl Server {
                     }
                 }
             },
+        }
+    }
+
+    fn look_at_splash(control: &Control, port: u16, pid: u32) -> Look {
+        let paths = control.paths();
+        if !splash::is_serving(paths, port, pid) {
+            return Look::Gone(TrialError::Stopped);
+        }
+        // Its engine can crash and start again without a new process.
+        if splash::is_ready(paths, port, pid) {
+            Look::There
+        } else {
+            Look::Unclear
         }
     }
 
@@ -171,6 +199,18 @@ impl Server {
                 About {
                     engine: body["build_info"].as_str().map(llama_engine),
                     context: body["default_generation_settings"]["n_ctx"].as_u64(),
+                    switch: Some(llama_switch()),
+                }
+            }
+            Self::Splash { .. } => {
+                let models = match http::get(port, "/v1/models") {
+                    Ok(Answer::Status { code: 200, body }) => body,
+                    _ => Value::Null,
+                };
+                About {
+                    engine: None,
+                    context: models["data"][0]["context_length"].as_u64(),
+                    // The same switch as for llama-server, so both read the same text.
                     switch: Some(llama_switch()),
                 }
             }
@@ -237,6 +277,7 @@ impl Server {
     pub fn processes(&self) -> HashSet<u32> {
         match self {
             Self::LlamaServer { pid } => HashSet::from([*pid]),
+            Self::Splash { pid, .. } => with_children(*pid),
             Self::LmStudio { .. } => {
                 let processes = lm_studio_processes().into_iter();
                 processes.map(|(pid, _)| pid).collect()
@@ -250,8 +291,39 @@ impl Server {
         match self {
             Self::LlamaServer { pid } => process_memory(*pid),
             Self::LmStudio { .. } => lm_studio_processes().first().map(|(_, memory)| *memory),
+            // The largest one is the part that computes.
+            Self::Splash { pid, .. } => with_children(*pid)
+                .into_iter()
+                .filter_map(process_memory)
+                .max_by_key(|memory| memory.footprint),
         }
         .map(|memory| memory.footprint)
+    }
+}
+
+/// A process and everything that it has started
+fn with_children(pid: u32) -> HashSet<u32> {
+    let mut all = HashSet::from([pid]);
+    let list = Command::new("/bin/ps")
+        .args(["-axo", "ppid=,pid="])
+        .output();
+    let list = list.map(|output| output.stdout).unwrap_or_default();
+    let list = String::from_utf8_lossy(&list);
+    let pairs: Vec<(u32, u32)> = list
+        .lines()
+        .filter_map(|line| {
+            let mut numbers = line.split_whitespace().map(str::parse);
+            Some((numbers.next()?.ok()?, numbers.next()?.ok()?))
+        })
+        .collect();
+    loop {
+        let before = all.len();
+        let children = pairs.iter().filter(|(parent, _)| all.contains(parent));
+        let children: Vec<u32> = children.map(|(_, child)| *child).collect();
+        all.extend(children);
+        if all.len() == before {
+            return all;
+        }
     }
 }
 

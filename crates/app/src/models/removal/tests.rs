@@ -265,7 +265,12 @@ fn the_next_model_in_the_list_opens() {
 fn every_reason_says_what_helps() {
     let file = PathBuf::from("/models/draft.gguf");
     let key = || "qwen3.8".to_owned();
-    let holders = [Holder::LlamaServer, Holder::LmStudio, Holder::Ollama];
+    let holders = [
+        Holder::LlamaServer,
+        Holder::LmStudio,
+        Holder::Ollama,
+        Holder::Splash,
+    ];
     let mut reasons = vec![
         Obstacle::Test,
         Obstacle::Download,

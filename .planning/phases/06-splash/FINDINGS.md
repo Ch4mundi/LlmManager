@@ -67,3 +67,26 @@ LlmManager 1.0.0 cannot read a list with `runner = "splash"`. It reports an erro
 - Splash entries do not go into `llm-models.zsh`. `llm-start`, `llm-stop` and `llm-status` get to know the running Splash (agreed on 2027-01-01)
 - Only Qwen4-35B-A3B (`general.architecture` = `qwen4exp`) in this phase
 - Real models are only loaded after the user agrees
+
+## Measured with Qwen4 `UD-IQ3_XXS` (06-01, 2027-01-01)
+
+MacBook Air M5, 24 GB, on power, 64K context, the model test of the app (questions version 1). llama.cpp: the two stored results for the same file. GB = 10^9 bytes. Two values are two runs.
+
+| | llama.cpp | Splash 1.9.3 |
+|---|---:|---:|
+| Short text, 2,546 tokens: prompt, tokens per second | 586 / 592 | 1,719 / 1,753 |
+| Short text: answer, tokens per second | 34.4 / 34.6 | 112 / 117 |
+| Long text, 19,107 tokens: seconds until the first token | 42.2 / 42.1 | 10.6 / 10.6 |
+| Long text: answer, tokens per second | 33.2 / 33.5 | 83.9 / 75.1 |
+| Next question to the long text: answer, tokens per second | 33.3 / 33.5 | 84.5 / 91.8 |
+| Tool cases passed | 10 of 10 | 10 of 10 |
+| Jobs done | 2 of 3, both times | 3 of 3, both times |
+| Whole test, seconds | 336 / 336 | 112 / 109 |
+
+- The first start took 19 s. Wired memory went from 3.2 to 21.3 GB, and 6 s after the stop it was back at 3.1 GB. Nothing was left in launchd
+- 9,615 of 10,240 experts (94 %) are in memory. Only 0.1 to 0.4 GB were free the whole time. Swap went from 1.0 to 1.3 GB while loading and did not grow during the tests
+- Both tests together wrote 1.5 GB to the SSD (old prompts) and read 33 GB of weights
+- llama.cpp failed `close_tickets` because it was cut off after 4,000 tokens. One job is too little to call Splash the better one
+- Splash itself says that answers can differ from run to run, also with temperature 0
+- **`UD-Q4_K_M` was downloaded, never loaded and deleted again**: the user decided against it, because the memory is already this tight. Its first file has 23.7 GB instead of 17.2, more than the GPU limit, so many more experts would come from the SSD
+- **Open:** the second start, `--idle-release`, a lower `--max-memory`, a long conversation near 64K

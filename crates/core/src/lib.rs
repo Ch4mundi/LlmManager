@@ -35,6 +35,7 @@ pub mod removal;
 pub mod results;
 pub mod scan;
 pub mod settings;
+pub mod splash;
 pub mod system;
 pub mod trial;
 pub mod zsh_sync;
@@ -54,3 +55,6 @@ mod fake_lm_studio;
 #[cfg(test)]
 #[path = "../tests/support/fake_ollama.rs"]
 mod fake_ollama;
+#[cfg(test)]
+#[path = "../tests/support/fake_splash.rs"]
+mod fake_splash;

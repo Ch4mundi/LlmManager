@@ -369,7 +369,7 @@ fn generate(paths: &Paths, registry: &Registry) -> Result<String, SyncError> {
 
 /// The entries that the terminal commands can start
 fn startable(registry: &Registry) -> impl Iterator<Item = &Entry> {
-    let is_startable = |entry: &&Entry| matches!(entry.runner, Runner::LlamaCpp { .. });
+    let is_startable = |entry: &&Entry| entry.runner.is_for_llm_start();
     registry.entries.iter().filter(is_startable)
 }
 
@@ -496,7 +496,7 @@ fn compare(app: &Registry, terminal: &Registry, notices: Vec<Notice>) -> Vec<Dif
 fn value(entry: &Entry, field: Field) -> String {
     match field {
         Field::File => match &entry.runner {
-            Runner::LlamaCpp { file } => file.display().to_string(),
+            Runner::LlamaCpp { file } | Runner::Splash { file } => file.display().to_string(),
             Runner::LmStudio { lms_key } => lms_key.clone(),
         },
         Field::Alias => entry.alias.clone(),
@@ -544,7 +544,8 @@ fn merge(paths: &Paths, app: &Registry, terminal: &Registry) -> Result<Changed, 
     let mut renamed = Vec::new();
     let mut former: Option<String> = None;
     for entry in &app.entries {
-        let is_kept = matches!(entry.runner, Runner::LmStudio { .. });
+        // Its absence in the zsh file does not mean that somebody has removed it.
+        let is_kept = !entry.runner.is_for_llm_start();
         if is_kept {
             let taken: Vec<&str> = entries.iter().map(|entry| entry.key.as_str()).collect();
             let key = free_key(&entry.key, &taken);
@@ -567,10 +568,10 @@ fn merge(paths: &Paths, app: &Registry, terminal: &Registry) -> Result<Changed, 
         }
     }
 
-    // The zsh file cannot name a model for LM Studio, so its default says nothing about that.
+    // The zsh file cannot name a model for another program, so its default says nothing about that.
     let own_default = app.default_key.as_deref().and_then(|key| app.get(key));
     let own_default = own_default
-        .filter(|entry| matches!(entry.runner, Runner::LmStudio { .. }))
+        .filter(|entry| !entry.runner.is_for_llm_start())
         .filter(|_| export_zsh::default_key(app) == terminal.default_key.as_deref())
         .map(|entry| {
             let renamed = renamed.iter().find(|(from, _)| *from == entry.key);
@@ -1117,11 +1118,32 @@ pub(crate) mod tests {
         assert_eq!(selected(&mac), "a");
     }
 
+    fn in_splash(key: &str) -> Entry {
+        Entry {
+            runner: Runner::Splash {
+                file: format!("/models/{key}.gguf").into(),
+            },
+            ..entry(key)
+        }
+    }
+
     #[test]
-    fn entries_for_lm_studio_survive_everything() {
+    fn entries_for_other_programs_survive_everything() {
+        survives(mlx);
+        survives(in_splash);
+    }
+
+    /// `other` makes an entry that `llm-start` cannot start.
+    fn survives(other: fn(&str) -> Entry) {
         let start = Registry {
             default_key: Some("m".into()),
-            entries: vec![mlx("first"), entry("a"), mlx("m"), entry("b"), mlx("last")],
+            entries: vec![
+                other("first"),
+                entry("a"),
+                other("m"),
+                entry("b"),
+                other("last"),
+            ],
         };
         let keys = |mac: &Mac| -> Vec<String> {
             let entries = app(mac).entries;
@@ -1140,9 +1162,9 @@ pub(crate) mod tests {
         let moved = registry.get("m-2").unwrap();
         assert_eq!(
             (&moved.runner, &moved.alias),
-            (&mlx("m").runner, &mlx("m").alias)
+            (&other("m").runner, &other("m").alias)
         );
-        // The default model in LM Studio is still the same one.
+        // The default model in the other program is still the same one.
         assert_eq!(registry.default_key.as_deref(), Some("m-2"));
         assert_same_lists(&mac);
 

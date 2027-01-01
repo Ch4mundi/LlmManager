@@ -16,6 +16,9 @@ use crate::model::Model;
 use crate::paths::Paths;
 
 const VERSION: u32 = 1;
+/// The list as it was before the first entry for Splash. LlmManager 1.0.0 cannot read such an entry,
+/// so this is the way back to it.
+const BEFORE_SPLASH: &str = "before-splash";
 /// llama-server keeps old prompts in memory, by default up to 8 GB. That is too much for a Mac on
 /// which the model itself hardly fits.
 const NEW_FLAGS: [&str; 2] = ["--cache-ram", "1024"];
@@ -54,16 +57,36 @@ pub enum Runner {
     LmStudio {
         lms_key: String,
     },
+    /// A GGUF file like for llama.cpp, but for the server of Inco AI, see [`crate::splash`]
+    Splash {
+        file: PathBuf,
+    },
+}
+
+impl Runner {
+    /// Whether `llm-start` can start it. Only such an entry is in the list of the terminal commands,
+    /// so an edit of that list says nothing about the others.
+    pub fn is_for_llm_start(&self) -> bool {
+        match self {
+            Self::LlamaCpp { .. } => true,
+            Self::LmStudio { .. } | Self::Splash { .. } => false,
+        }
+    }
+
+    /// The model file, if the program gets one from the app
+    pub fn file(&self) -> Option<&Path> {
+        match self {
+            Self::LlamaCpp { file } | Self::Splash { file } => Some(file),
+            Self::LmStudio { .. } => None,
+        }
+    }
 }
 
 impl Entry {
     /// Whether the file to start is gone. Such an entry stays in the list, because the file may
     /// only be on its way or on another disk. LM Studio knows its files itself.
     pub fn is_file_missing(&self) -> bool {
-        match &self.runner {
-            Runner::LlamaCpp { file } => !file.is_file(),
-            Runner::LmStudio { .. } => false,
-        }
+        self.runner.file().is_some_and(|file| !file.is_file())
     }
 
     /// For a model of LM Studio that has no entry yet. `taken` are the keys that already exist.
@@ -114,14 +137,16 @@ impl Entry {
     /// tells which models the app has loaded.
     pub fn model_name(&self) -> String {
         match &self.runner {
-            Runner::LlamaCpp { .. } => self.alias.clone(),
+            Runner::LlamaCpp { .. } | Runner::Splash { .. } => self.alias.clone(),
             Runner::LmStudio { .. } => format!("{OWN_PREFIX}{}", self.alias),
         }
     }
 
     pub fn starts(&self, model: &Model) -> bool {
         match &self.runner {
-            Runner::LlamaCpp { file } => model.files.first().is_some_and(|f| f.path == *file),
+            Runner::LlamaCpp { file } | Runner::Splash { file } => {
+                model.files.first().is_some_and(|f| f.path == *file)
+            }
             Runner::LmStudio { lms_key } => model.lms_key.as_ref() == Some(lms_key),
         }
     }
@@ -422,6 +447,7 @@ impl Edit {
 enum RunnerName {
     LlamaCpp,
     LmStudio,
+    Splash,
 }
 
 impl From<&Entry> for EntryFile {
@@ -429,6 +455,7 @@ impl From<&Entry> for EntryFile {
         let (runner, file, lms_key) = match &entry.runner {
             Runner::LlamaCpp { file } => (RunnerName::LlamaCpp, Some(file.clone()), None),
             Runner::LmStudio { lms_key } => (RunnerName::LmStudio, None, Some(lms_key.clone())),
+            Runner::Splash { file } => (RunnerName::Splash, Some(file.clone()), None),
         };
         Self {
             key: entry.key.clone(),
@@ -451,6 +478,7 @@ impl TryFrom<EntryFile> for Entry {
         let runner = match (entry.runner, entry.file, entry.lms_key) {
             (RunnerName::LlamaCpp, Some(file), None) => Runner::LlamaCpp { file },
             (RunnerName::LmStudio, None, Some(lms_key)) => Runner::LmStudio { lms_key },
+            (RunnerName::Splash, Some(file), None) => Runner::Splash { file },
             (RunnerName::LlamaCpp, ..) => {
                 return Err(format!(
                     "{}: llama_cpp needs file and no lms_key",
@@ -462,6 +490,9 @@ impl TryFrom<EntryFile> for Entry {
                     "{}: lm_studio needs lms_key and no file",
                     entry.key
                 ));
+            }
+            (RunnerName::Splash, ..) => {
+                return Err(format!("{}: splash needs file and no lms_key", entry.key));
             }
         };
         Ok(Self {
@@ -601,12 +632,23 @@ impl Registry {
             };
             fs::create_dir_all(&paths.app_support).map_err(write)?;
             let pending = Pending::create(&path, &text, None).map_err(write)?;
+            if let Some(bytes) = &before
+                && registry.has_splash()
+                && !current.has_splash()
+            {
+                keep_before_splash(&path, bytes)?;
+            }
             if read()? == before {
                 pending.commit().map_err(write)?;
                 return Ok(changed.registry);
             }
         }
         Err(write(io::Error::other("another program keeps changing the file")).into())
+    }
+
+    fn has_splash(&self) -> bool {
+        let mut entries = self.entries.iter();
+        entries.any(|entry| matches!(entry.runner, Runner::Splash { .. }))
     }
 
     fn to_text(&self) -> Result<String, RegistryError> {
@@ -641,6 +683,15 @@ impl Registry {
     pub fn entries_for(&self, model: &Model) -> impl Iterator<Item = &Entry> {
         self.entries.iter().filter(|entry| entry.starts(model))
     }
+}
+
+/// Stores the list next to itself before the first entry for Splash is in it. Replaces an older copy:
+/// without an entry for Splash, the present list is the better way back.
+fn keep_before_splash(path: &Path, content: &[u8]) -> Result<(), RegistryError> {
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(format!(".{BEFORE_SPLASH}"));
+    let copy = path.with_file_name(name);
+    atomic_file::write(&copy, content).map_err(|source| RegistryError::Write { path: copy, source })
 }
 
 /// The text of the file after a change. Only the changed parts are written again.
@@ -829,7 +880,7 @@ impl Entry {
             });
         }
         let runner = match &self.runner {
-            Runner::LlamaCpp { file } => file.to_str(),
+            Runner::LlamaCpp { file } | Runner::Splash { file } => file.to_str(),
             Runner::LmStudio { lms_key } => Some(lms_key.as_str()),
         };
         // No program argument and no path can contain a zero byte.
@@ -1072,6 +1123,82 @@ two"""
             path: paths.models_file(),
             message: error.to_string(),
         }
+    }
+
+    fn in_splash(key: &str) -> Entry {
+        Entry {
+            runner: Runner::Splash {
+                file: "/models/s.gguf".into(),
+            },
+            extra_flags: vec!["--max-memory".into(), "18G".into()],
+            ..entry(key)
+        }
+    }
+
+    #[test]
+    fn an_entry_for_splash() {
+        let (_root, paths) = temp_paths();
+        let registry = Registry {
+            default_key: Some("s".into()),
+            entries: vec![entry("a"), in_splash("s")],
+        };
+        registry.save(&paths).unwrap();
+        assert_eq!(Registry::load(&paths).unwrap(), Some(registry));
+        let text = fs::read_to_string(paths.models_file()).unwrap();
+        assert!(text.contains("runner = \"splash\"\nfile = \"/models/s.gguf\"\nalias"));
+
+        let entry = in_splash("s");
+        assert_eq!(entry.model_name(), "s-alias");
+        assert!(entry.is_file_missing() && !entry.runner.is_for_llm_start());
+        let changed = |from: &str, to: &str| load_text(&text.replace(from, to));
+        for wrong in [
+            changed("file = \"/models/s.gguf\"", "lms_key = \"s\""),
+            changed("file = \"/models/s.gguf\"", ""),
+            changed(
+                "file = \"/models/s.gguf\"",
+                "file = \"/a\"\nlms_key = \"s\"",
+            ),
+        ] {
+            assert!(matches!(wrong, Err(RegistryError::Damaged { .. })));
+        }
+    }
+
+    /// LlmManager 1.0.0 cannot read a list with Splash, so the one from before stays there.
+    #[test]
+    fn the_list_from_before_splash_is_kept() {
+        let (_root, paths) = temp_paths();
+        fs::create_dir_all(&paths.app_support).unwrap();
+        fs::write(paths.models_file(), BY_HAND).unwrap();
+        let copy = paths.app_support.join("models.toml.before-splash");
+        let edit = |edit: Edit| {
+            Registry::update(&paths, |current| {
+                edit.apply(current)
+                    .map_err(|error| panic_free(&paths, &error))
+            })
+            .unwrap();
+            fs::read_to_string(paths.models_file()).unwrap()
+        };
+        let add = |entry: Entry| Edit::Add {
+            entry,
+            is_default: false,
+        };
+        let before = edit(add(entry("new")));
+        assert!(!copy.exists());
+
+        let text = edit(add(in_splash("s")));
+        assert_eq!(fs::read_to_string(&copy).unwrap(), before);
+        // Everything that was there is still there, byte for byte.
+        assert!(text.starts_with(&before));
+        edit(add(in_splash("s2")));
+        edit(Edit::Remove(in_splash("s")));
+        assert_eq!(fs::read_to_string(&copy).unwrap(), before);
+
+        // Without Splash, the newer list is the better way back.
+        edit(Edit::Remove(in_splash("s2")));
+        let newer = edit(add(entry("newer")));
+        edit(add(in_splash("s")));
+        assert_eq!(fs::read_to_string(&copy).unwrap(), newer);
+        assert_eq!(fs::read_dir(&paths.app_support).unwrap().count(), 2);
     }
 
     const BY_HAND: &str = r#"# my models

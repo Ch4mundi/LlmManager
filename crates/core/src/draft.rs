@@ -2,12 +2,14 @@
 
 use std::path::Path;
 
-use crate::flags::{self, FlagError, FlagWarning, KnownFlags};
+use crate::flags::{self, FlagError, FlagWarning, KnownFlags, Server};
 use crate::memory::DEFAULT_CONTEXT;
 use crate::registry::{Entry, Runner, is_valid_key};
 
 /// llama-server reads the context into a number of this size.
 const MAX_CONTEXT: u64 = i32::MAX as u64;
+/// Splash refuses a larger one.
+const MAX_CONTEXT_IN_SPLASH: u64 = 1 << 20;
 
 /// The fields in the order of the form
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -123,15 +125,19 @@ impl Draft {
         let alias = self.alias.trim();
         if alias.is_empty() {
             errors.push((Input::Alias, Wrong::AliasMissing));
-        } else if alias != former.alias && !is_good_alias(alias) {
+        } else if alias != former.alias && !is_good_alias(alias, &former.runner) {
             errors.push((Input::Alias, Wrong::AliasInvalid));
         }
 
         let above_max = |context: u64| max_context.filter(|&max| context > max);
         let is_lm_studio = matches!(former.runner, Runner::LmStudio { .. });
+        let largest = match former.runner {
+            Runner::Splash { .. } => MAX_CONTEXT_IN_SPLASH,
+            Runner::LlamaCpp { .. } | Runner::LmStudio { .. } => MAX_CONTEXT,
+        };
         let context = match parse_context(&self.context) {
             Some(0) | None => Err(Wrong::ContextInvalid),
-            Some(context) if context > MAX_CONTEXT => Err(Wrong::ContextTooLarge),
+            Some(context) if context > largest => Err(Wrong::ContextTooLarge),
             Some(context) => match above_max(context) {
                 Some(max) if is_lm_studio => Err(Wrong::ContextAboveMax(max)),
                 _ => Ok(context),
@@ -142,7 +148,8 @@ impl Draft {
             .ok();
 
         let checked = match former.runner {
-            Runner::LlamaCpp { .. } => flags::check(&self.flags, known, home),
+            Runner::LlamaCpp { .. } => flags::check(&self.flags, Server::Llama, known, home),
+            Runner::Splash { .. } => flags::check(&self.flags, Server::Splash, known, home),
             // Nothing reads them there.
             Runner::LmStudio { .. } => flags::Checked {
                 flags: former.extra_flags.clone(),
@@ -182,9 +189,20 @@ impl Draft {
 }
 
 /// llama-server takes a comma for the end of a name, and a hyphen at the start looks like a flag.
-fn is_good_alias(alias: &str) -> bool {
+/// For Splash, it also has to be a part of an address.
+fn is_good_alias(alias: &str, runner: &Runner) -> bool {
     let splits = |c: char| c == ',' || c.is_whitespace() || c.is_control();
-    !alias.starts_with('-') && !alias.contains(splits)
+    let is_good = !alias.starts_with('-') && !alias.contains(splits);
+    match runner {
+        Runner::Splash { .. } => is_good && is_splash_alias(alias),
+        Runner::LlamaCpp { .. } | Runner::LmStudio { .. } => is_good,
+    }
+}
+
+/// The rule of Splash 1.9.3 for `--served-model-name`
+pub(crate) fn is_splash_alias(alias: &str) -> bool {
+    let is_wrong = |c: char| c.is_whitespace() || c.is_control() || "\\%?#".contains(c);
+    !alias.contains(is_wrong) && !alias.split('/').any(|part| matches!(part, "" | "." | ".."))
 }
 
 /// `65536`, `65.536`, `65,536`, `64K` or `1M`
@@ -244,6 +262,47 @@ mod tests {
         assert!(checked.errors.is_empty() && checked.warnings.is_empty());
         assert_eq!(checked.first_error(), None);
         assert!(!checked.is_too_small_for_hermes());
+    }
+
+    #[test]
+    fn an_entry_for_splash() {
+        let former = Entry {
+            runner: Runner::Splash {
+                file: "/m/a.gguf".into(),
+            },
+            extra_flags: Vec::new(),
+            ..former()
+        };
+        let check = |change: &dyn Fn(&mut Draft)| {
+            let mut draft = Draft::new(&former, false);
+            change(&mut draft);
+            draft.check(&former, &[], Some(262_144), None, Path::new("/"))
+        };
+        let checked = check(&|draft| draft.flags = "--max-memory 18G".into());
+        assert_eq!(checked.errors, []);
+        assert_eq!(checked.entry.runner, former.runner);
+        assert_eq!(checked.entry.extra_flags, ["--max-memory", "18G"]);
+
+        let checked = check(&|draft| draft.flags = "--host 0.0.0.0".into());
+        let why = WhyRefused::Network;
+        let flag = "--host".to_owned();
+        let refused = Wrong::Flag(FlagError::Refused { flag, why });
+        assert_eq!(checked.errors, [(Input::Flags, refused)]);
+
+        for (context, expected) in [("1M", None), ("1048577", Some(Wrong::ContextTooLarge))] {
+            let errors = check(&|draft| draft.context = context.into()).errors;
+            let errors: Vec<_> = errors.into_iter().map(|(_, wrong)| wrong).collect();
+            assert_eq!(errors, expected.into_iter().collect::<Vec<_>>());
+        }
+        for alias in ["a/b", "qwen:4"] {
+            assert_eq!(check(&|draft| draft.alias = alias.into()).errors, []);
+        }
+        for alias in [
+            "a b", "a?b", "a#b", "50%", "a\\b", "a//b", "/a", "a/..", ".",
+        ] {
+            let errors = check(&|draft| draft.alias = alias.into()).errors;
+            assert_eq!(errors, [(Input::Alias, Wrong::AliasInvalid)], "{alias}");
+        }
     }
 
     #[test]

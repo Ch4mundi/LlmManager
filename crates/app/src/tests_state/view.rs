@@ -455,6 +455,7 @@ pub fn program_name(program: Program) -> &'static str {
     match program {
         Program::LlamaServer => "llama.cpp",
         Program::LmStudio => "LM Studio",
+        Program::Splash => "Splash",
     }
 }
 

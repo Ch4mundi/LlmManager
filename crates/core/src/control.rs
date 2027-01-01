@@ -23,6 +23,7 @@ use crate::memory::Estimate;
 use crate::model::Model;
 use crate::paths::Paths;
 use crate::registry::{Edit, Entry, Registry, Runner};
+use crate::splash;
 use crate::system::{self, Leaving, Memory, Shortage};
 use crate::zsh_sync::{self, Saved, SyncError};
 
@@ -99,6 +100,9 @@ pub enum Reason {
     SmallerContext { wanted: u64, found: u64 },
     #[error("LM Studio does not unload the model")]
     NotUnloaded,
+
+    #[error(transparent)]
+    Splash(#[from] splash::Problem),
 }
 
 /// A reason with what the program has written before it ended.
@@ -136,6 +140,12 @@ pub enum Phase {
         until: Instant,
     },
     Loading,
+    /// The model is loaded, and the server computes something with it before it takes questions. Only
+    /// Splash does that.
+    WarmingUp {
+        done: u64,
+        steps: u64,
+    },
     /// After an error or a cancellation: nothing may be left running.
     CleaningUp,
 }
@@ -673,6 +683,7 @@ impl Control {
                 };
                 self.start_lm_studio(&mut lock, plan, wanted, agreed, cancel, progress)
             }
+            Runner::Splash { .. } => Err(Reason::from(splash::Problem::NotYet).into()),
         }
     }
 
@@ -864,6 +875,7 @@ impl Control {
                 }
                 _ => false,
             },
+            Runner::Splash { .. } => splash::runs(&self.paths, entry),
         }
     }
 
@@ -909,7 +921,7 @@ impl Control {
         agreed: &[Occupant],
     ) -> Option<Outcome> {
         let (is_lm_studio, is_loaded) = match &plan.entry.runner {
-            Runner::LlamaCpp { .. } => (false, false),
+            Runner::LlamaCpp { .. } | Runner::Splash { .. } => (false, false),
             Runner::LmStudio { lms_key } => {
                 let wanted = Wanted {
                     key: lms_key,
@@ -1062,6 +1074,7 @@ mod tests {
     use super::*;
     use crate::fake_launchd::{Journal, Run};
     use crate::fake_lm_studio::{Cancelled, FakeLmStudio, FakeModel, Load, World};
+    use crate::fake_splash::FakeSplash;
     use crate::llama_server::tests::Mac;
     use crate::llama_server::{State as Llama, Status as LlamaStatus};
     use crate::lm_studio::Timing;
@@ -1585,13 +1598,49 @@ mod tests {
     }
 
     #[test]
+    fn a_model_for_splash_is_refused_and_stops_nothing() {
+        let desk = Desk::new();
+        desk.start(&desk.gguf("big")).unwrap();
+        let big = desk.gguf("big");
+        let entry = Entry {
+            key: "in-splash".to_owned(),
+            runner: Runner::Splash {
+                file: big.runner.file().unwrap().to_owned(),
+            },
+            ..big
+        };
+        let expected = Reason::Splash(splash::Problem::NotYet);
+        assert_eq!(desk.start(&entry).unwrap_err().reason, expected);
+        assert_eq!(desk.mac.running().as_deref(), Some("big"));
+
+        // It can be added and removed, but not while a Splash runs it.
+        with_list(&desk);
+        let edit = |edit| desk.control.edit(&edit);
+        let add = Edit::Add {
+            entry: entry.clone(),
+            is_default: false,
+        };
+        edit(add).unwrap();
+        let fake = FakeSplash::install(
+            &desk.mac.paths.home,
+            &desk.mac.paths.splash_runtime(),
+            &desk.mac.paths.splash_log(),
+        );
+        let running = fake.foreign_with(fake.port, "local/in-splash");
+        let error = edit(Edit::Remove(entry.clone())).unwrap_err();
+        assert!(matches!(error, SyncError::Runs(key) if key == "in-splash"));
+        drop(running);
+        edit(Edit::Remove(entry)).unwrap();
+    }
+
+    #[test]
     fn a_model_of_the_user_is_only_unloaded_after_a_yes() {
         for entry in [mlx("gemma", 65_536), Desk::new().gguf("big")] {
             let desk = Desk::new();
             // The paths differ between two desks.
             let entry = match entry.runner {
                 Runner::LlamaCpp { .. } => desk.gguf(&entry.key),
-                Runner::LmStudio { .. } => entry,
+                Runner::LmStudio { .. } | Runner::Splash { .. } => entry,
             };
             // Two instances of one model, and the small one that never matters
             desk.by_user("maker/gpt", "maker/gpt");

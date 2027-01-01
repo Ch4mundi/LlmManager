@@ -38,7 +38,7 @@ impl Row {
         let big = desk.mac.entry("big").clone();
         let items = [small, gemma, big].map(|entry| {
             let file = match &entry.runner {
-                Runner::LlamaCpp { file } => file.clone(),
+                Runner::LlamaCpp { file } | Runner::Splash { file } => file.clone(),
                 Runner::LmStudio { .. } => "/models/gemma/model.safetensors".into(),
             };
             Item {

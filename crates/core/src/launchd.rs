@@ -1,7 +1,8 @@
-//! The LaunchAgent that runs `llama-serve`: finding it, its process, and signals to it.
+//! Services of launchd: the LaunchAgent that runs `llama-serve`, its process, and signals to it, and
+//! the service that the app itself writes for Splash.
 //!
-//! The label contains the name of the user, so it is never written in the code but read from the
-//! plist file. All functions start programs, so they must not run where the window is drawn.
+//! The label of the first one contains the name of the user, so it is never written in the code but
+//! read from the plist file. All functions start programs, so they must not run where the window is drawn.
 
 use std::io::{self, Read};
 use std::os::unix::process::ExitStatusExt;
@@ -106,8 +107,13 @@ impl Agent {
     }
 
     fn target(&self) -> String {
-        format!("gui/{}/{}", rustix::process::getuid().as_raw(), self.label)
+        format!("{}/{}", domain(), self.label)
     }
+}
+
+/// Where launchd keeps the services of the user who is logged in
+fn domain() -> String {
+    format!("gui/{}", rustix::process::getuid().as_raw())
 }
 
 /// How a process ended.
@@ -202,6 +208,20 @@ impl Launchctl {
     pub fn start(&self, agent: &Agent) -> Result<(), LaunchdError> {
         let output = self.output(&["kickstart", &agent.target()], START_TIMEOUT)?;
         succeeded("launchctl kickstart", &output)
+    }
+
+    /// Makes a service known to launchd, which starts it at once if the plist says so. It must not be
+    /// known yet.
+    pub fn bootstrap(&self, agent: &Agent) -> Result<(), LaunchdError> {
+        let mut command = Command::new(&self.program);
+        command.args(["bootstrap", &domain()]).arg(&agent.plist);
+        succeeded("launchctl bootstrap", &run(&mut command, READ_TIMEOUT)?)
+    }
+
+    /// Ends a service and makes launchd forget it. Does not wait until the process is gone.
+    pub fn bootout(&self, agent: &Agent) -> Result<(), LaunchdError> {
+        let output = self.output(&["bootout", &agent.target()], READ_TIMEOUT)?;
+        succeeded("launchctl bootout", &output)
     }
 
     pub fn signal(&self, agent: &Agent, signal: Signal) -> Result<(), LaunchdError> {
