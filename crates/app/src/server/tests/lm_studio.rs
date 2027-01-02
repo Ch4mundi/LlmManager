@@ -163,7 +163,7 @@ fn an_mlx_model_has_the_same_words_and_buttons() {
             texts.model_name,
             texts.context,
             language.number(65_536),
-            texts.others_use_orion,
+            texts.others_keep_settings,
             copy = texts.copy,
         );
         assert_eq!(connection(&html), expected);

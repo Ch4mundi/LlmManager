@@ -28,6 +28,7 @@ pub mod mlx;
 pub mod model;
 pub mod offers;
 mod ollama;
+pub mod open_programs;
 pub mod overview;
 pub mod paths;
 pub mod registry;

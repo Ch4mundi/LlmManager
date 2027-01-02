@@ -1,5 +1,5 @@
-//! Questions to macOS about its memory, its processor, its heat and its login items, a request not to
-//! fall asleep, and the way into the Trash.
+//! Questions to macOS about its memory, its processor, its heat, its open apps and its login items,
+//! requests not to fall asleep and to quit an app, and the way into the Trash.
 //!
 //! The only place with `unsafe` code of its own. The window asks every two seconds, and starting
 //! `sysctl` and `vm_stat` each time would cost about a thousand times more than these calls. The
@@ -19,6 +19,9 @@ use std::time::Duration;
 use objc2::msg_send;
 use objc2::rc::autoreleasepool;
 use objc2::runtime::AnyClass;
+#[cfg(not(test))]
+use objc2_app_kit::NSRunningApplication;
+use objc2_app_kit::{NSApplicationActivationPolicy, NSWorkspace};
 use objc2_foundation::{
     NSActivityOptions, NSFileManager, NSProcessInfo, NSProcessInfoThermalState as ThermalState,
     NSString, NSURL,
@@ -306,6 +309,93 @@ pub fn program(pid: u32) -> Option<PathBuf> {
     Some(PathBuf::from(path))
 }
 
+/// The process that has started this one, also if it belongs to somebody else: between a terminal and
+/// its shell is a `login` of root. 1 (launchd) if that one has ended.
+pub fn parent(pid: u32) -> Option<u32> {
+    let pid = libc::c_int::try_from(pid).ok()?;
+    let mut info = MaybeUninit::<libc::proc_bsdshortinfo>::zeroed();
+    let size = libc::c_int::try_from(size_of::<libc::proc_bsdshortinfo>()).ok()?;
+    // SAFETY: the kernel writes at most `size` bytes into `info`.
+    let written = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDT_SHORTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if written != size {
+        return None;
+    }
+    // SAFETY: only has numbers, for which zeros are valid.
+    Some(unsafe { info.assume_init() }.pbsi_ppid)
+}
+
+/// The process for which this one works, as Activity Monitor groups them. Parts of Safari are started
+/// by launchd, and nothing else tells that they belong to it. `None` if macOS does not say it: the
+/// function is in no header, so a later version may not have it any more.
+pub fn responsible(pid: u32) -> Option<u32> {
+    type Ask = unsafe extern "C" fn(libc::pid_t) -> libc::pid_t;
+    static ASK: LazyLock<Option<Ask>> = LazyLock::new(|| {
+        let name = c"responsibility_get_pid_responsible_for_pid";
+        // SAFETY: `name` ends with a zero.
+        let found = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
+        // SAFETY: takes and returns the number of a process, like every version since macOS 10.14.
+        (!found.is_null()).then(|| unsafe { mem::transmute::<*mut c_void, Ask>(found) })
+    });
+    let ask = (*ASK)?;
+    // SAFETY: it only gets a number, and one without a process is no problem.
+    let found = unsafe { ask(libc::pid_t::try_from(pid).ok()?) };
+    u32::try_from(found).ok().filter(|&found| found > 0)
+}
+
+/// A program that macOS knows as an app, also one without any window
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenApp {
+    pub pid: u32,
+    /// `None` for a program without a bundle
+    pub bundle: Option<PathBuf>,
+    /// Such as `com.apple.Safari`
+    pub id: Option<String>,
+    /// In the language of the user
+    pub name: Option<String>,
+    /// The others are only in the menu bar, or cannot be seen at all.
+    pub is_in_dock: bool,
+}
+
+pub fn open_apps() -> Vec<OpenApp> {
+    // As in `stay_awake`, for threads without a pool of their own. macOS allows this from any thread.
+    autoreleasepool(|_| {
+        let apps = NSWorkspace::sharedWorkspace().runningApplications();
+        let apps = apps.iter().filter_map(|app| {
+            let bundle = app.bundleURL().and_then(|url| url.path());
+            Some(OpenApp {
+                pid: u32::try_from(app.processIdentifier()).ok()?,
+                bundle: bundle.map(|path| PathBuf::from(path.to_string())),
+                id: app.bundleIdentifier().map(|id| id.to_string()),
+                name: app.localizedName().map(|name| name.to_string()),
+                is_in_dock: app.activationPolicy() == NSApplicationActivationPolicy::Regular,
+            })
+        });
+        apps.collect()
+    })
+}
+
+/// The same as "Quit" in the menu of the app: it may ask whether to save something, and then it stays
+/// open. `false` if macOS could not pass it on.
+pub fn ask_to_quit(pid: u32) -> bool {
+    // These are the real apps of whoever runs the tests.
+    #[cfg(test)]
+    panic!("a test must not quit process {pid}");
+    #[cfg(not(test))]
+    autoreleasepool(|_| {
+        let pid = libc::pid_t::try_from(pid).ok();
+        let app = pid.and_then(NSRunningApplication::runningApplicationWithProcessIdentifier);
+        app.is_some_and(|app| app.terminate())
+    })
+}
+
 /// Until the result is dropped, the Mac does not fall asleep by itself, and macOS does not slow this
 /// program down because its window is hidden (App Nap). Closing the lid still works.
 ///
@@ -558,6 +648,25 @@ mod tests {
         let after = Ticks([3, 15, 7]);
         assert_eq!(after.since(before), Duration::from_millis(100));
         assert_eq!(after.since(after), Duration::ZERO);
+    }
+
+    #[test]
+    fn processes_have_parents() {
+        let own = std::process::id();
+        assert_eq!(parent(own), Some(std::os::unix::process::parent_id()));
+        let mut child = Command::new("/bin/sleep").arg("10").spawn().unwrap();
+        let (pid, found) = (child.id(), parent(child.id()));
+        // Works for this one or for whoever has started it, but not for nobody.
+        let works_for = responsible(pid);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(found, Some(own));
+        assert!(works_for.is_some());
+
+        // launchd belongs to root.
+        assert_eq!(parent(1), Some(0));
+        assert_eq!(parent(u32::MAX), None);
+        assert_eq!(parent(i32::MAX as u32), None);
     }
 
     #[test]

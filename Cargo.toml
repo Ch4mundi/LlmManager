@@ -22,9 +22,9 @@ libc = "0.2"
 # Both keep the Mac awake during a download, and move deleted models into the Trash. Were already
 # part of the program.
 objc2 = { version = "0.6", default-features = false, features = ["std"] }
-# The message of a second copy of the app. Was already part of the program.
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSResponder", "NSRunningApplication", "NSView"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSFileManager", "NSProcessInfo", "NSString", "NSURL"] }
+# The message of a second copy of the app, and the list of open apps. Was already part of the program.
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSResponder", "NSRunningApplication", "NSView", "NSWorkspace"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSEnumerator", "NSError", "NSFileManager", "NSProcessInfo", "NSString", "NSURL"] }
 # TLS is for Hugging Face, with the certificates of macOS.
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
 rustix = { version = "1", features = ["fs", "process"] }

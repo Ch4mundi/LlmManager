@@ -4,6 +4,7 @@ A small Mac app to see, start, find, test and clean up all local language models
 
 - **Models:** every model of LM Studio and Ollama on this Mac, with its size, type and quantization, and whether it fits into the memory. Also incomplete ones
 - **Start and stop:** GGUF models with llama.cpp, MLX models with LM Studio, and Qwen4-35B-A3B also with [Splash](https://github.com/incoai/splash), in the window or in the menu bar. One large model at a time
+- **Free memory:** a list of the open programs with their sizes, to close the ones that are not needed right now. Nothing is closed without a yes, and nothing is forced: an app can still ask whether to save something
 - **Find:** search Hugging Face and download a version that fits. Downloads continue after a break and are checked at the end
 - **Tests:** speed, tool calls and three small jobs for agents. Results are kept and can be compared
 - **Delete:** into the Trash, with "Undo". Models of Ollama are deleted for good

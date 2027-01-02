@@ -1,5 +1,6 @@
 //! The user's settings, stored as `settings.toml` in the app support folder.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
@@ -16,6 +17,9 @@ pub struct Settings {
     pub knows_menu_bar: bool,
     /// The user has read that a model goes on running without the app.
     pub knows_model_stays: bool,
+    /// Whether the user wants to close a program to free memory, by its id. Only where that is not
+    /// what the app proposes. The last field, because TOML has tables after all single values.
+    pub closes_programs: BTreeMap<String, bool>,
 }
 
 /// What a file may contain. Every field is optional, so a file from an older version with fewer
@@ -25,6 +29,7 @@ struct SettingsFile {
     language: Option<Language>,
     knows_menu_bar: Option<bool>,
     knows_model_stays: Option<bool>,
+    closes_programs: Option<BTreeMap<String, bool>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -52,6 +57,7 @@ impl Settings {
             language: system_language,
             knows_menu_bar: false,
             knows_model_stays: false,
+            closes_programs: BTreeMap::new(),
         }
     }
 
@@ -85,6 +91,7 @@ impl Settings {
                     language: file.language.unwrap_or_else(system_language),
                     knows_menu_bar: file.knows_menu_bar.unwrap_or(false),
                     knows_model_stays: file.knows_model_stays.unwrap_or(false),
+                    closes_programs: file.closes_programs.unwrap_or_default(),
                 },
                 damaged: None,
             }),
@@ -149,6 +156,10 @@ mod tests {
             let settings = Settings {
                 knows_menu_bar: language == Language::German,
                 knows_model_stays: language == Language::English,
+                closes_programs: BTreeMap::from([
+                    ("com.example.editor".to_owned(), false),
+                    ("/opt/a folder/tool \"x\"".to_owned(), true),
+                ]),
                 ..Settings::defaults(language)
             };
             settings.save(&paths).unwrap();

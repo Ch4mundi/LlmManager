@@ -17,6 +17,7 @@
 
 use std::fmt;
 use std::io;
+use std::path::Path;
 use std::sync::Arc;
 
 use crate::mac;
@@ -257,15 +258,15 @@ pub fn process_memory(pid: u32) -> Option<ProcessMemory> {
     mac::process(pid)
 }
 
+/// Whether the program is a part of LM Studio, also of the one without a window.
+pub(crate) fn is_lm_studio(path: &Path) -> bool {
+    path.iter()
+        .any(|part| part == "LM Studio.app" || part == ".lmstudio")
+}
+
 /// The processes of LM Studio, the largest first. It loads a model in one of them, but does not say
 /// in which.
 pub fn lm_studio_processes() -> Vec<(u32, ProcessMemory)> {
-    let is_lm_studio = |path: &std::path::Path| {
-        let parts = path.iter().filter_map(|part| part.to_str());
-        parts
-            .into_iter()
-            .any(|part| part == "LM Studio.app" || part == ".lmstudio")
-    };
     let mut found: Vec<_> = mac::programs()
         .into_iter()
         .filter(|(_, path)| is_lm_studio(path))

@@ -24,6 +24,7 @@ use llm_core::i18n::{Language, Texts};
 use llm_core::llama_server::{self, LlamaServer};
 use llm_core::lm_studio::{self, LmStudio};
 use llm_core::login::Login;
+use llm_core::open_programs::{self, OpenPrograms, Snapshot};
 use llm_core::paths::Paths;
 use llm_core::registry::{Entry, Registry, Runner};
 use llm_core::removal::{self, Running, Trash};
@@ -63,6 +64,8 @@ pub struct Programs {
     pub memory: Memory,
     /// Programs that run, by their paths
     pub running: Running,
+    /// Programs that could be closed. Never the ones of this Mac
+    pub open: OpenPrograms,
     /// `None` for a folder `.Trash` in the home folder of the test
     pub trash: Option<Trash>,
     /// How long LM Studio may go on with a load that was cancelled
@@ -156,6 +159,11 @@ impl Default for Programs {
             },
             memory: Memory::new(|| ROOMY),
             running: Running::new(Vec::new),
+            open: OpenPrograms::new(
+                Snapshot::default,
+                |request| panic!("{request:?}"),
+                open_programs::Timing::default(),
+            ),
             trash: None,
             late: Duration::from_secs(1),
             opening: Opening::Window,
@@ -308,6 +316,7 @@ impl TestApp {
         .with_root_context(login)
         .with_root_context(access)
         .with_root_context(hugging_face)
+        .with_root_context(programs.open)
         .with_root_context(programs.downloads)
         .with_root_context(programs.tests)
         .with_root_context(removal)

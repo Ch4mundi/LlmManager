@@ -105,6 +105,24 @@ impl AppState {
         self.change(|settings| settings.knows_model_stays = true);
     }
 
+    /// Whether the user wants to close this program to free memory. `None` if they have never said
+    /// anything else than the app itself.
+    pub fn closes(self, program: &str) -> Option<bool> {
+        self.settings.peek().closes_programs.get(program).copied()
+    }
+
+    /// Remembers it for the next time. `None` forgets it.
+    pub fn remember_closing(self, choices: Vec<(String, Option<bool>)>) {
+        self.change(|settings| {
+            for (program, choice) in choices {
+                match choice {
+                    Some(choice) => settings.closes_programs.insert(program, choice),
+                    None => settings.closes_programs.remove(&program),
+                };
+            }
+        });
+    }
+
     fn change(mut self, change: impl FnOnce(&mut Settings)) {
         let mut settings = self.settings.peek().clone();
         change(&mut settings);

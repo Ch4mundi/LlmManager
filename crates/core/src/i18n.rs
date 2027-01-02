@@ -329,7 +329,7 @@ pub struct Texts {
     pub address_copied: &'static str,
     pub model_name_copied: &'static str,
     pub text_not_copied: &'static str,
-    pub others_use_orion: &'static str,
+    pub others_keep_settings: &'static str,
     /// What to type in the terminal
     pub for_hermes: &'static str,
     pub copy_command: &'static str,
@@ -381,6 +381,27 @@ pub struct Texts {
     /// For screen readers, which do not see the word before it. Takes the word for the pressure.
     pub pressure_is: fn(&str) -> String,
     pub swap: &'static str,
+
+    /// Opens the list of programs.
+    pub free_memory: &'static str,
+    pub looking_for_programs: &'static str,
+    pub which_programs: &'static str,
+    pub which_programs_hint: &'static str,
+    pub nothing_to_close: &'static str,
+    pub programs_in_dock: &'static str,
+    pub programs_in_background: &'static str,
+    pub programs_in_background_hint: &'static str,
+    /// Number and size of the chosen ones
+    pub chosen_programs: fn(usize, &str) -> String,
+    pub close_programs: &'static str,
+    /// Takes their names.
+    pub waiting_for_programs: fn(&str) -> String,
+    pub programs_closed: fn(usize) -> String,
+    /// Before and after
+    pub memory_in_use: fn(&str, &str) -> String,
+    /// Takes their names.
+    pub programs_still_open: fn(&str) -> String,
+
     /// In place of the name of a model that has none
     pub the_model: &'static str,
     /// Key of the model that runs
@@ -1431,11 +1452,11 @@ pub const DE: Texts = Texts {
     address_copied: "Adresse kopiert",
     model_name_copied: "Modellname kopiert",
     text_not_copied: "Das Kopieren hat nicht funktioniert.",
-    others_use_orion: "hermes und opencode verwenden weiterhin Orion. LlmManager ändert ihre Einstellungen nicht.",
+    others_keep_settings: "Welches Modell hermes, opencode und pi verwenden, steht in ihren eigenen Einstellungen. LlmManager ändert sie nicht.",
     for_hermes: "hermes damit starten",
     copy_command: "Befehl kopieren",
     command_copied: "Befehl kopiert",
-    splash_hermes_hint: "Im Terminal eingeben. Der Befehl benutzt ein eigenes Profil von hermes; hermes allein verwendet weiterhin Orion.",
+    splash_hermes_hint: "Im Terminal eingeben. Der Befehl benutzt ein eigenes Profil von hermes; die normalen Einstellungen von hermes bleiben, wie sie sind.",
 
     server: "Lokaler Server",
     server_checking: "Status wird gelesen",
@@ -1471,6 +1492,37 @@ pub const DE: Texts = Texts {
     pressure_critical: "kritisch",
     pressure_is: |word| format!("Speicherdruck: {word}"),
     swap: "Swap",
+
+    free_memory: "Speicher freigeben …",
+    looking_for_programs: "Offene Programme werden gesucht …",
+    which_programs: "Welche Programme sollen beendet werden?",
+    which_programs_hint: "Nichts wird erzwungen: Apps können noch fragen, ob etwas gesichert werden soll. macOS und Programme mit einem geladenen Modell stehen nicht in der Liste. Deine Auswahl gilt auch beim nächsten Mal.",
+    nothing_to_close: "Gerade ist nichts offen, was beendet werden könnte.",
+    programs_in_dock: "Apps",
+    programs_in_background: "Im Hintergrund",
+    programs_in_background_hint: "Sie enden meist ohne Rückfrage, und eine andere App kann sie noch brauchen.",
+    chosen_programs: |number, size| match number {
+        0 => "Nichts ausgewählt".to_owned(),
+        _ => {
+            let programs = count(Language::German, number, "Programm", "Programme");
+            format!("{programs} ausgewählt, zusammen {size}")
+        }
+    },
+    close_programs: "Programme beenden",
+    waiting_for_programs: |names| format!("Wird beendet: {names}"),
+    programs_closed: |number| match number {
+        1 => "1 Programm ist beendet.".to_owned(),
+        _ => format!("{number} Programme sind beendet."),
+    },
+    memory_in_use: |before, after| {
+        format!("Belegter Arbeitsspeicher: vorher {before}, jetzt {after}.")
+    },
+    programs_still_open: |names| {
+        format!(
+            "Noch offen: {names}. Vielleicht wartet dort eine Frage, ob etwas gesichert werden soll, oder macOS hat das Programm gleich wieder gestartet."
+        )
+    },
+
     the_model: "das Modell",
     ram_critical: |key| {
         format!(
@@ -2958,11 +3010,11 @@ pub const EN: Texts = Texts {
     address_copied: "Address copied",
     model_name_copied: "Model name copied",
     text_not_copied: "Copying did not work.",
-    others_use_orion: "hermes and opencode keep using Orion. LlmManager does not change their settings.",
+    others_keep_settings: "Which model hermes, opencode and pi use is set in their own settings. LlmManager does not change them.",
     for_hermes: "Start hermes with it",
     copy_command: "Copy command",
     command_copied: "Command copied",
-    splash_hermes_hint: "Type it in the terminal. The command uses a hermes profile of its own; hermes alone keeps using Orion.",
+    splash_hermes_hint: "Type it in the terminal. The command uses a hermes profile of its own; the normal settings of hermes stay as they are.",
 
     server: "Local server",
     server_checking: "Reading the status",
@@ -2998,6 +3050,35 @@ pub const EN: Texts = Texts {
     pressure_critical: "critical",
     pressure_is: |word| format!("Memory pressure: {word}"),
     swap: "Swap",
+
+    free_memory: "Free memory…",
+    looking_for_programs: "Looking for open programs…",
+    which_programs: "Which programs should be closed?",
+    which_programs_hint: "Nothing is forced: apps can still ask whether to save something. macOS and programs with a loaded model are not in the list. Your choice is kept for the next time.",
+    nothing_to_close: "Nothing is open right now that could be closed.",
+    programs_in_dock: "Apps",
+    programs_in_background: "In the background",
+    programs_in_background_hint: "They usually end without asking, and another app may still need them.",
+    chosen_programs: |number, size| match number {
+        0 => "Nothing chosen".to_owned(),
+        _ => {
+            let programs = count(Language::English, number, "program", "programs");
+            format!("{programs} chosen, {size} together")
+        }
+    },
+    close_programs: "Close programs",
+    waiting_for_programs: |names| format!("Closing: {names}"),
+    programs_closed: |number| match number {
+        1 => "1 program is closed.".to_owned(),
+        _ => format!("{number} programs are closed."),
+    },
+    memory_in_use: |before, after| format!("Memory in use: {before} before, {after} now."),
+    programs_still_open: |names| {
+        format!(
+            "Still open: {names}. Perhaps a question whether to save something is waiting there, or macOS has started the program again at once."
+        )
+    },
+
     the_model: "the model",
     ram_critical: |key| {
         format!("Memory is almost full. macOS may quit apps. Stop {key}, or close big apps.")

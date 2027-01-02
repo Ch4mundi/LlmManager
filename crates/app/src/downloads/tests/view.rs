@@ -334,8 +334,11 @@ impl Desk {
         self.app.submit();
         self.app.wait_for(|html| html.contains("id=\"hit-0\""));
         self.app.click_on("hit-0");
-        self.app
-            .wait_for(|html| html.contains("id=\"get-0\"") && !text_of(html).contains(" … "))
+        // Until all versions are checked. A button in the sidebar has the three dots too.
+        self.app.wait_for(|html| {
+            let (_, main) = html.split_once("<main").unwrap();
+            main.contains("id=\"get-0\"") && !text_of(main).contains(" … ")
+        })
     }
 }
 

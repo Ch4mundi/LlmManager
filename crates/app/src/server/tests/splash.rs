@@ -281,7 +281,7 @@ fn every_state_of_splash() {
                 assert!(connection.contains(" qwen4-splash "));
                 assert!(connection.contains(&language.number(65_536)));
                 assert!(connection.ends_with(texts.splash_hermes_hint));
-                assert!(!connection.contains(texts.others_use_orion));
+                assert!(!connection.contains(texts.others_keep_settings));
             }
         }
 

@@ -5,6 +5,7 @@ use llm_core::i18n::Language;
 
 use crate::downloads::DownloadStatus;
 use crate::find::FindScreen;
+use crate::freeing::{FreeMemoryButton, ProgramsToClose};
 use crate::login::OpenAtLogin;
 use crate::models::ModelsScreen;
 use crate::server::ServerStatus;
@@ -31,12 +32,14 @@ pub fn Shell() -> Element {
                     TestStatus {}
                     ServerStatus {}
                     MemoryStatus {}
+                    FreeMemoryButton {}
                 }
             }
             main { class: "content",
                 // Scrolls in its own parts, so the filters stay visible.
                 class: if is_fixed { "fixed" },
                 WindowMessage {}
+                ProgramsToClose {}
                 NoticeBar {}
                 MemoryNotice {}
                 if !is_fixed {

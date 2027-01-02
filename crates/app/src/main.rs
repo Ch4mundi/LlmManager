@@ -5,6 +5,7 @@ mod app_menu;
 mod desktop;
 mod downloads;
 mod find;
+mod freeing;
 mod login;
 mod menu;
 mod menu_bar;
@@ -31,6 +32,7 @@ use llm_core::instance::{self, First, Start, Wish};
 use llm_core::llama_server::{self, LlamaServer};
 use llm_core::lm_studio::{self, LmStudio};
 use llm_core::login::{Login, WITHOUT_WINDOW};
+use llm_core::open_programs::OpenPrograms;
 use llm_core::paths::Paths;
 use llm_core::removal::{self, Running, Trash};
 use llm_core::splash::{self, Splash};
@@ -39,6 +41,7 @@ use llm_core::system::Memory;
 use crate::desktop::Desktop;
 use crate::downloads::{DownloadAccess, DownloadsState};
 use crate::find::FindState;
+use crate::freeing::FreeingState;
 use crate::login::LoginState;
 use crate::models::{ModelsState, RemovalAccess, RemovalState};
 use crate::server::{Pace, ServerAccess, ServerState};
@@ -136,6 +139,7 @@ fn main() {
         .with_context(login)
         .with_context(access)
         .with_context(hugging_face)
+        .with_context(OpenPrograms::of_this_mac())
         .with_context(DownloadAccess::default())
         .with_context(TestAccess::default())
         .with_context(RemovalAccess {
@@ -194,6 +198,8 @@ fn App(children: Element) -> Element {
     let server = use_context_provider(|| ServerState::new(control, models));
     let memory = use_context_provider(|| MemoryState::new(source, server));
     models.use_names(server);
+    let programs = use_context::<OpenPrograms>();
+    use_context_provider(|| FreeingState::new(app, server, programs));
     let access = use_context::<DownloadAccess>();
     let downloads =
         use_context_provider(|| DownloadsState::new(app, server, models, hugging_face, access));

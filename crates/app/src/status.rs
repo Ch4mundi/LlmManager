@@ -8,6 +8,7 @@ use llm_core::model::Source;
 use llm_core::system::{Memory, Pressure, RAISE_LIMIT, Room, Sample, better_limit};
 use tokio::time::sleep;
 
+use crate::freeing::FreeingState;
 use crate::models::{ModelsState, RemovalState};
 use crate::server::{End, EndButton, Host, Pace, Place, ServerState, focus};
 use crate::state::{AppState, Screen, signal};
@@ -94,13 +95,15 @@ impl MemoryState {
 /// above the list of models wait until it is gone.
 ///
 /// 1. What happens when the window is closed or the app is quit: the user has just asked for it, and
-///    an answer can end everything else. The only one that is shown on every screen.
-/// 2. The question of a start or stop: the user is in the middle of it, and it already says how
+///    an answer can end everything else. Shown on every screen.
+/// 2. The programs that can be closed to free memory: the user has just asked for them, perhaps because
+///    of one of the next two, which come back afterwards. On every screen, like the button for it.
+/// 3. The question of a start or stop: the user is in the middle of it, and it already says how
 ///    much memory is missing.
-/// 3. The memory is almost full: the only message that gets worse by waiting.
-/// 4. What has become of a deletion: the user has just asked for it, and it offers the way back. Not
+/// 4. The memory is almost full: the only message that gets worse by waiting.
+/// 5. What has become of a deletion: the user has just asked for it, and it offers the way back. Not
 ///    before the memory, because nothing is lost by waiting.
-/// 5. Why the last start failed, together with the notice about the two lists, because the first one
+/// 6. Why the last start failed, together with the notice about the two lists, because the first one
 ///    may refer to the second.
 ///
 /// What becomes of a download is never above a screen: it is in the list of downloads, and the
@@ -108,6 +111,7 @@ impl MemoryState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Front {
     Window,
+    Programs,
     Question,
     FullMemory,
     Removal,
@@ -122,6 +126,9 @@ impl Front {
         let memory = use_context::<MemoryState>();
         if use_context::<WindowState>().has_message() {
             return Some(Self::Window);
+        }
+        if use_context::<FreeingState>().is_open() {
+            return Some(Self::Programs);
         }
         if server.consent.read().is_some() && screen() == Screen::Models {
             return Some(Self::Question);

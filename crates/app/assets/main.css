@@ -179,6 +179,51 @@ textarea {
   font-weight: 600;
 }
 
+/* Belongs to the numbers above it. */
+.free-memory {
+  padding: 0 10px;
+}
+
+/* As wide as the numbers, also with the longer German words */
+.free-memory .button {
+  width: 100%;
+  padding: 0 4px;
+  font-size: 12px;
+}
+
+/* The programs that can be closed. The buttons below them stay. */
+.programs {
+  display: grid;
+  gap: 14px;
+  max-width: 560px;
+  max-height: 38vh;
+  overflow-y: auto;
+  padding-right: 12px;
+}
+
+.programs legend {
+  margin-bottom: 2px;
+}
+
+.programs fieldset .hint {
+  margin: 0;
+  font-size: 12px;
+}
+
+.programs .check {
+  padding: 3px 0 3px 2px;
+}
+
+.programs .program {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.programs .program .hint {
+  display: block;
+}
+
 /* For screen readers. Something that is not drawn would not be read either. */
 .only-spoken {
   position: absolute;
@@ -415,6 +460,19 @@ a.button {
 
 .notice.info .button:hover {
   background: var(--hover);
+}
+
+.notice.info .button.primary:enabled {
+  border-color: transparent;
+  background: var(--accent);
+}
+
+.notice.info .button.primary:enabled:hover {
+  background: var(--accent-hover);
+}
+
+.question > .buttons {
+  align-items: center;
 }
 
 /* Must leave room for the list of models. */

@@ -79,7 +79,7 @@ pub fn Connection(id: String) -> Element {
                 p { class: "warning", {texts.too_small_for_hermes} }
             }
             p { class: "hint",
-                if is_splash { {texts.splash_hermes_hint} } else { {texts.others_use_orion} }
+                if is_splash { {texts.splash_hermes_hint} } else { {texts.others_keep_settings} }
             }
         }
     }
