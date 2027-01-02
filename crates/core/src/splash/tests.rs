@@ -537,6 +537,20 @@ fn released_memory() {
 }
 
 #[test]
+fn the_version_is_in_a_file_above_the_program() {
+    let root = tempfile::tempdir().unwrap();
+    let python = root.path().join("1.9.3/libexec/python/bin/python3.13");
+    write(&python, b"");
+    assert_eq!(version_of(&python), None);
+    let release = root.path().join("1.9.3/libexec/release.json");
+    write(&release, br#"{"version": "1.9.3", "clean": true}"#);
+    assert_eq!(version_of(&python).as_deref(), Some("Splash 1.9.3"));
+    write(&release, b"{}");
+    assert_eq!(version_of(&python), None);
+    assert_eq!(version(std::process::id()), None);
+}
+
+#[test]
 fn a_splash_of_somebody_else_that_loads() {
     let mac = Mac::new();
     let other = mac.fake.foreign(free_port());

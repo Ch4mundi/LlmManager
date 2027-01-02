@@ -1,8 +1,8 @@
 //! Tests the model that is running: its speed, a long text, ten questions with tools, and three
 //! small jobs.
 //!
-//! Everything is measured in the same way for llama-server and LM Studio: with the clock of the app,
-//! on the stream of the answer. What the servers say about their own speed is only kept for
+//! Everything is measured in the same way for llama-server, LM Studio and Splash: with the clock of the
+//! app, on the stream of the answer. What the servers say about their own speed is only kept for
 //! comparison, because LM Studio says nothing there that could be compared.
 //!
 //! [`Control::test`] is the whole test: it starts the model if necessary, stops it again, and stores
@@ -92,6 +92,9 @@ pub enum TrialError {
     /// Even the short text does not fit.
     #[error("the context of the model is too small for the test")]
     ContextTooSmall,
+    /// Splash only finds out with the question whether its memory is enough.
+    #[error("the memory is not enough for a question: {0}")]
+    OutOfMemory(String),
     #[error("the server gives an unknown answer: {0}")]
     Unclear(String),
     #[error("{0}")]
@@ -204,7 +207,7 @@ pub struct Subject {
     /// As in the list of models
     pub name: String,
     pub program: Program,
-    /// Version of llama.cpp, or the engine of LM Studio with its version, if they say it
+    /// Version of llama.cpp or of Splash, or the engine of LM Studio with its version, if they say it
     pub engine: Option<String>,
     pub format: Format,
     /// The folder for MLX. Together with the size and the quantization, this says which model it is.
@@ -223,20 +226,27 @@ pub struct Subject {
     pub flags: Vec<String>,
 }
 
+impl Program {
+    /// The one that runs such an entry
+    pub fn of(runner: &Runner) -> Self {
+        match runner {
+            Runner::LlamaCpp { .. } => Self::LlamaServer,
+            Runner::LmStudio { .. } => Self::LmStudio,
+            Runner::Splash { .. } => Self::Splash,
+        }
+    }
+}
+
 impl Subject {
     fn new(entry: &Entry, model: &Model) -> Self {
-        let (program, file) = match &entry.runner {
-            Runner::LlamaCpp { file } => (Program::LlamaServer, file.clone()),
-            Runner::LmStudio { .. } => (
-                Program::LmStudio,
-                model.location().map(PathBuf::from).unwrap_or_default(),
-            ),
-            Runner::Splash { file } => (Program::Splash, file.clone()),
+        let file = match &entry.runner {
+            Runner::LlamaCpp { file } | Runner::Splash { file } => file.clone(),
+            Runner::LmStudio { .. } => model.location().map(PathBuf::from).unwrap_or_default(),
         };
         Self {
             key: entry.key.clone(),
             name: model.name.clone(),
-            program,
+            program: Program::of(&entry.runner),
             engine: None,
             format: model.format,
             file,
@@ -438,12 +448,13 @@ impl Control {
         let mut subject = Subject::new(entry, model);
         // The entry can have been changed since the start of the model.
         subject.context = about.context.unwrap_or(subject.context);
+        let model_name = server.model_name(self, entry);
         let mut run = Run {
             control: self,
             server,
             chat: Chat {
                 port,
-                model: entry.model_name(),
+                model: model_name,
                 switch: about.switch,
                 timing: options.timing,
             },
@@ -520,7 +531,7 @@ impl Run<'_> {
                 let build = reply.fingerprint.as_deref();
                 return Ok(known.or_else(|| build.map(server::llama_engine)));
             }
-            // Does not say it over the network
+            // Only its files say it.
             Server::Splash { .. } => return Ok(known),
             server @ Server::LmStudio { .. } => {
                 let limit = self.chat.timing.next_token.min(Duration::from_secs(30));
@@ -538,6 +549,10 @@ impl Run<'_> {
     fn ask(&self, messages: &[Value], wish: Wish) -> Result<Reply, Stop> {
         self.check()?;
         self.wait_for_others()?;
+        if self.part.get().is_about_speed() {
+            self.wake()?;
+        }
+        let before = self.questions()?;
         let ask = || self.chat.ask(messages, wish, self.cancel);
         let reply = if self.part.get().is_about_speed() {
             self.with_a_look_at_others(ask)?
@@ -550,10 +565,26 @@ impl Run<'_> {
                 if reply.waited().is_some_and(|waited| waited > QUEUED) {
                     self.had_other_request.set(Some(true));
                 }
+                // Or somebody has asked something in the meantime.
+                let others = |(before, after): (u64, u64)| after > before + 1;
+                if before.zip(self.questions()?).is_some_and(others) {
+                    self.had_other_request.set(Some(true));
+                }
                 Ok(reply)
             }
-            Err(Stop::Cancelled) => Err(Stop::Cancelled),
-            Err(Stop::Error(error)) => Err(self.explain(error)),
+            Err(stop) => Err(self.why(stop)),
+        }
+    }
+
+    fn questions(&self) -> Result<Option<u64>, Stop> {
+        let (server, port) = (self.server.clone(), self.chat.port);
+        unless_cancelled(self.cancel, move || server.questions(port))
+    }
+
+    fn why(&self, stop: Stop) -> Stop {
+        match stop {
+            Stop::Cancelled => Stop::Cancelled,
+            Stop::Error(error) => self.explain(error),
         }
     }
 

@@ -3,7 +3,7 @@
 A small Mac app to see, start, find, test and clean up all local language models. Written in Rust with [Dioxus](https://dioxuslabs.com). In German and English.
 
 - **Models:** every model of LM Studio and Ollama on this Mac, with its size, type and quantization, and whether it fits into the memory. Also incomplete ones
-- **Start and stop:** GGUF models with llama.cpp, MLX models with LM Studio, in the window or in the menu bar. One large model at a time
+- **Start and stop:** GGUF models with llama.cpp, MLX models with LM Studio, and Qwen4-35B-A3B also with [Splash](https://github.com/incoai/splash), in the window or in the menu bar. One large model at a time
 - **Find:** search Hugging Face and download a version that fits. Downloads continue after a break and are checked at the end
 - **Tests:** speed, tool calls and three small jobs for agents. Results are kept and can be compared
 - **Delete:** into the Trash, with "Undo". Models of Ollama are deleted for good
@@ -16,8 +16,22 @@ There is no telemetry. The only outside service is Hugging Face, without an acco
 - Rust, see `rust-toolchain.toml`
 - For GGUF models: llama.cpp from Homebrew, and a script `~/.local/bin/llama-serve` with a LaunchAgent that runs it. **Both are not part of this repository.** The script reads `~/.local/bin/llm-models.zsh`, which the app writes, and starts `llama-server` on port 8080
 - For MLX models: LM Studio with its command line tool `lms`
+- For Qwen4-35B-A3B in Splash, which is optional: an M3 or newer, macOS 26.4 or newer, Splash, and its draft model (0.8 GB) in the cache of Hugging Face. The app only says what is missing and never installs it:
+
+  ```sh
+  brew install incoai/tap/splash
+  brew install hf && hf download incoai/Qwen4-35B-A3B-DFlash2
+  ```
 
 Without one of them, the app still shows and deletes models, but cannot start this kind.
+
+## Qwen4 in Splash
+
+Splash is another server for the same GGUF file. The first start from the app adds an entry of its own to the model list, with 64K context, next to the one for llama.cpp. It listens on `http://127.0.0.1:8000/v1` and goes on running when the app is closed. After ten minutes without a question it gives its memory back, and loads the model again with the next one.
+
+For [hermes](https://hermes-agent.nousresearch.com), run `splash hermes` in the terminal while the model is running. It uses a profile of its own, so the normal settings of hermes stay. The app shows this command, but never calls it. hermes needs at least 64K context.
+
+Only Qwen4-35B-A3B was tried, with one file (`UD-IQ3_XXS`) on one Mac (M5, 24 GB). How much memory it needs is a calculation from that.
 
 ## Build and install
 
@@ -39,13 +53,17 @@ During development, `cargo run` opens the app from the terminal. There is only o
 | `~/.local/bin/llm-models.zsh` | the model list for commands of the terminal, written by the app |
 | `~/.config/llm-serve/selected` | the model that `llama-serve` starts |
 | `~/Library/LaunchAgents/local.llm-manager.plist` | only if "Open at login" is switched on |
+| `~/Library/Application Support/LlmManager/splash.plist` | how launchd starts Splash, only after the first start in it. Nothing starts by itself after a login |
+| `~/Library/Logs/LlmManager/splash.log` | what Splash says |
 | `~/Library/WebKit/local.llm-manager/`, `~/Library/Caches/local.llm-manager/`, `~/Library/Preferences/local.llm-manager.plist` | written by macOS for the window, nothing important |
 
-The models stay where LM Studio and Ollama keep them.
+The models stay where LM Studio and Ollama keep them. Splash has a folder of its own, `~/Library/Application Support/Splash/`, which the app only reads.
+
+Version 1.0 cannot read a model list with an entry for Splash. The list from before the first one stays in `models.toml.before-splash`.
 
 ## Remove
 
-1. Switch off "Open at login" in the settings and quit the app
+1. Stop the model, switch off "Open at login" in the settings and quit the app
 2. Move `LlmManager.app` into the Trash
 3. If the model list and the test results are not needed any more, delete the folders above. `llm-models.zsh` has to stay as long as `llama-serve` is used
 

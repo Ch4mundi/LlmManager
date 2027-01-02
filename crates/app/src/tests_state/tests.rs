@@ -562,6 +562,7 @@ fn a_test_without_a_result_says_why_until_it_is_closed() {
         },
         TrialError::Failed("no".to_owned()),
         TrialError::ContextTooSmall,
+        TrialError::OutOfMemory("no".to_owned()),
         TrialError::Unclear("no".to_owned()),
         TrialError::System("no".to_owned()),
     ];

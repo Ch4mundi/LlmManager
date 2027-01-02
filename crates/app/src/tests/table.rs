@@ -4,7 +4,7 @@ use dioxus::prelude::*;
 use llm_core::compare::{Column, Row, answer_speed, long_wait, rows};
 use llm_core::i18n::{Language, Texts};
 use llm_core::memory::Estimate;
-use llm_core::trial::{Doubt, JobProblem, QUESTIONS, Report};
+use llm_core::trial::{Doubt, JobProblem, Program, QUESTIONS, Report};
 
 use super::{Known, New, Setting, blocked, column_name, date_and_time, wishes};
 use crate::models::ModelsState;
@@ -449,6 +449,8 @@ pub fn Untested(known: Known, is_first: bool, near: Place) -> Element {
                             strong { {testable.model.name.clone()} }
                             p { class: "about",
                                 code { {testable.wish.entry.key.clone()} }
+                                " · "
+                                {program_name(Program::of(&testable.wish.entry.runner))}
                                 if is_known {
                                     " · "
                                     {texts.tested_differently}

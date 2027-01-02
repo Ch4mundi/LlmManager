@@ -11,7 +11,7 @@ use super::*;
 use crate::fake_chat::{Closed, Dialect, FakeChat, Say, Script, Step, good_answer};
 use crate::fake_launchd::{Run as Started, free_port};
 use crate::fake_lm_studio::{FakeLmStudio, FakeModel};
-use crate::fake_splash::FakeSplash;
+use crate::fake_splash::{self, FakeSplash, Running};
 use crate::llama_server::tests::Mac;
 use crate::lm_studio::{self, LmStudio};
 use crate::model::{ModelFile, Source, Status};
@@ -753,6 +753,136 @@ fn an_error_of_the_server_ends_the_test() {
     }
 }
 
+/// A model that answers in Splash, which somebody has started, and what happens when the test comes to
+/// the long text
+fn while_in_splash(
+    desk: &Desk,
+    running: &Running,
+    change: impl Fn(&fake_splash::Work),
+) -> Result<Option<Report>, TrialError> {
+    running.set_talk(desk.chat.talk());
+    let work = running.work();
+    desk.test_with(&Cancel::default(), &|part| {
+        if matches!(part, Part::LongText) {
+            change(&work);
+        }
+    })
+}
+
+#[test]
+fn a_crash_in_splash_is_no_slow_answer() {
+    let (desk, fake) = in_splash();
+    let running = fake.foreign_with(fake.port, &format!("local/{}", desk.entry.key));
+    // From before the test
+    running.work().restarts.store(2, Ordering::Relaxed);
+    let report = while_in_splash(&desk, &running, |_| {}).unwrap().unwrap();
+    assert_eq!(report.doubts(), []);
+    assert_eq!(report.conditions.had_other_request, Some(false));
+    // Splash answers all the same, because it asks its new engine once more.
+    let result = while_in_splash(&desk, &running, |work| {
+        work.restarts.fetch_add(1, Ordering::Relaxed);
+    });
+    assert_eq!(result, Err(TrialError::Crashed));
+
+    // It gives up after several of them, and its file stays.
+    let running = RefCell::new(Some(running));
+    let result = desk.test_with(&Cancel::default(), &|part| {
+        if part == Part::LongText {
+            let running = running.take().unwrap();
+            running.write(r#""failed","failure":{"kind":"internal","message":"no"}"#);
+        }
+    });
+    assert_eq!(result, Err(TrialError::Crashed));
+}
+
+#[test]
+fn splash_works_on_several_questions_at_once() {
+    let (desk, fake) = in_splash();
+    let running = fake.foreign_with(fake.port, &format!("local/{}", desk.entry.key));
+    // Already there before the question
+    let report = while_in_splash(&desk, &running, |work| {
+        work.busy.store(3, Ordering::Relaxed)
+    });
+    assert_eq!(report.unwrap().unwrap().doubts(), [Doubt::OtherRequest]);
+    // Too busy to say anything new
+    let report = while_in_splash(&desk, &running, |work| {
+        work.busy.store(u64::MAX, Ordering::Relaxed);
+        work.is_old.store(true, Ordering::Relaxed);
+    });
+    assert_eq!(report.unwrap().unwrap().doubts(), []);
+    let work = running.work();
+    work.busy.store(0, Ordering::Relaxed);
+    work.is_old.store(false, Ordering::Relaxed);
+
+    // It comes while the model answers, so nobody has to wait, and both are slower.
+    let chat = FakeChat::new(move |question| {
+        if is_part(question, "long text") {
+            work.questions.fetch_add(1, Ordering::Relaxed);
+        }
+        good_answer(question, false).script(Dialect::LlamaServer, true)
+    });
+    let desk = Desk { chat, ..desk };
+    let report = while_in_splash(&desk, &running, |_| {});
+    assert_eq!(report.unwrap().unwrap().doubts(), [Doubt::OtherRequest]);
+}
+
+#[test]
+fn memory_that_splash_has_given_back_is_not_measured() {
+    let (desk, fake) = in_splash();
+    let running = fake.foreign_with(fake.port, &format!("local/{}", desk.entry.key));
+    let asks = |is_released| {
+        let before = desk.chat.asked().len();
+        let report = while_in_splash(&desk, &running, |work| {
+            work.released.store(is_released, Ordering::Relaxed);
+        });
+        assert_eq!(report.unwrap().unwrap().doubts(), []);
+        let asked = desk.chat.asked().split_off(before);
+        let at = asked
+            .iter()
+            .position(|question| is_part(question, "long text"));
+        let is_greeting = is_part(&asked[at.unwrap() - 1], "warm-up");
+        (asked.len(), is_greeting)
+    };
+    let (usual, is_greeting) = asks(false);
+    assert!(!is_greeting);
+    assert_eq!(asks(true), (usual + 1, true));
+}
+
+#[test]
+fn a_question_without_enough_memory_has_a_reason_of_its_own() {
+    for (code, name, message) in [
+        (503, "resource_timeout", "no memory within 30 s"),
+        (
+            400,
+            "context_length_exceeded",
+            "prompt does not fit in this server's memory: 19107 tokens > 8000 tokens it holds",
+        ),
+    ] {
+        let error = json!({ "error": { "message": message, "type": "x", "code": name } });
+        // As the answer, and in the middle of one
+        for is_late in [false, true] {
+            let (desk, fake) = in_splash();
+            let running = fake.foreign_with(fake.port, &format!("local/{}", desk.entry.key));
+            let error = error.clone();
+            let chat = FakeChat::new(move |question| {
+                let good = good_answer(question, false).script(Dialect::LlamaServer, true);
+                match (is_part(question, "long text"), is_late) {
+                    (false, _) => good,
+                    (true, false) => Script::error(code, &error),
+                    (true, true) => {
+                        let first = good.steps.into_iter().take(3);
+                        let steps = first.chain([Step::Event(error.clone())]).collect();
+                        Script { code: 200, steps }
+                    }
+                }
+            });
+            let desk = Desk { chat, ..desk };
+            let out_of_memory = Err(TrialError::OutOfMemory(message.to_owned()));
+            assert_eq!(while_in_splash(&desk, &running, |_| {}), out_of_memory);
+        }
+    }
+}
+
 /// An entry for Splash with the file of `big`, and the Splash that could run it
 fn in_splash() -> (Desk, FakeSplash) {
     let desk = Desk::new(Dialect::LlamaServer);
@@ -760,6 +890,7 @@ fn in_splash() -> (Desk, FakeSplash) {
     let file = big.runner.file().unwrap().to_owned();
     let runner = Runner::Splash { file };
     let entry = Entry { runner, ..big };
+    desk.mac.fake.outside(|world| world.llm_stop());
     let paths = &desk.mac.paths;
     let fake = FakeSplash::install(&paths.home, &paths.splash_runtime(), &paths.splash_log());
     (Desk { entry, ..desk }, fake)
@@ -781,6 +912,9 @@ fn a_model_in_splash_is_tested() {
     let report = desk.report();
     assert_eq!(report.subject.program, Program::Splash);
     assert_eq!(report.subject.context, 65_536);
+    // Somebody else has started it, so it only knows the name from its start.
+    let asked = desk.chat.asked();
+    assert!(!asked.is_empty() && asked.iter().all(|question| question["model"] == *model));
     assert_eq!(report.passed(), report.cases.len());
     assert_eq!(report.jobs_done(), report.jobs.len());
 

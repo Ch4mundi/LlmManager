@@ -2,9 +2,10 @@
 
 use std::fs;
 
-use super::whole::files;
+use super::whole::{files, with_splash};
 use super::*;
-use crate::control::{Occupant, Phase};
+use crate::compare::{self, Comparison, Setting};
+use crate::control::{Occupant, Outcome, Phase};
 use crate::memory::Estimate;
 use crate::results::Results;
 use crate::system::Usage;
@@ -162,6 +163,66 @@ fn a_failed_model_does_not_end_the_queue() {
     assert!(!cancel.is_cancelled());
     let last = seen.into_inner().pop();
     assert_eq!(last, Some(News::StartsFormer(Phase::Loading)));
+}
+
+#[test]
+fn the_same_file_in_both_programs_gives_two_rows() {
+    let row = Row::new();
+    let (desk, fake, in_splash) = with_splash(row.desk);
+    let item = Item {
+        model: model(&in_splash, in_splash.runner.file().unwrap()),
+        entry: in_splash,
+        ..row.items[2].clone()
+    };
+    let mut items = vec![row.items[2].clone(), item];
+    let row = Row {
+        items: items.clone(),
+        desk,
+        ..row
+    };
+    let (turns, former) = row.test(None, &QueueCancel::default(), |_| {
+        // Never both at once
+        let is_in_splash = fake.world().running.is_some();
+        assert!(!is_in_splash || row.desk.loaded().is_empty());
+    });
+    assert_eq!(endings(&turns), ["+", "+"]);
+    assert_eq!(former, Former::AsBefore);
+
+    let results = Results::load(&row.desk.mac.paths).unwrap();
+    let mut reports = results.reports;
+    assert_eq!(
+        reports
+            .iter()
+            .map(|r| r.subject.program)
+            .collect::<Vec<_>>(),
+        [Program::LlamaServer, Program::Splash]
+    );
+    // Here, they are two files.
+    reports[0].subject.file = reports[1].subject.file.clone();
+    let rows = compare::rows(reports.iter(), |_| Estimate::about(1));
+    assert_eq!(rows.len(), 2);
+    let comparison = Comparison::new(&rows);
+    let differences = comparison.differences();
+    assert!(differences.contains(&Setting::Program), "{differences:?}");
+    assert!(!differences.contains(&Setting::Thinking), "{differences:?}");
+
+    // The model that ran before in Splash comes back.
+    let in_splash = items.pop().unwrap().entry;
+    let start = (row.desk.control).start(&in_splash, &[], &Cancel::default(), &|_| {});
+    assert_eq!(start, Ok(Outcome::Ready));
+    let row = Row { items, ..row };
+    let options = row.desk.options();
+    let news = |_: News| {};
+    let former = row.desk.control.test_all(
+        &row.items,
+        Some(&in_splash),
+        &options,
+        &QueueCancel::default(),
+        &news,
+    );
+    assert_eq!(former, Former::Started);
+    assert!(fake.world().running.is_some());
+    assert_eq!(row.desk.loaded(), [""; 0]);
 }
 
 #[test]

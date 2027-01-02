@@ -208,6 +208,30 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Effort:** Quick
 - **Suggested phase:** Future
 
+### ISS-047: Nobody says that there is a new version of Splash
+- **Discovered:** Phase 6 Plan 4 (2027-01-01)
+- **Type:** UX
+- **Description:** llama.cpp has a script of its own on this Mac that looks for updates. Splash has none, and the app does not say that one exists. The app reads `/status` and files of Splash 1.9.3, so after an update a start, a stop and a test are worth a try
+- **Impact:** Low
+- **Effort:** Quick
+- **Suggested phase:** Future
+
+### ISS-048: The terminal cannot start Splash
+- **Discovered:** Phase 6 Plan 4 (2027-01-01)
+- **Type:** UX
+- **Description:** `llm-start` only knows the entries of llama.cpp. It and `llm-stop` end the Splash of the app, but only the app starts it
+- **Impact:** Low (works as planned, this would enhance)
+- **Effort:** Medium
+- **Suggested phase:** Future
+
+### ISS-049: Splash was never tried with a full context
+- **Discovered:** Phase 6 Plan 4 (2027-01-01)
+- **Type:** Measurement
+- **Description:** The longest conversation with hermes had 43,183 of 65,536 tokens. Only 0.1 GB were free then and macOS reported raised pressure now and then. A lower `--max-memory` was not tried either
+- **Impact:** Low to medium
+- **Effort:** Quick
+- **Suggested phase:** Future
+
 ## Closed Enhancements
 
 ### ISS-002: WebKit keeps its own folders outside the app support folder
@@ -229,6 +253,7 @@ Enhancements discovered during execution. Not critical - address in future phase
 - **Since 04-03:** `a_check_that_nobody_waits_for_ends` fails too if four test programs run at once, also before 04-03. It should wait for the first request before the next step
 - **Since 05-01:** with four test programs at once, these fail nearly every time, also before 05-01: `a_cancelled_load_that_goes_on_is_unloaded_later`, `a_load_that_never_ends`, `cancelling_a_load`, `the_next_start_waits_for_a_cancelled_load`, `quitting_waits_for_a_load_that_was_cancelled`. All of them are about a cancelled load. `work_is_seen_in_the_time_of_the_process_and_of_all_cores` failed once
 - **Closed:** 2026-12-27 in 05-02. The app was right in all of them. Most failed because the simulated `lms` did not notice Control-C, the others had limits that were too short. 40 of 40 runs with four processes at once pass
+- **Since 06-04:** `llama_server_is_stopped_replaced_or_crashes_in_the_middle` failed once right after compiling ("stopped" instead of "replaced"), and not again in 40 runs alone and 6 full ones. The reason is not known
 
 ### ISS-018: macOS adds English items to the Edit menu
 - **Discovered:** Phase 2 Plan 5 Task 2 (2026-12-24)

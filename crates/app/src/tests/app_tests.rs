@@ -14,7 +14,7 @@ use llm_core::trial::{
 };
 
 use super::*;
-use crate::server::tests::{LANGUAGES, start};
+use crate::server::tests::{LANGUAGES, splash, start};
 use crate::testing::{GB, TestApp, TestHome, home_with_entries, shows, text_of, write_page};
 use crate::tests_state::tests::{in_queue, queue, report, show, show_results};
 use crate::tests_state::{Before, Pause, Running};
@@ -38,6 +38,7 @@ pub fn result(app: &TestApp, key: &str, days: u64, speed: f64) -> Report {
     let mut report = report(&model);
     report.subject.key = key.to_owned();
     report.subject.context = entry.context;
+    report.subject.program = Program::of(&entry.runner);
     report.subject.flags = entry.extra_flags;
     report.subject.engine = Some("b9000".to_owned());
     report.started_at += days * 86_400;
@@ -182,6 +183,15 @@ fn pages(language: Language, write: impl Fn(&str, &str)) {
     let html = compare(&mut app, &["qwen3.5", "qwen3.8"]);
     write("13-not-comparable", &html);
     forget(&mut app);
+    {
+        let home = home_with_splash();
+        let mut app = open(&home, language);
+        let both = in_both_programs(&app);
+        let html = show_results(&mut app, both, 0);
+        write("14-both-programs", &html);
+        let html = compare(&mut app, &["qwen4", "qwen4-splash"]);
+        write("15-both-programs-compared", &html);
+    }
 
     // Before the first test
     show_results(&mut app, reports, 0);
@@ -448,6 +458,68 @@ fn the_first_test_can_begin_on_this_screen() {
         assert!(!is_disabled(&html, texts.choose_none));
         let html = app.click(texts.choose_none);
         assert!(!html.contains("tests-foot"));
+    }
+}
+
+/// A result in llama.cpp and one in Splash, for the same file
+fn in_both_programs(app: &TestApp) -> Vec<Report> {
+    let mut in_splash = result(app, "qwen4-splash", 1, 114.0);
+    in_splash.subject.engine = Some("Splash 1.9.3".to_owned());
+    vec![result(app, "qwen4", 0, 34.5), in_splash]
+}
+
+fn home_with_splash() -> TestHome {
+    let home = splash::complete_home();
+    splash::add_entry(&home, 65_536);
+    home
+}
+
+#[test]
+fn one_file_in_two_programs_has_two_rows() {
+    let home = home_with_splash();
+    for (language, texts) in LANGUAGES {
+        let mut app = open(&home, language);
+        let html = app.html();
+        let list = part(&html, r#"<section class="untested""#, "</section>");
+        assert!(list.contains("<code>qwen4</code>") && list.contains("<code>qwen4-splash</code>"));
+
+        let mut reports = in_both_programs(&app);
+        // A result in one program does not hide the other one.
+        let html = show_results(&mut app, reports[..1].to_vec(), 0);
+        assert_eq!(keys(&html), ["qwen4"]);
+        let list = part(&html, r#"<section class="untested""#, "</section>");
+        assert!(list.contains("<code>qwen4-splash</code>") && !list.contains("<code>qwen4</code>"));
+        let list = text_of(&list);
+        assert!(list.contains("qwen4-splash · Splash"), "{list}");
+        assert!(!list.contains(texts.tested_differently), "{list}");
+
+        let html = show_results(&mut app, reports.clone(), 0);
+        let mut rows = keys(&html);
+        rows.sort();
+        assert_eq!(rows, ["qwen4", "qwen4-splash"]);
+        assert!(!part(&html, r#"<section class="untested""#, "</section>").contains("qwen4"));
+
+        // In the order of the table: the newest result is first.
+        let html = compare(&mut app, &["qwen4", "qwen4-splash"]);
+        let line = |html: &str, label: &str| line(html, label);
+        assert_eq!(
+            line(&html, texts.program),
+            format!("{} | Splash | llama.cpp", texts.program)
+        );
+        assert!(line(&html, texts.version).contains("Splash 1.9.3"));
+        assert!(line(&html, texts.answer_speed).contains(texts.faster));
+        // Each with the rule of its own program
+        let need = line(&html, texts.need);
+        let (_, needs) = need.split_once(" | ").unwrap();
+        let (one, other) = needs.split_once(" | ").unwrap();
+        assert!(one != other && !needs.contains(texts.unknown), "{need}");
+        // Both were asked not to think, and both did not.
+        assert!(!text_of(&html).contains(texts.always_thinks));
+
+        reports[0].short_text.has_thought = true;
+        let html = show_results(&mut app, reports, 0);
+        let expected = format!("{} | {} | {}", texts.always_thinks, texts.no, texts.yes);
+        assert_eq!(line(&html, texts.always_thinks), expected);
     }
 }
 

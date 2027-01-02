@@ -94,6 +94,41 @@ impl Drop for Process {
     }
 }
 
+/// What `/status` says, apart from everything that nobody reads here
+#[derive(Default)]
+pub struct Work {
+    /// The memory is free until somebody asks the model something.
+    pub released: AtomicBool,
+    /// Of everybody
+    pub questions: AtomicU64,
+    /// So many more looks see a question of somebody else.
+    pub busy: AtomicU64,
+    pub restarts: AtomicU64,
+    /// It is too busy to look, and repeats what it has said before.
+    pub is_old: AtomicBool,
+}
+
+impl Work {
+    fn status(&self) -> String {
+        let flag = |flag: &AtomicBool| flag.load(Ordering::Relaxed);
+        let number = |number: &AtomicU64| number.load(Ordering::Relaxed);
+        let less = |looks: u64| looks.checked_sub(1);
+        let busy = self
+            .busy
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, less);
+        let active = if busy.is_ok() { r#"{"id":7}"# } else { "" };
+        format!(
+            r#"{{"ready":true,"weights":{{"idle_release_seconds":600,"released":{}}},
+            "active_requests":[{active}],"requests":{{"submitted":{}}},
+            "transport":{{"recovering":false,"restarts":{},"status_stale":{}}}}}"#,
+            flag(&self.released),
+            number(&self.questions),
+            number(&self.restarts),
+            flag(&self.is_old),
+        )
+    }
+}
+
 /// A Splash that holds its port
 pub struct Running {
     pub process: Process,
@@ -102,8 +137,8 @@ pub struct Running {
     lock: Option<File>,
     /// What it answers for `/ready`, shared with the web server
     ready: Arc<AtomicUsize>,
-    /// The same for `/status`: its memory is free until somebody asks the model something.
-    released: Arc<AtomicBool>,
+    /// The same for `/status`
+    work: Arc<Work>,
     context: Arc<AtomicU64>,
     /// Who answers the questions to the model
     talk: Arc<Mutex<Option<Talk>>>,
@@ -123,9 +158,9 @@ impl Running {
             runtime: runtime.to_owned(),
             lock: None,
             ready: Arc::new(AtomicUsize::new(503)),
-            released: Arc::default(),
+            work: Arc::default(),
             context: Arc::new(AtomicU64::new(context)),
-            talk: Arc::default(),
+            talk: Arc::new(Mutex::new(about.talk.clone())),
             server: None,
             files: about.files.clone(),
             used: None,
@@ -152,7 +187,7 @@ impl Running {
         self.lock = Some(file);
         self.use_files();
         let (ready, context) = (Arc::clone(&self.ready), Arc::clone(&self.context));
-        let released = Arc::clone(&self.released);
+        let work = Arc::clone(&self.work);
         let answer = move |path: &str, _: &str| match path {
             "/ready" => (ready.load(Ordering::Relaxed) as u16, "{}".to_owned()),
             "/v1/models" => {
@@ -160,15 +195,16 @@ impl Running {
                 let body = format!(r#"{{"data":[{{"id":"x","context_length":{context}}}]}}"#);
                 (200, body)
             }
-            "/status" => {
-                let released = released.load(Ordering::Relaxed);
-                let weights = format!(r#"{{"idle_release_seconds":600,"released":{released}}}"#);
-                (200, format!(r#"{{"ready":true,"weights":{weights}}}"#))
-            }
+            "/status" => (200, work.status()),
             _ => (404, String::new()),
         };
-        let talk = Arc::clone(&self.talk);
-        let talk = move || talk.lock().unwrap().clone();
+        let (talk, work) = (Arc::clone(&self.talk), Arc::clone(&self.work));
+        // Only asked for with a question to the model
+        let talk = move || {
+            work.questions.fetch_add(1, Ordering::Relaxed);
+            work.released.store(false, Ordering::Relaxed);
+            talk.lock().unwrap().clone()
+        };
         self.server = Some(Server::with_talk(listen(self.port), answer, talk));
     }
 
@@ -205,7 +241,11 @@ impl Running {
     }
 
     pub fn set_released(&self, is_released: bool) {
-        self.released.store(is_released, Ordering::Relaxed);
+        self.work.released.store(is_released, Ordering::Relaxed);
+    }
+
+    pub fn work(&self) -> Arc<Work> {
+        Arc::clone(&self.work)
     }
 
     /// Nothing answers any more, but the process is still there.
@@ -276,12 +316,20 @@ impl Drop for Foreign {
 #[derive(Default)]
 struct About {
     files: Vec<PathBuf>,
+    talk: Option<Talk>,
     journal: Journal,
 }
 
 pub fn write_record(runtime: &Path, port: u16, pid: u32, phase: &str) {
     let text = format!(r#"{{"pid":{pid},"phase":{phase}}}"#);
     fs::write(runtime.join(format!("serve-{port}.json")), text).unwrap();
+}
+
+/// What the plist says after `--model`
+fn model_in(plist: &str) -> String {
+    let (_, rest) = plist.split_once("<string>--model</string>").unwrap();
+    let (_, rest) = rest.split_once("<string>").unwrap();
+    rest.split_once("</string>").unwrap().0.to_owned()
 }
 
 /// The two files that a Splash leaves behind, without the lock
@@ -309,6 +357,8 @@ pub struct World {
     /// Happens when launchd is asked this many times after a start.
     pub event: Option<(usize, Event)>,
     about: About,
+    /// The name that the last start has given to its model
+    model: String,
     questions: usize,
     left: std::vec::IntoIter<Step>,
     ending: Option<usize>,
@@ -321,6 +371,11 @@ impl World {
     /// The files of every model that starts from now on
     pub fn set_files(&mut self, files: &[&Path]) {
         self.about.files = files.iter().map(|&file| file.to_owned()).collect();
+    }
+
+    /// Who answers for every model that starts from now on
+    pub fn set_talk(&mut self, talk: Talk) {
+        self.about.talk = Some(talk);
     }
 
     /// Gets a line for each start and each end.
@@ -352,10 +407,11 @@ impl World {
             ["bootstrap", domain, plist @ ..] if domain.starts_with("gui/") => {
                 self.calls.push("bootstrap".to_owned());
                 let plist = plist.join(" ");
-                let is_right = fs::read_to_string(&plist).is_ok_and(|text| text.contains(LABEL));
-                if self.is_known || !is_right {
+                let plist = fs::read_to_string(&plist).unwrap_or_default();
+                if self.is_known || !plist.contains(LABEL) {
                     return (5, String::new());
                 }
+                self.model = model_in(&plist);
                 self.is_known = true;
                 self.wait_status = 0;
                 self.questions = 0;
@@ -394,7 +450,7 @@ impl World {
             return;
         };
         if running.lock.is_none() && matches!(step, Step::Phase(_) | Step::Ready) {
-            running.take_lock(MODEL);
+            running.take_lock(&self.model);
         }
         match step {
             Step::Nothing => {}
@@ -461,6 +517,7 @@ impl FakeSplash {
             calls: Vec::new(),
             event: None,
             about: About::default(),
+            model: String::new(),
             questions: 0,
             left: Vec::new().into_iter(),
             ending: None,

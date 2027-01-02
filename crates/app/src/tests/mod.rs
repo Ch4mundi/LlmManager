@@ -43,7 +43,7 @@ struct Setting {
 struct New {
     id: String,
     testable: Testable,
-    /// There are results of the same model.
+    /// There are results of the same model in the same program.
     is_known: bool,
 }
 
@@ -70,7 +70,7 @@ impl Known {
                 let again = again(subject, &testable, models);
                 let need = match (&again, model) {
                     (Some(again), _) => again.wish.need,
-                    (None, Some(model)) => models.need(model, &subject.flags, subject.context),
+                    (None, Some(model)) => models.need(model, subject),
                     (None, None) => Estimate::UNKNOWN,
                 };
                 Setting {
@@ -90,7 +90,9 @@ impl Known {
         let new = testable.iter().filter(|testable| !has_result(testable));
         let new = new.map(|testable| New {
             id: new_id(&testable.wish.entry.key),
-            is_known: results.of(&testable.model).next().is_some(),
+            is_known: results
+                .of(&testable.model)
+                .any(|report| report.subject.program == Program::of(&testable.wish.entry.runner)),
             testable: testable.clone(),
         });
         Self {
@@ -395,7 +397,10 @@ fn Foot(known: Known, near: Place) -> Element {
     let blocked = blocked(texts);
     let minutes = {
         let results = tests.results.read();
-        results.usual_minutes(testable.iter().map(|testable| &testable.model))
+        results.usual_minutes(testable.iter().map(|testable| {
+            let program = Program::of(&testable.wish.entry.runner);
+            (&testable.model, program)
+        }))
     };
     // The question has a button of its own.
     let is_asked = tests.before.read().is_some();

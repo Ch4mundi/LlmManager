@@ -7,6 +7,7 @@ use llm_core::memory::{Estimate, Judgement, Setup, Verdict, default_context};
 use llm_core::model::{Format, Model, Source, Status};
 use llm_core::overview::{Overview, StartList, judge};
 use llm_core::registry::{Entry, Runner};
+use llm_core::trial::{Program, Subject};
 use llm_core::zsh_sync;
 
 use super::connection::CopyText;
@@ -146,13 +147,20 @@ pub fn Controls(id: String) -> Element {
     let can_test_now = |candidate: &Candidate| {
         // Whoever has started it waits for it, and so does the test.
         let mut own = mine.iter().filter(|view| candidate.is_running(view));
-        let is_loading = own.any(|view| view.activity == Activity::Loading);
+        let is_loading =
+            own.any(|view| matches!(view.activity, Activity::Loading | Activity::WarmingUp));
         tested.is_none() && can_start_now(candidate) && !is_loading
     };
-    let minutes = tests.results.read().usual_seconds(model);
+    // Only what is in the list, so the result belongs to an entry that is still there afterwards.
+    let testable = || candidates.iter().filter(|c| !(has_new && c.is_splash()));
+    let minutes = {
+        // One sentence for all buttons, so the slowest program decides.
+        let results = tests.results.read();
+        let programs = testable().map(|c| Program::of(&c.entry.runner));
+        let seconds = programs.filter_map(|program| results.usual_seconds(model, program));
+        seconds.max_by(f64::total_cmp)
+    };
     let minutes = minutes.map(|seconds| (seconds / 60.0).round().max(1.0) as u64);
-    // The Tests page cannot compare results of Splash yet.
-    let testable = || candidates.iter().filter(|candidate| !candidate.is_splash());
     let runs_as_tested =
         |view: &&View| view.runs() && testable().any(|candidate| candidate.is_running(view));
     let about_test = if mine.iter().any(runs_as_tested) {
@@ -370,7 +378,6 @@ impl ModelsState {
             .filter(can_start)
             .flat_map(|model| {
                 let candidates = candidates(start_list, model, None).into_iter();
-                let candidates = candidates.filter(|candidate| !candidate.is_splash());
                 candidates.map(move |Candidate { entry }| {
                     let judgement = judged(&entry, model, start_list, overview);
                     Testable {
@@ -383,11 +390,15 @@ impl ModelsState {
             .collect()
     }
 
-    /// What a model needs with settings that may not be in the list any more
-    pub fn need(self, model: &Model, flags: &[String], context: u64) -> Estimate {
+    /// What a model needs with the settings of a test, which may not be in the list any more
+    pub fn need(self, model: &Model, subject: &Subject) -> Estimate {
         let overview = self.overview.read();
         let limit = overview.as_ref().and_then(Overview::limit);
-        Setup::from_flags(flags).judge(model, context, limit).need
+        let setup = match subject.program {
+            Program::Splash => Setup::for_splash(&subject.flags),
+            Program::LlamaServer | Program::LmStudio => Setup::from_flags(&subject.flags),
+        };
+        setup.judge(model, subject.context, limit).need
     }
 
     /// The same with the context of an earlier test. Only LM Studio takes one that is not in the

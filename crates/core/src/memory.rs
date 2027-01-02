@@ -422,16 +422,20 @@ impl Setup {
     /// For the program of this entry
     pub fn of(runner: &Runner, flags: &[String]) -> Self {
         match runner {
-            Runner::Splash { .. } => Self {
-                splash: Some(SplashBudget::from_flags(flags)),
-                ..Self::default()
-            },
+            Runner::Splash { .. } => Self::for_splash(flags),
             Runner::LlamaCpp { .. } | Runner::LmStudio { .. } => Self::from_flags(flags),
         }
     }
 
     pub fn of_entry(entry: &Entry) -> Self {
         Self::of(&entry.runner, &entry.extra_flags)
+    }
+
+    pub fn for_splash(flags: &[String]) -> Self {
+        Self {
+            splash: Some(SplashBudget::from_flags(flags)),
+            ..Self::default()
+        }
     }
 
     /// For llama-server

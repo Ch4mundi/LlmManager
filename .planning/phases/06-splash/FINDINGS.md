@@ -108,3 +108,35 @@ MacBook Air M5, 24 GB, on power, 64K context, the model test of the app (questio
 - At most 21.5 GB wired and 0.1 GB free. Swap went from 1.0 to at most 2.5 GB, and macOS reported raised pressure in 54 of 1,648 looks (3 %). It fits, but it stays tight
 - The start from the button took 4 s, the second one from the menu bar 3 s
 - `splash hermes` uses the profile `splash`. hermes itself added a section `telemetry` there, with `enabled: false` and `send: false`. The app has nothing to do with it
+
+## Splash on the Tests page (06-04, 2027-01-01)
+- **The plan was wrong about the tokens.** Splash 1.9.3 sends one piece per token and has `timings` like llama-server. The clock of the app and the numbers of Splash agree within 0.1 % (111.485 and 111.487 tokens/s)
+- **A crash can look like a slow answer:** Splash repeats a question once by itself after its engine has crashed. Only `transport.restarts` in `/status` tells it, so the test compares it and stops with a reason
+- `requests.submitted` in `/status` counts each question once. So the test notices if another program asks something at the same time
+- Splash works on up to 4 questions at once; llama-server with `--parallel 1` lets them wait
+- **Thinking is the same in both:** the template of Qwen4 refuses `reasoning_effort: none`, and Splash then renders it without, which is what llama.cpp does with `enable_thinking: false`
+- **Sampling is the same in both:** the test itself sends temperature 0 and a seed. For everything else, Splash uses temperature 1.0, top_p 0.95 and top_k 20 for Qwen4, as in the entry `qwen4`
+- Too little memory has codes of its own: `capacity_exhausted`, `resource_timeout` (503) and `context_length_exceeded` (400)
+- Splash refuses an unknown model name with 404. One from the terminal does not know the alias of the app, so the test uses the id of the model
+
+### Both programs in one go (2027-01-02, by the user with version 1.1.0)
+| | llama.cpp | Splash 1.9.3 |
+|---|---|---|
+| Answer, short text | 34.6 tokens/s | 126.9 tokens/s |
+| First word after 19,107 tokens | 42.0 s | 10.6 s |
+| Answer after the long text | 33.5 tokens/s | 75.7 tokens/s |
+| First word of the next question | 0.29 s | 0.12 s |
+| Tool calls | 10 of 10 | 10 of 10 |
+| Jobs | 2 of 3 | 3 of 3 |
+| The two jobs that both did | 53.0 s | 14.0 s |
+| Whole test | 337 s | 111 s |
+| Wired memory of the Mac, at most | 21.7 GB | 21.2 GB |
+| Swap | 2.1 GB, at most 3.2 GB | level at 2.1 GB |
+| Looks with raised memory pressure | 137 of 166 | 0 of 56 |
+
+- The same file, 64K context, one after the other, **on battery** and not on mains as planned. Nothing points to an effect: llama.cpp was as fast as in the two tests before (also on battery), and Splash was faster than on mains in 06-01 (111.5 and 116.5)
+- llama.cpp was cut off in `close_tickets` after 4,000 tokens, as in the two tests before. With a fixed seed it repeats itself, so this is one observation and not three. Splash passed it three out of three times
+- `had_other_request` was `false` for Splash, so counting the questions works with the real one
+- Splash was quiet here, but not with hermes and 43,183 tokens (06-03): then there was raised pressure in 3 % of the looks
+- Afterwards no model was loaded, launchd did not know the service, and `models.toml`, `llm-models.zsh`, the selection and the settings of hermes and opencode were unchanged
+- The user did not find `qwen4-splash` on the page: it was the last row below the table and did not say "Splash". Now every row without a result names its program

@@ -244,11 +244,11 @@ impl Reader {
         }
         let event: Value =
             serde_json::from_str(data).map_err(|_| TrialError::Unclear(shortened(data)))?;
-        if let Some(message) = error_in(&event) {
-            return Err(sort(message, TrialError::Failed));
+        if let Some((message, code)) = error_in(&event) {
+            return Err(sort(message, &code, TrialError::Failed));
         }
         if line.starts_with("error:") {
-            return Err(sort(shortened(data), TrialError::Failed));
+            return Err(sort(shortened(data), "", TrialError::Failed));
         }
         self.take_event(at, &event);
         Ok(())
@@ -379,21 +379,29 @@ impl Reader {
     }
 }
 
-/// The text of an error, in all forms that are in use
-fn error_in(body: &Value) -> Option<String> {
+/// The text of an error, in all forms that are in use, and its name if it has one
+fn error_in(body: &Value) -> Option<(String, String)> {
     let error = body.get("error").filter(|error| !error.is_null())?;
     let message = error["message"].as_str().or(error.as_str());
-    Some(shortened(
-        &message.map_or_else(|| error.to_string(), str::to_owned),
-    ))
+    let message = message.map_or_else(|| error.to_string(), str::to_owned);
+    let code = error["code"].as_str().unwrap_or_default();
+    Some((shortened(&message), code.to_owned()))
 }
 
 fn shortened(text: &str) -> String {
     text.trim().chars().take(LONGEST_MESSAGE).collect()
 }
 
-/// A text that is too long for the model has no code of its own.
-fn sort(message: String, otherwise: impl FnOnce(String) -> TrialError) -> TrialError {
+/// How Splash calls it if the memory is not enough for a question
+const OUT_OF_MEMORY: [&str; 2] = ["capacity_exhausted", "resource_timeout"];
+/// The same for a question that would never fit. It has the code of one that is too long.
+const NEVER_FITS: &str = "does not fit in this server's memory";
+
+/// In the other programs, a text that is too long for the model has no code of its own.
+fn sort(message: String, code: &str, otherwise: impl FnOnce(String) -> TrialError) -> TrialError {
+    if OUT_OF_MEMORY.contains(&code) || message.contains(NEVER_FITS) {
+        return TrialError::OutOfMemory(message);
+    }
     let text = message.to_lowercase();
     let is_too_long = [
         "exceed",
@@ -494,9 +502,9 @@ impl Chat {
             (Some(code), _) if code != 200 => {
                 let body: Value = serde_json::from_slice(&refused).unwrap_or_default();
                 let text = || shortened(&String::from_utf8_lossy(&refused));
-                let message = error_in(&body).unwrap_or_else(text);
+                let (message, name) = error_in(&body).unwrap_or_else(|| (text(), String::new()));
                 let error = |message| TrialError::Refused { code, message };
-                return Err(sort(message, error).into());
+                return Err(sort(message, &name, error).into());
             }
             _ => {}
         }

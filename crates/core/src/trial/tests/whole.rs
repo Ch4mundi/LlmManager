@@ -4,8 +4,9 @@ use std::fs;
 use std::process::Command;
 
 use super::*;
-use crate::control::{Failure, Occupant, Outcome, Phase, Reason};
+use crate::control::{Failure, Occupant, Outcome, Phase, Reason, Target};
 use crate::fake_launchd::LABEL;
+use crate::gguf::testing::GgufBuilder;
 use crate::results::Results;
 use crate::trial::{Ending, Progress, Tested};
 
@@ -128,6 +129,107 @@ impl Desk {
         assert_eq!(self.loaded(), [""; 0]);
         assert_eq!(self.mac.fake.world().restarts_left(), None);
     }
+}
+
+/// The same Mac with a Splash that the app can start, and an entry for it
+pub(super) fn with_splash(desk: Desk) -> (Desk, FakeSplash, Entry) {
+    let paths = &desk.mac.paths;
+    let fake = FakeSplash::install(&paths.home, &paths.splash_runtime(), &paths.splash_log());
+    fake.world().set_talk(desk.chat.talk());
+    fs::create_dir_all(paths.splash.parent().unwrap()).unwrap();
+    fs::write(&paths.splash, "#!/bin/sh\n").unwrap();
+    // The folder tells the name that the fake Splash gives to its model.
+    let file = "unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-IQ3_XXS.gguf";
+    let file = paths.lmstudio_models.join(file);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, GgufBuilder::model("qwen4exp").build()).unwrap();
+    let draft = "models--incoai--Qwen4-35B-A3B-DFlash2";
+    let draft = paths.hugging_face_cache().join(draft);
+    for (file, content) in [
+        ("refs/main", "c57d1b"),
+        ("snapshots/c57d1b/config.json", "{}"),
+        ("snapshots/c57d1b/model.safetensors", "{}"),
+    ] {
+        let file = draft.join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, content).unwrap();
+    }
+    let timing = splash::Timing {
+        poll: Duration::from_millis(5),
+        stop_poll: Duration::from_millis(5),
+        ..splash::Timing::default()
+    };
+    let server = Splash::new(paths.clone(), fake.launchctl.clone(), fake.port, timing);
+    let control = Control::new(
+        paths.clone(),
+        desk.mac.server.clone(),
+        desk.control.lm_studio().clone(),
+        server,
+        desk.studio.ollama_port,
+        desk.control.memory().clone(),
+    );
+    let entry = Entry::for_splash(&file, "qwen4", 65_536, &[]);
+    (Desk { control, ..desk }, fake, entry)
+}
+
+#[test]
+fn a_test_in_splash_leaves_nothing_but_its_result() {
+    let (desk, fake, entry) = with_splash(Desk::idle(Dialect::LlamaServer));
+    let desk = Desk {
+        model: model(&entry, entry.runner.file().unwrap()),
+        entry,
+        ..desk
+    };
+    let before = files(&desk);
+    let seen = RefCell::new(Vec::new());
+    let tested = desk.whole_with(&Cancel::default(), &|progress| {
+        if let Progress::Starting(phase) = progress {
+            seen.borrow_mut().push(phase);
+        }
+    });
+    let Ending::Done { report, not_stored } = tested.ending else {
+        panic!("{:?}", tested.ending);
+    };
+    assert_eq!((not_stored, tested.left), (None, None));
+    assert_eq!(report.subject.program, Program::Splash);
+    assert_eq!((report.passed(), report.jobs_done()), (10, 3));
+    assert!(
+        seen.borrow()
+            .contains(&Phase::WarmingUp { done: 1, steps: 2 })
+    );
+    assert_eq!(desk.stored(), 1);
+    assert!(!fake.world().is_known && fake.world().running.is_none());
+    desk.assert_as_before(&before);
+
+    // The part that computes crashes, or Splash ends with all of it.
+    for ends in [false, true] {
+        let tested = desk.whole_and(MOMENTS[1], |_| {
+            let mut world = fake.world();
+            let work = world.running.as_ref().unwrap().work();
+            if ends {
+                // Killed by macOS
+                world.end(9);
+            } else {
+                work.restarts.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+        assert_eq!(tested, failed(TrialError::Crashed));
+        assert!(!fake.world().is_known && fake.world().running.is_none());
+        desk.assert_as_before(&before);
+    }
+
+    // Somebody stops it with the button, and then another model is started.
+    let tested = desk.whole_and(MOMENTS[1], |desk| {
+        desk.control.stop(&Target::Splash).unwrap();
+    });
+    assert_eq!(tested, failed(TrialError::Stopped));
+    let tested = desk.whole_and(MOMENTS[1], |desk| {
+        desk.control.stop(&Target::Splash).unwrap();
+        desk.mac.fake.outside(|world| world.llm_start("small"));
+    });
+    assert_eq!(tested, failed(TrialError::Replaced));
+    assert_eq!(desk.loaded(), ["small"]);
+    assert_eq!(desk.stored(), 1);
 }
 
 fn failed(error: TrialError) -> Tested {

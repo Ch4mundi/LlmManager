@@ -21,7 +21,7 @@
 use std::cmp::Ordering;
 
 use crate::memory::{Estimate, EstimateKind};
-use crate::registry::{Entry, Runner};
+use crate::registry::Entry;
 use crate::trial::{Doubt, LongText, Program, Report, Subject};
 
 /// Ten percent, if there are at least two results for both and they do not overlap
@@ -50,12 +50,7 @@ pub fn is_same_setting(one: &Subject, other: &Subject) -> bool {
 /// Whether a test of this entry would give another result of the same model and setting. The model
 /// itself has to be the same already, see [`Subject::is`].
 pub fn is_setting_of(subject: &Subject, entry: &Entry) -> bool {
-    let program = match entry.runner {
-        Runner::LlamaCpp { .. } => Program::LlamaServer,
-        Runner::LmStudio { .. } => Program::LmStudio,
-        Runner::Splash { .. } => Program::Splash,
-    };
-    subject.program == program
+    subject.program == Program::of(&entry.runner)
         && subject.flags == entry.extra_flags
         && subject.asked_context.unwrap_or(subject.context) == entry.context
 }
@@ -326,6 +321,8 @@ pub enum Setting {
     Engine,
     Context,
     Flags,
+    /// One of them has thought before its answers, although it was asked not to, and another one not.
+    Thinking,
 }
 
 /// Two to four models next to each other
@@ -444,16 +441,19 @@ impl<'a> Comparison<'a> {
     /// What is not the same for all of them
     pub fn differences(&self) -> Vec<Setting> {
         let differs = |setting: &Setting| {
-            let mut subjects = self.sides.iter().map(|side| &side.shown.subject);
-            let Some(first) = subjects.next() else {
+            let mut reports = self.sides.iter().map(|side| side.shown);
+            let Some(first_report) = reports.next() else {
                 return false;
             };
-            subjects.any(|subject| match setting {
+            let first = &first_report.subject;
+            let mut reports = reports.map(|report| (report, &report.subject));
+            reports.any(|(report, subject)| match setting {
                 Setting::Quantization => subject.quantization != first.quantization,
                 Setting::Program => subject.program != first.program,
                 Setting::Engine => subject.engine != first.engine,
                 Setting::Context => subject.context != first.context,
                 Setting::Flags => subject.flags != first.flags,
+                Setting::Thinking => report.thinks_always() != first_report.thinks_always(),
             })
         };
         let all = [
@@ -462,6 +462,7 @@ impl<'a> Comparison<'a> {
             Setting::Engine,
             Setting::Context,
             Setting::Flags,
+            Setting::Thinking,
         ];
         all.into_iter().filter(differs).collect()
     }

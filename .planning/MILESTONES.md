@@ -1,5 +1,16 @@
 # Milestones
 
+## v1.1 (2027-01-02)
+
+**Qwen4 also runs with Splash, ready for hermes**
+
+- **Phases:** 6, 4 plans, 2027-01-01 to 2027-01-02
+- **Tests:** 845
+- **What it can do:** start, watch, switch and stop Qwen4-35B-A3B in Splash from the window or the menu bar; one large model at a time with three programs, also for the commands of the terminal; `splash hermes` to copy; test both programs and compare them
+- **Measured on this Mac (M5, 24 GB):** 127 instead of 35 tokens per second, and 11 instead of 42 seconds until the first word after 19,000 tokens
+- **Known limits:** only Qwen4-35B-A3B, tried with one file; the memory is tight; Splash and its draft model have to be installed by hand
+- **Next:** the open issues in `ISSUES.md`
+
 ## v1.0 (2026-12-27)
 
 **A Mac app to see, start, find, test and clean up all local language models**

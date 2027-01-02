@@ -4,7 +4,9 @@ use std::fs;
 
 use dioxus::prelude::{ReadableExt, WritableExt};
 use llm_core::draft::Input;
+use llm_core::results::Results;
 use llm_core::splash::{self, Holder, Problem as Missing};
+use llm_core::trial::Program;
 
 use super::fake_splash::{FakeSplash, Step};
 use super::lm_studio::{connection, question};
@@ -12,7 +14,9 @@ use super::*;
 use crate::menu_bar::Form;
 
 use crate::server::SplashSeen;
+use crate::server::tests::fake_chat::Dialect;
 use crate::testing::gguf_header;
+use crate::tests_state::tests::{FakeModel, is_testing};
 
 /// In this home, [`HUGE`] is a model that Splash can run.
 pub const QWEN4: &str = HUGE;
@@ -51,7 +55,7 @@ pub fn complete_home() -> TestHome {
 }
 
 /// The entry that the first start makes
-fn add_entry(home: &TestHome, context: u64) {
+pub fn add_entry(home: &TestHome, context: u64) {
     let mut registry = Registry::load(&home.paths).unwrap().unwrap();
     let file = registry.get("qwen4").unwrap().runner.file().unwrap();
     let taken = ["qwen4"];
@@ -665,6 +669,53 @@ fn changes_from_outside_appear() {
     both.mac.app.click(EN.end_splash);
     both.mac.wait_for_sidebar("Stopped");
     both.mac.app.wait_until(|_| !foreign.is_there());
+}
+
+#[test]
+fn a_test_leaves_a_result_and_nothing_else() {
+    let home = complete_home();
+    add_entry(&home, 65_536);
+    let mut both = Both::in_home(home, Language::German);
+    let chat = FakeModel::default().chat(Dialect::LlamaServer);
+    both.splash.world().set_talk(chat.talk());
+    let before = both.registry();
+    both.mac.wait_for_sidebar("Gestoppt");
+    both.mac.app.change_models(|models| models.select(QWEN4));
+    both.mac.app.click(&(DE.test_key)("qwen4-splash"));
+    both.mac.app.wait_until(is_testing);
+    both.mac.app.wait_until(|app| !is_testing(app));
+    let results = Results::load(&both.mac.home.paths).unwrap();
+    let [report] = &results.reports[..] else {
+        panic!("{results:?}");
+    };
+    let subject = &report.subject;
+    assert_eq!(subject.program, Program::Splash);
+    assert_eq!(
+        (subject.key.as_str(), subject.context),
+        ("qwen4-splash", 65_536)
+    );
+    assert_eq!((report.passed(), report.jobs_done()), (10, 3));
+    both.mac.wait_for_sidebar("Gestoppt");
+    assert!(!both.splash.world().is_known);
+    assert!(both.registry() == before);
+}
+
+/// The first start saves the entry. Before that, a result would belong to nothing.
+#[test]
+fn without_an_entry_only_llama_cpp_is_tested() {
+    let home = complete_home();
+    for (language, texts) in LANGUAGES {
+        let mut app = start(&home, language);
+        app.change_models(|models| models.select(QWEN4));
+        let html = show(&mut app, of_app(splash::State::Stopped));
+        let controls = parts(&html).controls;
+        assert!(
+            controls.contains(&(texts.start_with)("Splash")),
+            "{controls}"
+        );
+        assert_eq!(html.matches("test-button").count(), 1, "{controls}");
+        assert!(!controls.contains("qwen4-splash"), "{controls}");
+    }
 }
 
 /// A message stays until it is read, and a closed one does not come back.

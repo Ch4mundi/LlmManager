@@ -224,6 +224,7 @@ pub fn technical(error: &TrialError) -> Option<String> {
         error,
         TrialError::Refused { .. }
             | TrialError::Failed(_)
+            | TrialError::OutOfMemory(_)
             | TrialError::Unclear(_)
             | TrialError::System(_)
     );

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::chat::{Reply, Wish};
-use super::{Part, Run, Speed, Stop, TrialError};
+use super::{Part, Run, Speed, Stop, TrialError, unless_cancelled};
 
 const WARM_UP_TOKENS: u64 = 8;
 const CODE_TOKENS: u64 = 256;
@@ -117,6 +117,11 @@ fn found(reply: &Reply) -> Option<bool> {
     (!was_thinking).then_some(false)
 }
 
+/// For an answer that nobody measures
+fn greeting() -> [Value; 1] {
+    [user("Say hi".to_owned())]
+}
+
 fn user(text: String) -> Value {
     json!({ "role": "user", "content": text })
 }
@@ -134,7 +139,7 @@ impl Run<'_> {
     /// accepts the way in which it is told that the model should not think.
     pub(super) fn warm_up(&mut self) -> Result<Reply, Stop> {
         self.begin(Part::WarmUp);
-        let messages = [user("Say hi".to_owned())];
+        let messages = greeting();
         match self.ask(&messages, quiet(WARM_UP_TOKENS)) {
             Err(Stop::Error(TrialError::Refused { .. })) if self.chat.switch.is_some() => {
                 self.chat.switch = None;
@@ -142,6 +147,19 @@ impl Run<'_> {
             }
             result => result,
         }
+    }
+
+    /// While the Mac was cooling down, the server may have given the memory of the model back. Loading it
+    /// again does not belong to the speed of an answer.
+    pub(super) fn wake(&self) -> Result<(), Stop> {
+        let (server, port) = (self.server.clone(), self.chat.port);
+        if unless_cancelled(self.cancel, move || server.has_released(port))? {
+            let reply = self
+                .chat
+                .ask(&greeting(), quiet(WARM_UP_TOKENS), self.cancel);
+            reply.map_err(|stop| self.why(stop))?;
+        }
+        Ok(())
     }
 
     pub(super) fn short_text(&self) -> Result<Speed, Stop> {

@@ -12,7 +12,7 @@ finally ship a proper app. Every phase ends with something usable.
 - [x] **Phase 3: Find and download** - Hugging Face search, memory verdict before download, robust downloads
 - [x] **Phase 4: Test and clean up** - Speed and tool-calling tests with history, safe deletion
 - [x] **Phase 5: Finish** - Installed .app, docs, v1.0
-- [ ] **Phase 6: Splash** - Qwen4 with Splash as a third program, ready for hermes, v1.1
+- [x] **Phase 6: Splash** - Qwen4 with Splash as a third program, ready for hermes, v1.1
 
 ## Phase Details
 
@@ -86,7 +86,7 @@ Plans:
 - [x] 06-01: Splash entries, start, state and stop in the core (ends with a measurement and a decision)
 - [x] 06-02: One large model at a time with three programs, deletion, `llm-start`, `llm-stop` and `llm-status` (ends with a check by the user)
 - [x] 06-03: "Start with Splash" in the window and the menu bar, command for hermes (ends with a check by the user)
-- [ ] 06-04: Splash on the Tests page, comparison with llama.cpp, docs, tag v1.1 (ends with a check by the user)
+- [x] 06-04: Splash on the Tests page, comparison with llama.cpp, docs, tag v1.1 (ends with a check by the user)
 
 ## Progress
 
@@ -97,4 +97,4 @@ Plans:
 | 3. Find and download | 4/4 | Complete | 2026-12-25 |
 | 4. Test and clean up | 4/4 | Complete, tests of the large models open | 2026-12-27 |
 | 5. Finish | 3/3 | Complete | 2026-12-27 |
-| 6. Splash | 3/4 | In progress | - |
+| 6. Splash | 4/4 | Complete | 2027-01-02 |

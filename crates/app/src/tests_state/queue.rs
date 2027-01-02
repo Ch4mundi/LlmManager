@@ -12,7 +12,7 @@ use llm_core::control::Occupant;
 use llm_core::model::Model;
 use llm_core::registry::Entry;
 use llm_core::trial::{
-    self, Ending, Former, Item, News, PowerHint, QueueCancel, Subject, TrialError,
+    self, Ending, Former, Item, News, PowerHint, Program, QueueCancel, Subject, TrialError,
 };
 use tokio::sync::mpsc::unbounded_channel;
 use tokio::task::spawn_blocking;
@@ -158,7 +158,10 @@ impl TestsState {
 
         let minutes = {
             let results = self.results.peek();
-            results.usual_minutes(wishes.iter().map(|(_, model)| model))
+            let programs = wishes
+                .iter()
+                .map(|(wish, model)| (model, Program::of(&wish.entry.runner)));
+            results.usual_minutes(programs)
         };
         let items = items(&wishes, &[]);
         let (control, options) = (self.server.control(), self.options());

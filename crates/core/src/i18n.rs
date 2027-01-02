@@ -737,6 +737,10 @@ pub struct Texts {
     pub done_of: fn(usize, usize) -> String,
     pub about_tool_calls: &'static str,
     pub thinks_always: &'static str,
+    /// A line of the comparison, with `yes` or `no` for each model
+    pub always_thinks: &'static str,
+    pub yes: &'static str,
+    pub no: &'static str,
     pub failed_calls: fn(usize) -> String,
     pub failed_jobs: fn(usize) -> String,
     pub case_name: fn(Case) -> &'static str,
@@ -1995,6 +1999,9 @@ pub const DE: Texts = Texts {
         TrialError::ContextTooSmall => {
             "Der Kontext des Modells ist zu klein für den Test. Starte es mit mehr Kontext."
         }
+        TrialError::OutOfMemory(_) => {
+            "Der freie Speicher reichte nicht für eine Frage des Tests. Beende große Programme und teste das Modell noch einmal."
+        }
         TrialError::Unclear(_) => {
             "Der Server hat etwas geantwortet, das LlmManager nicht versteht."
         }
@@ -2030,6 +2037,9 @@ pub const DE: Texts = Texts {
     done_of: |done, all| format!("{done} von {all} erledigt"),
     about_tool_calls: "Mit Werkzeugen liest ein Agent wie hermes zum Beispiel Dateien. Bei den Aufgaben braucht er mehrere davon nacheinander.",
     thinks_always: "Das Modell denkt vor jeder Antwort nach. Die Wartezeiten gelten bis dahin, die Antwort selbst kommt also später.",
+    always_thinks: "Denkt vor jeder Antwort nach",
+    yes: "ja",
+    no: "nein",
     failed_calls: |number| {
         count(
             Language::German,
@@ -3495,6 +3505,9 @@ pub const EN: Texts = Texts {
         TrialError::ContextTooSmall => {
             "The context of the model is too small for the test. Start it with more context."
         }
+        TrialError::OutOfMemory(_) => {
+            "There was not enough free memory for a question of the test. Close large apps and test the model again."
+        }
         TrialError::Unclear(_) => "The server gave an answer that LlmManager does not understand.",
         TrialError::System(_) => "macOS reported an error.",
     },
@@ -3528,6 +3541,9 @@ pub const EN: Texts = Texts {
     done_of: |done, all| format!("{done} of {all} done"),
     about_tool_calls: "With tools, an agent such as hermes reads files, for example. For the jobs, it needs several of them one after the other.",
     thinks_always: "The model thinks before every answer. The waiting times end when it begins to think, so the answer itself comes later.",
+    always_thinks: "Thinks before every answer",
+    yes: "yes",
+    no: "no",
     failed_calls: |number| {
         count(
             Language::English,

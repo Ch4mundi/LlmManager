@@ -22,6 +22,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use serde_json::Value;
+
 use self::runtime::{Record, Refusal};
 use crate::atomic_file::{self, Pending};
 use crate::control::{self, Cancel, Failure, Outcome, Phase, Reason};
@@ -31,6 +33,7 @@ use crate::http::{self, Answer};
 use crate::launchd::{self, Agent, Exit, Launchctl, LaunchdError, Service};
 use crate::llama_log;
 use crate::llama_server::read_model;
+use crate::mac;
 use crate::model::{Format, Model, Source};
 use crate::paths::Paths;
 use crate::registry::{Entry, Runner};
@@ -360,10 +363,7 @@ impl Splash {
     ///
     /// Asks Splash for a long text, so this is not a part of [`Self::status`].
     pub fn has_released(&self) -> bool {
-        let Ok(Answer::Status { code: 200, body }) = http::get(self.port, "/status") else {
-            return false;
-        };
-        body["weights"]["released"].as_bool() == Some(true)
+        work(self.port).is_some_and(|work| work.has_released)
     }
 
     fn running_state(&self, pid: u32, has_lock: bool) -> Result<State, Failure> {
@@ -593,10 +593,13 @@ impl Splash {
         }
     }
 
-    /// Ends the process of a start, but not another one that somebody has started since.
+    /// Ends the process of a start, but not another one that somebody has started since. If it has ended
+    /// by itself, launchd only has to forget it.
     pub(crate) fn take_back(&self, pid: u32) -> Result<(), Failure> {
-        let now = self.service()?.and_then(|service| service.pid);
-        if now == Some(pid) { self.end() } else { Ok(()) }
+        match self.service()? {
+            Some(service) if service.pid.is_none_or(|now| now == pid) => self.end(),
+            _ => Ok(()),
+        }
     }
 
     /// Ends a Splash that somebody else has started. Only after a yes of the user.
@@ -915,6 +918,57 @@ pub(crate) fn is_ready(paths: &Paths, port: u16, pid: u32) -> bool {
     record.is_some_and(|record| record.pid == pid && record.phase == "ready")
 }
 
+/// What the Splash on this port says about its work. Only `/status` knows it, which is long.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Work {
+    /// The memory of the model is free until the next question.
+    pub has_released: bool,
+    /// Whether it works on a question of anybody. `None` if it is too busy to look
+    pub is_busy: Option<bool>,
+    /// How many questions there were so far. The same applies here.
+    pub questions: Option<u64>,
+    /// How often the part that computes was started again after a crash
+    pub restarts: Option<u64>,
+    /// It has crashed and is not there again.
+    pub is_recovering: bool,
+}
+
+pub(crate) fn work(port: u16) -> Option<Work> {
+    let Ok(Answer::Status { code: 200, body }) = http::get(port, "/status") else {
+        return None;
+    };
+    let transport = &body["transport"];
+    // It then repeats what it has said before.
+    let is_old = transport["status_stale"] == true;
+    let requests = body["active_requests"].as_array();
+    Some(Work {
+        has_released: body["weights"]["released"] == true,
+        is_busy: requests.filter(|_| !is_old).map(|all| !all.is_empty()),
+        questions: body["requests"]["submitted"].as_u64().filter(|_| !is_old),
+        restarts: transport["restarts"].as_u64(),
+        is_recovering: transport["recovering"] == true,
+    })
+}
+
+/// Whether this process has given up: after several crashes in a row, Splash ends by itself.
+pub(crate) fn has_given_up(paths: &Paths, port: u16, pid: u32) -> bool {
+    let record = runtime::record(&paths.splash_runtime(), port);
+    record.is_some_and(|record| record.pid == pid && record.phase == "failed")
+}
+
+/// Name and version of the Splash in this process, which can be older than the installed one
+pub(crate) fn version(pid: u32) -> Option<String> {
+    version_of(&mac::program(pid)?)
+}
+
+/// Splash brings its own Python, and a file with its version is some folders above it.
+fn version_of(program: &Path) -> Option<String> {
+    let mut folders = program.ancestors().skip(1).take(4);
+    let release = folders.find_map(|folder| fs::read(folder.join("release.json")).ok())?;
+    let release: Value = serde_json::from_slice(&release).ok()?;
+    Some(format!("Splash {}", release["version"].as_str()?))
+}
+
 /// Whether the same process still serves on this port
 pub(crate) fn is_serving(paths: &Paths, port: u16, pid: u32) -> bool {
     let holders = runtime::holders(&paths.splash_runtime());
@@ -924,7 +978,7 @@ pub(crate) fn is_serving(paths: &Paths, port: u16, pid: u32) -> bool {
 
 /// The name that Splash gives the model: the one at Hugging Face, as far as the folder of LM Studio
 /// tells it. Programs can use it as well as the alias.
-fn model_id(paths: &Paths, entry: &Entry) -> String {
+pub(crate) fn model_id(paths: &Paths, entry: &Entry) -> String {
     let file = entry.runner.file();
     let known = file.and_then(|file| hugging_face_id(&paths.lmstudio_models, file));
     known.unwrap_or_else(|| format!("local/{}", entry.key))

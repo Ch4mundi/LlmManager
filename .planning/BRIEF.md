@@ -19,9 +19,9 @@ zsh scripts. It is hard to see what fits into 24 GB, what is broken, and whether
 
 ### v1.1: Splash
 
-- [ ] Starts and stops Qwen4 with Splash from the window and the menu bar, never next to another large model
-- [ ] hermes finishes a task with several tool calls on it, with `splash hermes` and 64K context
-- [ ] The Tests page compares Qwen4 in llama.cpp and in Splash
+- [x] Starts and stops Qwen4 with Splash from the window and the menu bar, never next to another large model (06-02 and 06-03)
+- [x] hermes finishes a task with several tool calls on it, with `splash hermes` and 64K context (06-03, six requests by the user, up to 43,183 tokens)
+- [x] The Tests page compares Qwen4 in llama.cpp and in Splash (06-04, by the user)
 
 ## Constraints
 

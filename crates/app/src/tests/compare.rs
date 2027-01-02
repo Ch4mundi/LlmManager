@@ -411,6 +411,15 @@ fn setting_line(setting: Setting, comparison: &Comparison, language: Language) -
                 flags.join(" ")
             })
         }),
+        Setting::Thinking => (texts.always_thinks, |side, language| {
+            let texts = language.texts();
+            let text = if side.shown.thinks_always() {
+                texts.yes
+            } else {
+                texts.no
+            };
+            Some(text.to_owned())
+        }),
     };
     let sides = comparison.sides.iter();
     Values {

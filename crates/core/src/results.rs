@@ -16,7 +16,7 @@ use crate::atomic_file;
 use crate::control::{Lock, lock_file};
 use crate::model::Model;
 use crate::paths::Paths;
-use crate::trial::{QUESTIONS, Report};
+use crate::trial::{Program, QUESTIONS, Report};
 
 /// A second copy of the app only needs a moment for a line.
 const LOCK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -59,12 +59,16 @@ impl Results {
         reports.filter(|report| report.subject.is(model))
     }
 
-    /// How long a test of this model takes, in seconds. The one in the middle of the last tests,
-    /// because a single one may have waited for a cool Mac.
-    pub fn usual_seconds(&self, model: &Model) -> Option<f64> {
-        let same = self
-            .of(model)
-            .filter(|report| report.questions == QUESTIONS);
+    /// How long a test of this model takes in this program, in seconds. The one in the middle of the
+    /// last tests, because a single one may have waited for a cool Mac. Without a test in this program,
+    /// those in another one say more than nothing.
+    pub fn usual_seconds(&self, model: &Model, program: Program) -> Option<f64> {
+        let same = || {
+            self.of(model)
+                .filter(|report| report.questions == QUESTIONS)
+        };
+        let has_own = same().any(|report| report.subject.program == program);
+        let same = same().filter(|report| !has_own || report.subject.program == program);
         let mut seconds: Vec<f64> = same.map(|report| report.seconds).take(USUAL_OF).collect();
         seconds.sort_by(f64::total_cmp);
         seconds.get(seconds.len() / 2).copied()
@@ -74,11 +78,11 @@ impl Results {
     /// if each of them was tested before.
     pub fn usual_minutes<'a>(
         &self,
-        models: impl IntoIterator<Item = &'a Model>,
+        models: impl IntoIterator<Item = (&'a Model, Program)>,
     ) -> RangeInclusive<u64> {
         let (mut known, mut first_tests) = (0.0, 0);
-        for model in models {
-            match self.usual_seconds(model) {
+        for (model, program) in models {
+            match self.usual_seconds(model, program) {
                 Some(seconds) => known += seconds,
                 None => first_tests += 1,
             }
@@ -412,18 +416,24 @@ mod tests {
                 .collect(),
             unreadable: 0,
         };
-        assert_eq!(with(&[]).usual_seconds(&model), None);
-        assert_eq!(with(&[300.0]).usual_seconds(&model), Some(300.0));
-        assert_eq!(
-            with(&[300.0, 900.0, 310.0]).usual_seconds(&model),
-            Some(310.0)
-        );
+        let usual = |results: &Results| results.usual_seconds(&model, Program::LlamaServer);
+        assert_eq!(usual(&with(&[])), None);
+        assert_eq!(usual(&with(&[300.0])), Some(300.0));
+        assert_eq!(usual(&with(&[300.0, 900.0, 310.0])), Some(310.0));
         // Long ago, with another version of the server
         let changed = with(&[900.0, 900.0, 900.0, 300.0, 300.0, 310.0, 320.0, 330.0]);
-        assert_eq!(changed.usual_seconds(&model), Some(310.0));
+        assert_eq!(usual(&changed), Some(310.0));
         let mut other = with(&[300.0]);
         other.reports[0].questions = QUESTIONS + 1;
-        assert_eq!(other.usual_seconds(&model), None);
+        assert_eq!(usual(&other), None);
+
+        // Splash is three times as fast with the same file. Before its first test, nobody knows that.
+        let mut both = with(&[300.0, 310.0, 320.0]);
+        let in_splash = |results: &Results| results.usual_seconds(&model, Program::Splash);
+        assert_eq!(in_splash(&both), Some(310.0));
+        both.reports[0].subject.program = Program::Splash;
+        both.reports[0].seconds = 110.0;
+        assert_eq!((in_splash(&both), usual(&both)), (Some(110.0), Some(320.0)));
     }
 
     #[test]
@@ -435,8 +445,12 @@ mod tests {
             reports: vec![report(1)],
             unreadable: 0,
         };
-        assert_eq!(results.usual_minutes([&known]), 5..=5);
-        assert_eq!(results.usual_minutes([&known, &known]), 10..=10);
-        assert_eq!(results.usual_minutes([&new, &known, &new]), 15..=39);
+        let minutes = |models: &[&Model]| {
+            let models = models.iter().map(|&model| (model, Program::LlamaServer));
+            results.usual_minutes(models)
+        };
+        assert_eq!(minutes(&[&known]), 5..=5);
+        assert_eq!(minutes(&[&known, &known]), 10..=10);
+        assert_eq!(minutes(&[&new, &known, &new]), 15..=39);
     }
 }

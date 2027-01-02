@@ -36,6 +36,8 @@ pub(super) enum Server {
     Splash {
         pid: u32,
         port: u16,
+        /// How often that part had crashed before the test
+        restarts: Option<u64>,
     },
 }
 
@@ -90,7 +92,11 @@ impl Server {
                 }
             }
             Runner::Splash { .. } => match splash::serving(control.paths(), entry) {
-                Some((port, pid, true)) => Ok(Self::Splash { pid, port }),
+                Some((port, pid, true)) => Ok(Self::Splash {
+                    pid,
+                    port,
+                    restarts: splash::work(port).and_then(|work| work.restarts),
+                }),
                 Some(_) => Err(TrialError::NotReady),
                 None => Err(TrialError::NotRunning),
             },
@@ -102,6 +108,15 @@ impl Server {
             Self::LlamaServer { .. } => control.llama_port(),
             Self::LmStudio { .. } => control.lm_studio_port(),
             Self::Splash { port, .. } => *port,
+        }
+    }
+
+    /// What the questions have to name. Splash refuses a name that it does not know, and one from the
+    /// terminal does not know the alias.
+    pub fn model_name(&self, control: &Control, entry: &Entry) -> String {
+        match self {
+            Self::LlamaServer { .. } | Self::LmStudio { .. } => entry.model_name(),
+            Self::Splash { .. } => splash::model_id(control.paths(), entry),
         }
     }
 
@@ -121,17 +136,18 @@ impl Server {
                         _ => Look::Gone(TrialError::Replaced),
                     },
                     (Llama::Crashed | Llama::Failed(_), None) => Look::Gone(TrialError::Crashed),
-                    (_, None) => Look::Gone(match control.lm_studio().status() {
-                        lm_studio::State::Running { loaded, .. }
-                            if loaded.iter().any(lm_studio::Instance::is_own) =>
-                        {
-                            TrialError::Replaced
-                        }
-                        _ => TrialError::Stopped,
+                    (_, None) => Look::Gone(if is_in_lm_studio(control) || is_in_splash(control) {
+                        TrialError::Replaced
+                    } else {
+                        TrialError::Stopped
                     }),
                 }
             }
-            Self::Splash { pid, port } => Self::look_at_splash(control, *port, *pid),
+            Self::Splash {
+                pid,
+                port,
+                restarts,
+            } => Self::look_at_splash(control, *port, *pid, *restarts),
             Self::LmStudio { identifier, key } => match control.lm_studio().status() {
                 lm_studio::State::Silent | lm_studio::State::Unclear => Look::Unclear,
                 lm_studio::State::Closed => Look::Gone(TrialError::Stopped),
@@ -143,11 +159,11 @@ impl Server {
                         Some(instance) if instance.key.as_ref() == Some(key) => Look::There,
                         Some(_) => Look::Gone(TrialError::Replaced),
                         None => {
-                            let llama = control.llama_status();
-                            let is_llama = llama.is_ok_and(|status| status.pid.is_some());
                             // A model of the user may have been there from the beginning.
                             let is_other = loaded.iter().any(lm_studio::Instance::is_own);
-                            Look::Gone(if is_llama || is_other {
+                            let is_other =
+                                is_other || is_in_llama_server(control) || is_in_splash(control);
+                            Look::Gone(if is_other {
                                 TrialError::Replaced
                             } else {
                                 TrialError::Stopped
@@ -159,12 +175,31 @@ impl Server {
         }
     }
 
-    fn look_at_splash(control: &Control, port: u16, pid: u32) -> Look {
+    fn look_at_splash(control: &Control, port: u16, pid: u32, restarts: Option<u64>) -> Look {
         let paths = control.paths();
         if !splash::is_serving(paths, port, pid) {
-            return Look::Gone(TrialError::Stopped);
+            let state = control.splash().status().map(|status| status.state);
+            let has_failed = matches!(state, Ok(splash::State::Failed(_)));
+            return Look::Gone(if has_failed || splash::has_given_up(paths, port, pid) {
+                TrialError::Crashed
+            } else if is_in_splash(control)
+                || is_in_llama_server(control)
+                || is_in_lm_studio(control)
+            {
+                TrialError::Replaced
+            } else {
+                TrialError::Stopped
+            });
         }
-        // Its engine can crash and start again without a new process.
+        // After a crash, Splash starts the part that computes again and repeats the question. Without
+        // this, the crash would only look like a slow answer.
+        let has_crashed = splash::work(port).is_some_and(|work| {
+            let more = |(now, before)| now > before;
+            work.is_recovering || work.restarts.zip(restarts).is_some_and(more)
+        });
+        if has_crashed {
+            return Look::Gone(TrialError::Crashed);
+        }
         if splash::is_ready(paths, port, pid) {
             Look::There
         } else {
@@ -175,9 +210,11 @@ impl Server {
     /// Whether the model works on a question of somebody. `None` if the server does not say it: LM
     /// Studio never does, and llama-server has a flag to switch the question off.
     pub fn is_busy(&self, port: u16) -> Option<bool> {
-        let Self::LlamaServer { .. } = self else {
-            return None;
-        };
+        match self {
+            Self::LlamaServer { .. } => {}
+            Self::LmStudio { .. } => return None,
+            Self::Splash { .. } => return splash::work(port)?.is_busy,
+        }
         let Ok(Answer::Status { code: 200, body }) = http::get(port, "/slots") else {
             return None;
         };
@@ -185,6 +222,22 @@ impl Server {
         let states = slots.iter().map(|slot| slot["is_processing"].as_bool());
         let states: Option<Vec<bool>> = states.collect();
         states.map(|states| states.contains(&true))
+    }
+
+    /// How many questions anybody has asked so far. Only Splash works on several at once, so only there
+    /// nobody waits for the others, and both answers are slower.
+    pub fn questions(&self, port: u16) -> Option<u64> {
+        let Self::Splash { .. } = self else {
+            return None;
+        };
+        splash::work(port)?.questions
+    }
+
+    /// Splash gives the memory of a model back after a while without a question. The next answer would
+    /// then also measure how long it takes to load it again.
+    pub fn has_released(&self, port: u16) -> bool {
+        matches!(self, Self::Splash { .. })
+            && splash::work(port).is_some_and(|work| work.has_released)
     }
 
     pub fn about(&self, port: u16) -> About {
@@ -202,13 +255,13 @@ impl Server {
                     switch: Some(llama_switch()),
                 }
             }
-            Self::Splash { .. } => {
+            Self::Splash { pid, .. } => {
                 let models = match http::get(port, "/v1/models") {
                     Ok(Answer::Status { code: 200, body }) => body,
                     _ => Value::Null,
                 };
                 About {
-                    engine: None,
+                    engine: splash::version(*pid),
                     context: models["data"][0]["context_length"].as_u64(),
                     // The same switch as for llama-server, so both read the same text.
                     switch: Some(llama_switch()),
@@ -299,6 +352,25 @@ impl Server {
         }
         .map(|memory| memory.footprint)
     }
+}
+
+fn is_in_llama_server(control: &Control) -> bool {
+    let status = control.llama_status();
+    status.is_ok_and(|status| status.pid.is_some())
+}
+
+/// A model of the app, not one of the user
+fn is_in_lm_studio(control: &Control) -> bool {
+    match control.lm_studio().status() {
+        lm_studio::State::Running { loaded, .. } => loaded.iter().any(lm_studio::Instance::is_own),
+        _ => false,
+    }
+}
+
+/// The same for the Splash of the app
+fn is_in_splash(control: &Control) -> bool {
+    let status = control.splash().status();
+    status.is_ok_and(|status| status.pid.is_some())
 }
 
 /// A process and everything that it has started
